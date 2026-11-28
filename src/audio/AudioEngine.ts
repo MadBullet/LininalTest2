@@ -19,6 +19,9 @@ export class AudioEngine {
   private mantleFoleyBuffers: AudioBuffer[] = [];
   private woodStepBuffers: AudioBuffer[] = [];
   private stoneStepBuffers: AudioBuffer[] = [];
+  private wallPushBuffers: AudioBuffer[] = [];
+  private woodSlideBuffer: AudioBuffer | null = null;
+  private stoneSlideBuffer: AudioBuffer | null = null;
   private volume = 0.78;
   private started = false;
   private eerieEventTimer = 6.5;
@@ -62,6 +65,9 @@ export class AudioEngine {
     this.mantleFoleyBuffers = this.createWoodMantleFoleyBuffers(ctx, 4);
     this.woodStepBuffers = this.createWoodFootstepBuffers(ctx, 4);
     this.stoneStepBuffers = this.createStoneFootstepBuffers(ctx, 4);
+    this.wallPushBuffers = this.createWallPushBuffers(ctx, 4);
+    this.woodSlideBuffer = this.createSlideBuffer(ctx, 'wood');
+    this.stoneSlideBuffer = this.createSlideBuffer(ctx, 'stone');
 
     this.setupOminousDrone(ctx);
     this.setupLampHum(ctx);
@@ -703,13 +709,189 @@ export class AudioEngine {
     return result;
   }
 
-  public playLand(surface: SurfaceMaterial, impactSpeed: number): void {
-    if (!this.ctx) return;
-    const strength = Math.min(1.8, Math.max(0.5, impactSpeed / 7.5));
-    this.playFootstep(surface, strength > 0.95);
-    if (strength > 1.0) {
-      setTimeout(() => this.playFootstep(surface, false), 52);
+  public playLand(surface: SurfaceMaterial, impactSpeed: number, dropMeters = 1.0): void {
+    if (!this.ctx || !this.dryBus || !this.wetBus) return;
+    const strength = Math.min(1.6, Math.max(0.5, impactSpeed / 8.0));
+    this.playFootstep(surface, strength > 0.9);
+
+    if (dropMeters >= 1.65) {
+      // Staggered second foot + subtle clothing knee-bend rustle proportional to drop height
+      const dropNorm = Math.min(1, (dropMeters - 1.65) / 5.85);
+      setTimeout(() => this.playFootstep(surface, dropNorm > 0.45), 38);
+
+      if (this.noiseBuffer) {
+        const now = this.ctx.currentTime;
+        const cloth = this.ctx.createBufferSource();
+        cloth.buffer = this.noiseBuffer;
+        cloth.playbackRate.value = 1.15;
+
+        const bp = this.ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.value = 1350;
+        bp.Q.value = 1.3;
+
+        const cg = this.ctx.createGain();
+        const peak = 0.035 + dropNorm * 0.065;
+        cg.gain.setValueAtTime(0.001, now + 0.02);
+        cg.gain.linearRampToValueAtTime(peak, now + 0.08);
+        cg.gain.exponentialRampToValueAtTime(0.0008, now + 0.28 + dropNorm * 0.14);
+
+        cloth.connect(bp);
+        bp.connect(cg);
+        cg.connect(this.dryBus);
+        cloth.start(now + 0.02, 0.7, 0.45);
+      }
+    } else if (strength > 1.05) {
+      setTimeout(() => this.playFootstep(surface, false), 48);
     }
+  }
+
+  /**
+   * Realistic shoe-sole push against dry wooden bookcase during Vertical or Horizontal Wallrun.
+   */
+  public playWallStep(verticalPush: boolean): void {
+    if (!this.ctx || !this.dryBus || !this.wetBus || this.wallPushBuffers.length === 0) return;
+    const now = this.ctx.currentTime;
+    this.footLeft = !this.footLeft;
+
+    const buf = this.wallPushBuffers[Math.floor(Math.random() * this.wallPushBuffers.length)];
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = (this.footLeft ? 0.96 : 1.05) * (verticalPush ? 0.95 : 1.06);
+
+    const drySend = this.ctx.createGain();
+    drySend.gain.value = verticalPush ? 0.26 : 0.19;
+
+    const wetSend = this.ctx.createGain();
+    wetSend.gain.value = verticalPush ? 0.11 : 0.08;
+
+    src.connect(drySend);
+    src.connect(wetSend);
+    drySend.connect(this.dryBus);
+    wetSend.connect(this.wetBus);
+    src.start(now);
+  }
+
+  /**
+   * Sprint power-slide foley across dusty wood planks or stone slab.
+   */
+  public playSlide(surface: SurfaceMaterial): void {
+    if (!this.ctx || !this.dryBus || !this.wetBus) return;
+    const buf = surface === 'stone' ? this.stoneSlideBuffer : this.woodSlideBuffer;
+    if (!buf) return;
+
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = 0.96 + Math.random() * 0.08;
+
+    const drySend = this.ctx.createGain();
+    drySend.gain.value = 0.28;
+
+    const wetSend = this.ctx.createGain();
+    wetSend.gain.value = 0.10;
+
+    src.connect(drySend);
+    src.connect(wetSend);
+    drySend.connect(this.dryBus);
+    wetSend.connect(this.wetBus);
+    src.start(now);
+  }
+
+  private createWallPushBuffers(ctx: AudioContext, count: number): AudioBuffer[] {
+    const sr = ctx.sampleRate;
+    const N = Math.floor(sr * 0.15);
+    const result: AudioBuffer[] = [];
+
+    for (let v = 0; v < count; v++) {
+      const buf = ctx.createBuffer(1, N, sr);
+      const out = buf.getChannelData(0);
+      const p = 0.95 + v * 0.04;
+
+      // Firm rubber-sole push on solid vertical oak stile + dry sole scuff
+      const modes = [
+        { f: 185 * p,  tau: 0.013, w: 0.36 },
+        { f: 420 * p,  tau: 0.010, w: 0.50 },
+        { f: 940 * p,  tau: 0.007, w: 0.46 },
+        { f: 1880 * p, tau: 0.0045, w: 0.32 },
+      ];
+      const exLen = Math.floor(0.0032 * sr);
+      const ex = new Float32Array(exLen);
+      for (let i = 0; i < exLen; i++) {
+        ex[i] = (Math.random() * 2 - 1) * Math.sin((i / exLen) * Math.PI);
+      }
+      for (const m of modes) {
+        const omega = (2 * Math.PI * m.f) / sr;
+        const r = Math.exp(-1 / (m.tau * sr));
+        const a1 = -2 * r * Math.cos(omega);
+        const a2 = r * r;
+        let y1 = 0, y2 = 0;
+        for (let i = 0; i < N; i++) {
+          const x = i < exLen ? ex[i] : 0;
+          const y = (1 - r) * m.w * x - a1 * y1 - a2 * y2;
+          y2 = y1;
+          y1 = y;
+          out[i] += y;
+        }
+      }
+
+      // Upward sole push friction across wood grain (15ms..85ms)
+      let bp1 = 0, bp2 = 0;
+      const fScuff = 1450 + v * 110;
+      const rS = Math.exp(-1 / (0.0005 * sr));
+      const a1S = -2 * rS * Math.cos((2 * Math.PI * fScuff) / sr);
+      const a2S = rS * rS;
+      const scuffEnd = Math.floor(0.085 * sr);
+      for (let i = Math.floor(0.008 * sr); i < scuffEnd; i++) {
+        const u = i / scuffEnd;
+        const env = Math.sin(u * Math.PI) * (1 - u * 0.4);
+        const g = Math.random() < 0.14 ? Math.random() * 2 - 1 : 0;
+        const y = (1 - rS) * g - a1S * bp1 - a2S * bp2;
+        bp2 = bp1;
+        bp1 = y;
+        out[i] += y * env * 0.25;
+      }
+
+      let peak = 0.001;
+      for (let i = 0; i < N; i++) peak = Math.max(peak, Math.abs(out[i]));
+      const norm = 0.58 / peak;
+      for (let i = 0; i < N; i++) out[i] *= norm;
+      result.push(buf);
+    }
+    return result;
+  }
+
+  private createSlideBuffer(ctx: AudioContext, surface: SurfaceMaterial): AudioBuffer {
+    const sr = ctx.sampleRate;
+    const dur = 0.68;
+    const N = Math.floor(sr * dur);
+    const buf = ctx.createBuffer(1, N, sr);
+    const out = buf.getChannelData(0);
+
+    let y1 = 0, y2 = 0;
+    const fCenter = surface === 'stone' ? 2150 : 1280;
+    const r = Math.exp(-1 / (0.00055 * sr));
+    const a1 = -2 * r * Math.cos((2 * Math.PI * fCenter) / sr);
+    const a2 = r * r;
+
+    for (let i = 0; i < N; i++) {
+      const t = i / N;
+      const attack = Math.min(1, t / 0.08);
+      const decay = Math.pow(1 - t, 1.45);
+      const env = attack * decay;
+      const density = surface === 'stone' ? 0.28 : 0.14;
+      const grain = Math.random() < density ? (Math.random() * 2 - 1) : 0;
+      const y = (1 - r) * grain - a1 * y1 - a2 * y2;
+      y2 = y1;
+      y1 = y;
+      out[i] = y * env;
+    }
+
+    let peak = 0.001;
+    for (let i = 0; i < N; i++) peak = Math.max(peak, Math.abs(out[i]));
+    const norm = 0.52 / peak;
+    for (let i = 0; i < N; i++) out[i] *= norm;
+    return buf;
   }
 
   public playFlashlightToggle(on: boolean): void {

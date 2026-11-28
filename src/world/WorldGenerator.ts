@@ -2,12 +2,15 @@ import * as THREE from 'three';
 import { fbm2D, hash2i, hash3i } from '../utils/noise';
 import { LibraryTextureSet } from '../graphics/ProceduralTextures';
 import { SurfaceMaterial } from '../audio/AudioEngine';
+import { PLAQUE_LORE_ENTRIES } from './PlaqueLore';
 
 export const GRID_PITCH = 2.10;       // 1.10m shelf width + 1.00m chasm = 2.10m
 export const SHELF_WIDTH = 1.10;      // Walkable width of bookshelf roof
 export const GAP_WIDTH = 1.00;        // Exact 1.00m chasm between shelves
 export const CEILING_Y = 11.2;        // Looming coffered book-ceiling height
-export const ABYSS_DEPTH = 98.0;      // Vertical shelf extension into abyss
+export const UPPER_TIER_BOTTOM_Y = -28.0; // Bottom of upper shelves = ceiling of lower hall!
+export const LOWER_HALL_ROOF_BASE = -52.0; // Visible lower library hall directly underneath!
+export const ABYSS_DEPTH = 38.0;
 
 const CHUNK_CELLS = 8;                // 16.8m x 16.8m per chunk
 const ACTIVE_RADIUS = 5;              // 11x11 chunks active around player
@@ -100,14 +103,7 @@ interface ChunkData {
   plaques: PlaqueInstance[];
 }
 
-const PLAQUE_INSCRIPTIONS: Array<[string, string]> = [
-  ['СЕКЦИЯ IV-Щ // ВЕРХНИЙ КАТАЛОГ', 'Индекс обрывается на странице, которой не существовало'],
-  ['ОТДЕЛ 409-Δ // УЗКИЕ РЯДЫ', 'Все переходные мостики разобраны до начала сна'],
-  ['КОЛОДЕЦ ∞-VII // БЕЗДОННАЯ ШАХТА', 'Книги на потолке удерживаются тяжестью зала сверху'],
-  ['РЯД Ω-19 // ПРОСЕВШИЙ АРХИВ', 'Стеллажи медленно уходят вниз, но дна ещё никто не достигал'],
-  ['СЕКЦИЯ 00-Ъ // ТИХИЙ ПЕРЕПЛЁТ', 'Если услышите шаги в соседнем ряду — не останавливайтесь'],
-  ['ГАЛЕРЕЯ XII-Ф // ПОДПОТОЛОЧНЫЙ СВОД', 'Над этим потолком — пропасть точно такого же помещения'],
-];
+const PLAQUE_INSCRIPTIONS = PLAQUE_LORE_ENTRIES;
 
 export class WorldGenerator {
   private scene: THREE.Scene;
@@ -148,6 +144,13 @@ export class WorldGenerator {
   private plaqueStandInst!: THREE.InstancedMesh;
   private plaquePlateMeshes: THREE.InstancedMesh[] = [];
 
+  // Visible Lower Library Hall directly beneath the chasm (Y = -46m .. -60m)!
+  private lowerShelfInst!: THREE.InstancedMesh;
+  private lowerCapInst!: THREE.InstancedMesh;
+  private lowerLampBulbInst!: THREE.InstancedMesh;
+  private lowerMetaAttr!: THREE.InstancedBufferAttribute;
+  private lowerHallAnchor = new THREE.Vector2(99999, 99999);
+
   private horizonInst!: THREE.InstancedMesh;
   private horizonBeacons!: THREE.Points;
   private horizonAnchor = new THREE.Vector2(99999, 99999);
@@ -173,6 +176,7 @@ export class WorldGenerator {
     this.buildCeiling();
     this.buildEntranceBalcony();
     this.buildInstancedPools();
+    this.buildLowerLibraryHall();
     this.buildHorizonSkyline();
     this.buildLampLightPool(8);
 
@@ -246,19 +250,19 @@ export class WorldGenerator {
     this.updateAroundPlayer(playerX, playerZ, true);
   }
 
+  /**
+   * Returns the exact topY of the visible Lower Library Hall shelf directly below (x, z)
+   * so the player visibly plummets straight onto an actual shelf in the lower hall!
+   */
+  public getLowerHallImpactY(x: number, z: number): number {
+    const lgx = Math.round(x / (GRID_PITCH * 1.5));
+    const lgz = Math.round(z / (GRID_PITCH * 1.5));
+    const wave = fbm2D(lgx * 0.08 + 31.7, lgz * 0.08 - 19.3, this.worldSeed + 4409, 2);
+    return Math.round((LOWER_HALL_ROOF_BASE + (wave - 0.5) * 9.0) / 0.72) * 0.72;
+  }
+
   public getNearestShelfTopBelow(x: number, z: number): number {
-    const gx = Math.round(x / GRID_PITCH);
-    const gz = Math.round(z / GRID_PITCH);
-    let bestY = -11.5;
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dz = -1; dz <= 1; dz++) {
-        const c = this.sampleCellRaw(gx + dx, gz + dz);
-        if (c.exists && c.topY < CEILING_Y - 7.0) {
-          bestY = Math.max(bestY, c.topY);
-        }
-      }
-    }
-    return Math.min(-5.0, bestY);
+    return this.getLowerHallImpactY(x, z);
   }
 
   private buildCeiling(): void {
@@ -529,7 +533,7 @@ export class WorldGenerator {
     const MAX_LAMPS = 450;
     const MAX_FOLIOS = 1100;
     const MAX_PAGES = 900;
-    const MAX_PLAQUES = 140;
+    const MAX_PLAQUES = 260;
 
     // 1. World-space Normal-Mapped Bookshelf Body
     const shelfMat = new THREE.MeshStandardMaterial({
@@ -858,6 +862,115 @@ export class WorldGenerator {
   }
 
   /**
+   * Builds the visible Lower Library Hall directly beneath the upper-tier chasms
+   * (spanning Y = -47.5m .. -84m) so peering down or falling into any abyss
+   * IMMEDIATELY reveals the next vast illuminated library hall below!
+   */
+  private buildLowerLibraryHall(): void {
+    const COUNT = 1156; // 34 x 34 grid covering ~108m x 108m directly beneath the player
+    const lowerBookGeo = new THREE.BoxGeometry(1, 1, 1);
+    this.lowerMetaAttr = new THREE.InstancedBufferAttribute(new Float32Array(COUNT * 4), 4);
+    lowerBookGeo.setAttribute('aInstanceMeta', this.lowerMetaAttr);
+
+    // Reuse the normal-mapped book-shelf material + warm oak roof cap material!
+    this.lowerShelfInst = new THREE.InstancedMesh(
+      lowerBookGeo,
+      this.shelfBodyInst.material,
+      COUNT
+    );
+    this.lowerShelfInst.frustumCulled = false;
+    this.scene.add(this.lowerShelfInst);
+
+    this.lowerCapInst = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      this.shelfTopCapInst.material,
+      COUNT
+    );
+    this.lowerCapInst.frustumCulled = false;
+    this.scene.add(this.lowerCapInst);
+
+    const lowerBulbMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color('#ffdca0'),
+    });
+    this.lowerLampBulbInst = new THREE.InstancedMesh(
+      new THREE.SphereGeometry(0.14, 8, 8),
+      lowerBulbMat,
+      320
+    );
+    this.lowerLampBulbInst.frustumCulled = false;
+    this.scene.add(this.lowerLampBulbInst);
+  }
+
+  private refreshLowerLibraryHall(centerX: number, centerZ: number): void {
+    this.lowerHallAnchor.set(centerX, centerZ);
+    const step = GRID_PITCH * 1.5; // 3.15m grid in the lower vault
+    const baseGX = Math.round(centerX / step);
+    const baseGZ = Math.round(centerZ / step);
+
+    const dummy = new THREE.Object3D();
+    const meta = this.lowerMetaAttr.array as Float32Array;
+    let idx = 0;
+    let lampIdx = 0;
+    const maxCount = this.lowerShelfInst.instanceMatrix.count;
+    const maxLamps = this.lowerLampBulbInst.instanceMatrix.count;
+
+    for (let dx = -16; dx <= 17; dx++) {
+      for (let dz = -16; dz <= 17; dz++) {
+        if (idx >= maxCount) break;
+        const lgx = baseGX + dx;
+        const lgz = baseGZ + dz;
+        const h = hash2i(lgx + this.sectorOffsetX, lgz + this.sectorOffsetZ, this.worldSeed + 6203);
+        // Leave narrow intersecting aisles in the lower hall too so it reads unmistakably as a library!
+        if (h < 0.14 && (dx * dx + dz * dz) > 4) continue;
+
+        const wx = lgx * step;
+        const wz = lgz * step;
+        const topY = this.getLowerHallImpactY(wx, wz);
+        const sy = 30.0;
+        const alongZ = hash2i(Math.floor(lgx / 3), Math.floor(lgz / 3), this.worldSeed + 6211) > 0.5;
+        const sx = alongZ ? 1.55 : 2.95;
+        const sz = alongZ ? 2.95 : 1.55;
+
+        dummy.position.set(wx, topY - sy * 0.5 - 0.05, wz);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(sx, sy, sz);
+        dummy.updateMatrix();
+        this.lowerShelfInst.setMatrixAt(idx, dummy.matrix);
+
+        meta[idx * 4 + 0] = topY;
+        meta[idx * 4 + 1] = h * 4.0;
+        meta[idx * 4 + 2] = 0.88 + (h * 0.24);
+        meta[idx * 4 + 3] = 0;
+
+        dummy.position.set(wx, topY - 0.05, wz);
+        dummy.scale.set(sx + 0.08, 0.10, sz + 0.08);
+        dummy.updateMatrix();
+        this.lowerCapInst.setMatrixAt(idx, dummy.matrix);
+
+        if (lampIdx < maxLamps && h > 0.78) {
+          dummy.position.set(wx, topY + 0.26, wz);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          this.lowerLampBulbInst.setMatrixAt(lampIdx, dummy.matrix);
+          lampIdx++;
+        }
+
+        idx++;
+      }
+    }
+
+    this.lowerShelfInst.count = idx;
+    this.lowerShelfInst.instanceMatrix.needsUpdate = true;
+    this.lowerMetaAttr.needsUpdate = true;
+
+    this.lowerCapInst.count = idx;
+    this.lowerCapInst.instanceMatrix.needsUpdate = true;
+
+    this.lowerLampBulbInst.count = lampIdx;
+    this.lowerLampBulbInst.instanceMatrix.needsUpdate = true;
+  }
+
+  /**
    * Distant brooding megastructure silhouettes & subtle dim horizon glints
    * (strictly setDrawRange so ZERO uninitialized points ever sit at origin!).
    */
@@ -1071,7 +1184,7 @@ export class WorldGenerator {
           abyssLampY: -20,
           hasBookStack: !hasScenicLamp && absX <= 2 && (distForward === 3 || distForward === 8 || hProp > 0.85),
           scatteredPages: absX <= 2 && distForward <= 4 ? 2 : 0,
-          plaqueVariant: gx === 1 && gz === -4 ? 0 : gx === -1 && gz === -10 ? 1 : -1,
+          plaqueVariant: gx === 1 && gz === -4 ? 0 : gx === -1 && gz === -10 ? 1 : gx === 2 && gz === -6 ? 2 : -1,
         };
       }
     }
@@ -1183,12 +1296,12 @@ export class WorldGenerator {
       rawY = Math.max(-13.68, Math.min(CEILING_Y - 2.32, rawY));
     }
 
-    // Subtle unsettling tilt on settled shelves in 'sunken_ruin'
+    // Very subtle architectural settle angle in 'sunken_ruin' (strictly top-pivoted so books NEVER shift sideways!)
     let tiltX = 0;
     let tiltZ = 0;
     if (sector === 'sunken_ruin' && !reachesCeiling) {
-      tiltX = (hash2i(sgx, sgz, 1451) - 0.5) * 0.058;
-      tiltZ = (hash2i(sgx, sgz, 1783) - 0.5) * 0.058;
+      tiltX = (hash2i(sgx, sgz, 1451) - 0.5) * 0.014;
+      tiltZ = (hash2i(sgx, sgz, 1783) - 0.5) * 0.014;
     }
 
     const hasLamp = !reachesCeiling && cellHash > 0.92;
@@ -1206,7 +1319,7 @@ export class WorldGenerator {
         ? 1
         : 0;
     const plaqueVariant =
-      !reachesCeiling && !hasLamp && cellHash > 0.76 && cellHash <= 0.795
+      !reachesCeiling && !hasLamp && cellHash > 0.735 && cellHash <= 0.798
         ? Math.floor(hash2i(sgx, sgz, this.worldSeed + 999) * 4)
         : -1;
 
@@ -1279,7 +1392,7 @@ export class WorldGenerator {
 
         const wx = gx * GRID_PITCH;
         const wz = gz * GRID_PITCH;
-        const sy = ABYSS_DEPTH;
+        const sy = Math.max(8.0, cell.topY - UPPER_TIER_BOTTOM_Y);
 
         const seedU = hash2i(gx, gz, this.worldSeed + 41) * 5.0;
         const tint = 0.78 + hash2i(gx, gz, this.worldSeed + 83) * 0.34;
@@ -1304,7 +1417,7 @@ export class WorldGenerator {
           maxX: wx + SHELF_WIDTH * 0.5,
           minZ: wz - SHELF_WIDTH * 0.5,
           maxZ: wz + SHELF_WIDTH * 0.5,
-          minY: cell.topY - ABYSS_DEPTH,
+          minY: UPPER_TIER_BOTTOM_Y,
           topY: cell.topY,
           surface: 'wood',
         });
@@ -1312,13 +1425,14 @@ export class WorldGenerator {
         if (cell.connectPosZ) {
           const nz = this.sampleCellRaw(gx, gz + 1);
           const spanTopY = Math.min(cell.topY, nz.topY);
+          const spanSy = Math.max(8.0, spanTopY - UPPER_TIER_BOTTOM_Y);
           const spanZ = wz + GRID_PITCH * 0.5;
           chunk.shelfBoxes.push({
             x: wx,
-            y: spanTopY - sy * 0.5,
+            y: spanTopY - spanSy * 0.5,
             z: spanZ,
             sx: SHELF_WIDTH,
-            sy,
+            sy: spanSy,
             sz: GAP_WIDTH + 0.02,
             topY: spanTopY,
             tiltX: cell.tiltX * 0.5,
@@ -1333,7 +1447,7 @@ export class WorldGenerator {
             maxX: wx + SHELF_WIDTH * 0.5,
             minZ: spanZ - GAP_WIDTH * 0.5,
             maxZ: spanZ + GAP_WIDTH * 0.5,
-            minY: spanTopY - ABYSS_DEPTH,
+            minY: UPPER_TIER_BOTTOM_Y,
             topY: spanTopY,
             surface: 'wood',
           });
@@ -1342,13 +1456,14 @@ export class WorldGenerator {
         if (cell.connectPosX) {
           const nx = this.sampleCellRaw(gx + 1, gz);
           const spanTopY = Math.min(cell.topY, nx.topY);
+          const spanSy = Math.max(8.0, spanTopY - UPPER_TIER_BOTTOM_Y);
           const spanX = wx + GRID_PITCH * 0.5;
           chunk.shelfBoxes.push({
             x: spanX,
-            y: spanTopY - sy * 0.5,
+            y: spanTopY - spanSy * 0.5,
             z: wz,
             sx: GAP_WIDTH + 0.02,
-            sy,
+            sy: spanSy,
             sz: SHELF_WIDTH,
             topY: spanTopY,
             tiltX: cell.tiltX * 0.5,
@@ -1363,7 +1478,7 @@ export class WorldGenerator {
             maxX: spanX + GAP_WIDTH * 0.5,
             minZ: wz - SHELF_WIDTH * 0.5,
             maxZ: wz + SHELF_WIDTH * 0.5,
-            minY: spanTopY - ABYSS_DEPTH,
+            minY: UPPER_TIER_BOTTOM_Y,
             topY: spanTopY,
             surface: 'wood',
           });
@@ -1422,14 +1537,22 @@ export class WorldGenerator {
         }
 
         if (cell.plaqueVariant >= 0) {
-          const inscrIdx = Math.floor(hash2i(gx, gz, 557) * PLAQUE_INSCRIPTIONS.length);
+          const sgxP = gx + this.sectorOffsetX;
+          const sgzP = gz + this.sectorOffsetZ;
+          // Wide prime spatial hash across all 168 unique lore plaques!
+          const rawMix = Math.abs(
+            Math.imul(sgxP, 73856093) ^
+              Math.imul(sgzP, 19349663) ^
+              Math.imul(this.worldSeed & 0xffff, 83492791)
+          );
+          const inscrIdx = rawMix % PLAQUE_INSCRIPTIONS.length;
           const [codeText, subText] = PLAQUE_INSCRIPTIONS[inscrIdx];
           chunk.plaques.push({
             x: wx + (cell.axis === 'Z' ? 0.35 : 0.0),
             y: cell.topY,
             z: wz + (cell.axis === 'X' ? 0.35 : 0.0),
             rotY: hash2i(gx, gz, 613) * Math.PI * 2,
-            variant: cell.plaqueVariant % this.plaquePlateMeshes.length,
+            variant: inscrIdx % this.plaquePlateMeshes.length,
             codeText,
             subText,
           });
@@ -1447,6 +1570,9 @@ export class WorldGenerator {
 
     if (this.horizonAnchor.distanceTo(new THREE.Vector2(playerX, playerZ)) > 32 || force) {
       this.refreshHorizonSkyline(playerX, playerZ);
+    }
+    if (this.lowerHallAnchor.distanceTo(new THREE.Vector2(playerX, playerZ)) > 18 || force) {
+      this.refreshLowerLibraryHall(playerX, playerZ);
     }
 
     const cx = Math.floor(playerX / (CHUNK_CELLS * GRID_PITCH));
@@ -1516,8 +1642,12 @@ export class WorldGenerator {
       for (const sb of chunk.shelfBoxes) {
         if (shelfIdx >= maxShelves) break;
 
-        // Slightly recessed inner book core so 3D corner pilasters & cornices cast real architectural relief!
-        dummy.position.set(sb.x, sb.y - 0.04, sb.z);
+        // Top-pivoted transform so shelfBodyInst, shelfTopCapInst, shelfCorniceInst & pilasters NEVER drift sideways!
+        const bodyHalfDrop = sb.sy * 0.5 + 0.04;
+        const bodyPivotX = sb.x + Math.sin(sb.tiltZ) * bodyHalfDrop;
+        const bodyPivotZ = sb.z - Math.sin(sb.tiltX) * bodyHalfDrop;
+
+        dummy.position.set(bodyPivotX, sb.topY - bodyHalfDrop, bodyPivotZ);
         dummy.rotation.set(sb.tiltX, 0, sb.tiltZ);
         dummy.scale.set(sb.sx - 0.05, sb.sy, sb.sz - 0.05);
         dummy.updateMatrix();
@@ -1547,18 +1677,21 @@ export class WorldGenerator {
           this.shelfCorniceInst.setMatrixAt(corniceIdx++, dummy.matrix);
         }
 
-        // 3D Vertical Corner Pilaster Strips (upper 26m where eye & flashlight see crisp detail!)
+        // 3D Vertical Corner Pilaster Strips (top-pivoted cleanly with the shelf!)
         if (pilasterIdx + 2 <= maxPilasters && sb.sx >= 1.05 && sb.sz >= 1.05) {
-          const pilH = 28.0;
+          const pilH = Math.min(sb.sy - 0.2, 26.0);
+          const pilHalfDrop = pilH * 0.5 + 0.15;
+          const pilPivotX = sb.x + Math.sin(sb.tiltZ) * pilHalfDrop;
+          const pilPivotZ = sb.z - Math.sin(sb.tiltX) * pilHalfDrop;
+
           dummy.rotation.set(sb.tiltX, 0, sb.tiltZ);
 
-          // Cross-corner pilaster bars protruding cleanly past the recessed books
-          dummy.position.set(sb.x, sb.topY - pilH * 0.5 - 0.15, sb.z - sb.sz * 0.5 + 0.04);
+          dummy.position.set(pilPivotX, sb.topY - pilHalfDrop, pilPivotZ - sb.sz * 0.5 + 0.04);
           dummy.scale.set(sb.sx + 0.04, pilH, 0.11);
           dummy.updateMatrix();
           this.shelfPilasterInst.setMatrixAt(pilasterIdx++, dummy.matrix);
 
-          dummy.position.set(sb.x, sb.topY - pilH * 0.5 - 0.15, sb.z + sb.sz * 0.5 - 0.04);
+          dummy.position.set(pilPivotX, sb.topY - pilHalfDrop, pilPivotZ + sb.sz * 0.5 - 0.04);
           dummy.scale.set(sb.sx + 0.04, pilH, 0.11);
           dummy.updateMatrix();
           this.shelfPilasterInst.setMatrixAt(pilasterIdx++, dummy.matrix);
@@ -1750,7 +1883,7 @@ export class WorldGenerator {
 
   public findFocusedPlaque(camPos: THREE.Vector3, camDir: THREE.Vector3): PlaqueInstance | null {
     let best: PlaqueInstance | null = null;
-    let bestScore = 0.955;
+    let bestScore = 0.942;
 
     for (let i = 0; i < this.activePlaques.length; i++) {
       const pq = this.activePlaques[i];
@@ -1758,7 +1891,7 @@ export class WorldGenerator {
       const dy = pq.y + 0.43 - camPos.y;
       const dz = pq.z - camPos.z;
       const distSq = dx * dx + dy * dy + dz * dz;
-      if (distSq > 3.6 * 3.6 || distSq < 0.05) continue;
+      if (distSq > 4.2 * 4.2 || distSq < 0.05) continue;
 
       const invD = 1.0 / Math.sqrt(distSq);
       const dot = (dx * camDir.x + dy * camDir.y + dz * camDir.z) * invD;

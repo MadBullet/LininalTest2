@@ -46,7 +46,7 @@ export class AtmosphereAndPost {
       uniforms: {
         uTopColor: { value: new THREE.Color('#4a3e33') },
         uHorizonColor: { value: new THREE.Color('#6b5a49') },
-        uAbyssColor: { value: new THREE.Color('#0c0907') },
+        uAbyssColor: { value: new THREE.Color('#282019') },
       },
       vertexShader: `
         varying vec3 vDir;
