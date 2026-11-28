@@ -1089,7 +1089,7 @@ export class PlayerController {
     }
 
     // Gravity
-    this.velocity.y = Math.max(-26.5, this.velocity.y - GRAVITY * clampedDt);
+    this.velocity.y = Math.max(-26.5, this.velocity.y - GRAVITY * this.world.getGravityMultiplierAt(this.position.x, this.position.y, this.position.z) * clampedDt);
 
     // 1. Auto Ledge Grab / Mantle while airborne (works across ALL infinite tiers!)
     const lookFX = -sinY;
@@ -1161,10 +1161,9 @@ export class PlayerController {
     if (this.grounded && !this.isSliding && horizSpeed > 0.45) {
       const stepFreq = sprinting ? 11.2 : this.isCrouching ? 6.0 : 8.2;
       const refSpeed = sprinting ? SPRINT_SPEED : this.isCrouching ? CROUCH_SPEED : WALK_SPEED;
-      const prevSin = Math.sin(this.bobPhase);
+      const previousHalfCycle = Math.floor(this.bobPhase / Math.PI);
       this.bobPhase += clampedDt * stepFreq * (horizSpeed / refSpeed);
-      const nextSin = Math.sin(this.bobPhase);
-      if (prevSin > -0.7 && nextSin <= -0.7) {
+      if (Math.floor(this.bobPhase / Math.PI) > previousHalfCycle) {
         const isRun = sprinting && !this.isCrouching;
         this.audio.playFootstep(this.currentSurface, isRun);
         this.onLocalActionSfx?.(isRun ? 'step_sprint' : 'step_walk', this.currentSurface);
@@ -1387,6 +1386,9 @@ export class PlayerController {
       this.hasJumpedInAir = false;
       this.hasVertWallranInAir = false;
       this.currentSurface = landedCollider.surface;
+      this.world.tryTriggerShelfTip(landedCollider);
+      this.velocity.x += (landedCollider.slidePushX ?? 0) * dt * 4;
+      this.velocity.z += (landedCollider.slidePushZ ?? 0) * dt * 4;
     } else {
       this.grounded = false;
     }

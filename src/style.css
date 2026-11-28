@@ -904,3 +904,25 @@ kbd {
     grid-template-columns: 1fr;
   }
 }
+
+/* Compact, scrollable menus and readable journal. */
+.menu-panel { max-height: min(90vh, 900px); }
+.menu-tabs { flex-shrink: 0; flex-wrap: wrap; }
+.menu-tab { min-width: 110px; }
+.tab-pane { flex: 1 1 auto; min-height: 0; }
+.scroll-pane { overflow-y: auto; overscroll-behavior: contain; padding-right: 8px; }
+.sound-catalog-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.sound-studio-bar { flex-shrink: 0; line-height: 1.5; color: #bda98c; }
+#status-bar { left: 22px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 5px 16px; }
+#sector-banner { font-size: 12.5px; letter-spacing: .25em; text-shadow: 0 2px 10px #000; white-space: nowrap; }
+#plaque-caption { width: min(540px, 90vw); line-height: 1.5; }
+.note-hint { margin-top: 8px; color: #ab9169; font: 10px system-ui, sans-serif; letter-spacing: .12em; }
+.journal-note { margin-bottom: 10px; line-height: 1.55; }
+.journal-note p { color: #c6b79e; font-style: italic; }
+#canvas-container { position: fixed; inset: 0; }
+@media (max-width: 600px) {
+  .menu-panel { padding: 18px; }
+  .menu-tab { font-size: 10px; padding: 8px; }
+  #status-bar { font-size: 10px; }
+  .sound-var-row { flex-wrap: wrap; }
+}

@@ -1038,36 +1038,61 @@ export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
   glowMap.colorSpace = THREE.SRGBColorSpace;
 
   // ---------------------------------------------------------------------------
-  // 7. CORRODED BRASS / IRON LIMINAL PLAQUES
+  // 7. WEATHERED PARCHMENT & TORN DIARY NOTES (for Collectible Readable Notes!)
   // ---------------------------------------------------------------------------
-  const plaqueLabels = [
-    ['СЕКЦИЯ IV-Щ', 'КАТАЛОГ ∞ // 00'],
-    ['ОТДЕЛ 409-Δ', 'ВНИЗ НЕТ ВОЗВРАТА'],
-    ['АРХИВ ░░-VII', 'ПРОСЕВШИЙ ЯРУС'],
-    ['КОЛОДЕЦ Ω-19', 'ТИШИНА ОБЯЗАТЕЛЬНА'],
+  const noteHeaders = [
+    ['ЗАПИСКА № IV', 'Дневник странника'],
+    ['ЛИСТ КАТАЛОГА', 'Пометка на полях'],
+    ['ЧЕРНОВИК ░░-VII', 'Зона опустения'],
+    ['ОТРЫВОК Ω-19', 'Неизвестный почерк'],
   ];
-  const plaqueMaps = plaqueLabels.map((lines, idx) => {
-    const [pc, pCtx] = makeCanvas(256, 128);
-    const bg = pCtx.createLinearGradient(0, 0, 256, 128);
-    bg.addColorStop(0, '#2b2214');
-    bg.addColorStop(0.5, '#473820');
-    bg.addColorStop(1, '#1f180d');
+  const plaqueMaps = noteHeaders.map((lines, idx) => {
+    const [pc, pCtx] = makeCanvas(256, 320);
+    const nRand = mulberry32(3900 + idx * 97);
+
+    const bg = pCtx.createLinearGradient(0, 0, 256, 320);
+    if (idx === 2) {
+      bg.addColorStop(0, '#cfc8bc');
+      bg.addColorStop(0.55, '#ded8cc');
+      bg.addColorStop(1, '#b8b1a4');
+    } else {
+      bg.addColorStop(0, '#d8c8a8');
+      bg.addColorStop(0.5, '#e5d7ba');
+      bg.addColorStop(1, '#c2ae8a');
+    }
     pCtx.fillStyle = bg;
-    pCtx.fillRect(0, 0, 256, 128);
+    pCtx.fillRect(0, 0, 256, 320);
 
-    pCtx.strokeStyle = '#120d06';
-    pCtx.lineWidth = 8;
-    pCtx.strokeRect(6, 6, 244, 116);
+    // Darkened aged paper vignette border
+    pCtx.strokeStyle = 'rgba(72, 52, 30, 0.55)';
+    pCtx.lineWidth = 10;
+    pCtx.strokeRect(5, 5, 246, 310);
 
-    pCtx.fillStyle = '#9c8660';
-    pCtx.font = 'bold 22px Georgia, serif';
-    pCtx.textAlign = 'center';
-    pCtx.fillText(lines[0], 128, 54);
-    pCtx.font = '15px monospace';
-    pCtx.fillStyle = 'rgba(156, 134, 96, 0.72)';
-    pCtx.fillText(lines[1], 128, 88);
+    // Faint ruled lines & simulated handwritten ink strokes
+    pCtx.fillStyle = 'rgba(42, 30, 20, 0.82)';
+    pCtx.font = 'bold 17px Georgia, serif';
+    pCtx.textAlign = 'left';
+    pCtx.fillText(lines[0], 24, 42);
+    pCtx.font = 'italic 13px Georgia, serif';
+    pCtx.fillStyle = 'rgba(62, 46, 32, 0.72)';
+    pCtx.fillText(lines[1], 24, 62);
 
-    addOrganicGrain(pCtx, 256, 128, 18, 900 + idx);
+    pCtx.strokeStyle = 'rgba(48, 36, 24, 0.68)';
+    pCtx.lineWidth = 2.1;
+    for (let row = 0; row < 10; row++) {
+      const y = 92 + row * 20;
+      const lineLen = row === 9 ? 90 + nRand() * 60 : 165 + nRand() * 42;
+      pCtx.beginPath();
+      let cx = 24;
+      pCtx.moveTo(cx, y);
+      while (cx < 24 + lineLen) {
+        cx += 8 + nRand() * 10;
+        pCtx.lineTo(cx, y + (nRand() - 0.5) * 3.2);
+      }
+      pCtx.stroke();
+    }
+
+    addOrganicGrain(pCtx, 256, 320, 16, 900 + idx);
     const t = new THREE.CanvasTexture(pc);
     t.colorSpace = THREE.SRGBColorSpace;
     return t;

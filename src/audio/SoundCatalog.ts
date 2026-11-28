@@ -1,5 +1,6 @@
 export type SoundCategoryId =
   | 'ambient'
+  | 'ambient_desolation'
   | 'env_creak'
   | 'env_whisper'
   | 'walk_wood'
@@ -69,6 +70,46 @@ export const SOUND_CATALOG: SoundCategoryDef[] = [
         id: 'amb_house_room',
         label: 'Вариант Д — Глухая тишина старого зала (House Room)',
         desc: 'Живой давящий комнатный тон пустого заброшенного здания',
+        files: ['audio/amb_house_room.ogg'],
+      },
+    ],
+  },
+  {
+    id: 'ambient_desolation',
+    group: 'main',
+    title: '1Б. Эмбиент Зоны опустения (бетонные руины)',
+    subtitle: 'Фоновая атмосфера для заброшенных бетонных стеллажей — плавно сменяет основной эмбиент при входе в Зону опустения',
+    isLoop: true,
+    defaultVariant: 'desol_house_corridor',
+    variants: [
+      {
+        id: 'desol_house_corridor',
+        label: 'Вариант А — Пустой бетонный коридор (Corridor) [По умолчанию]',
+        desc: 'Холодный гулкий резонанс давно покинутых бетонных пролётов и пустоты',
+        files: ['audio/amb_house_corridor.ogg'],
+      },
+      {
+        id: 'desol_cold_draft',
+        label: 'Вариант Б — Сквозняк среди осыпающегося пепла (Cold Draft)',
+        desc: 'Тихое продувание холодного воздуха сквозь трещины бетона и провалы',
+        files: ['audio/amb_cold_draft.ogg'],
+      },
+      {
+        id: 'desol_scp_860',
+        label: 'Вариант В — Застывший туман руин (860-1)',
+        desc: 'Отстранённая сюрреалистичная атмосфера мёртвого архива',
+        files: ['audio/amb_scp_860.ogg'],
+      },
+      {
+        id: 'desol_scp_trench',
+        label: 'Вариант Г — Глубокая шахта забвения (Trench)',
+        desc: 'Низкий давящий акустический фон разломов и пустых пропастей',
+        files: ['audio/amb_scp_trench.ogg'],
+      },
+      {
+        id: 'desol_house_room',
+        label: 'Вариант Д — Мёртвая тишина бетонного бункера (House Room)',
+        desc: 'Сухой глухой комнатный тон безжизненного помещения',
         files: ['audio/amb_house_room.ogg'],
       },
     ],

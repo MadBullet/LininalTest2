@@ -28,30 +28,30 @@
       <!-- Focused Shelf / Plaque Inscription -->
       <div id="plaque-caption" class="plaque-caption hidden">
         <div id="plaque-code" class="plaque-code">СЕКЦИЯ IV · КАТАЛОГ УТРАЧЕННЫХ ИМЁН</div>
-        <div id="plaque-sub" class="plaque-sub">Тома без дат и авторов</div>
+        <div id="plaque-sub" class="plaque-sub">Тома без дат и авторов</div><div class="note-hint">[E] ВЗЯТЬ ЗАПИСКУ · [J] ЖУРНАЛ</div>
       </div>
 
       <!-- Subtle Ledge Grab Hint -->
       <div id="mantle-hint" class="mantle-hint hidden">[ПРОБЕЛ] Подтянуться на карниз</div>
 
       <!-- Bottom Status Strip -->
-      <div class="hud-bottom">
+      <div id="status-bar" class="hud-bottom">
         <div class="hud-left">
           <span id="status-cycle">СОН I</span>
-          <span class="hud-sep">·</span>
+          <span class="sep">·</span>
           <span id="status-tier">ЯРУС 0</span>
-          <span class="hud-sep">·</span>
+          <span class="sep">·</span>
           <span id="status-sector">ВХОДНОЙ БАЛКОН</span>
-          <span class="hud-sep">·</span>
+          <span class="sep">·</span>
           <span id="status-dist">0 м от входа</span>
         </div>
         <div class="hud-right">
           <span id="status-light">Фонарь [F]: ВКЛ</span>
-          <span class="hud-sep">·</span>
+          <span class="sep">·</span>
           <span>Кооп [K]</span>
-          <span class="hud-sep">·</span>
+          <span class="sep">·</span>
           <span>Звуки [M]</span>
-          <span class="hud-sep">·</span>
+          <span class="sep">·</span>
           <span>Скрыть [H]</span>
         </div>
       </div>
@@ -59,24 +59,26 @@
 
     <!-- Fatal High-Fall Awakening Overlay -->
     <div id="death-overlay" class="death-overlay hidden">
-      <div class="death-text">СОН ОБОРВАЛСЯ</div>
-      <div id="death-sub" class="death-sub">Падение с большой высоты · Пробуждение на каменном балконе...</div>
+      <div class="death-inner"><div class="death-title">СОН ОБОРВАЛСЯ</div>
+      <div class="death-desc">Падение с большой высоты. Библиотека не отпускает вас.</div>
+      <div id="death-sub" class="death-stats"></div></div>
     </div>
 
     <!-- Start / Pause / Co-op / Sound Catalog Overlay -->
     <div id="menu-overlay" class="menu-overlay">
-      <div class="menu-card">
-        <div class="eyebrow">ЛИМИНАЛЬНЫЙ АРХИВ · ВЕРСИЯ IX</div>
+      <div class="menu-panel wide">
+        <div class="eyebrow">ЛИМИНАЛЬНЫЙ АРХИВ · ВЕРСИЯ X</div>
         <h1 class="title">БИБЛИОТЕКА СНОВ</h1>
 
         <div class="menu-tabs">
-          <button id="tab-main" class="tab-btn active">АРХИВ СНА</button>
-          <button id="tab-coop" class="tab-btn">КООПЕРАТИВ (ДО 4)</button>
-          <button id="tab-sounds" class="tab-btn">КАТАЛОГ ЗВУКОВ</button>
+          <button id="tab-main" class="menu-tab active">АРХИВ СНА</button>
+          <button id="tab-coop" class="menu-tab">КООПЕРАТИВ (ДО 4)</button>
+          <button id="tab-sounds" class="menu-tab">КАТАЛОГ ЗВУКОВ</button>
+          <button id="tab-notes" class="menu-tab">ЗАПИСКИ</button>
         </div>
 
         <!-- TAB 1: MAIN -->
-        <div id="panel-main">
+        <div id="panel-main" class="tab-pane scroll-pane">
           <p class="subtitle">
             Бесконечные деревянные своды переплетаются с расколотыми бетонными руинами Зоны опустения.
             Прыгайте между ярусами, скользите вдоль карнизов или исследуйте архив вчетвером с пространственным эхо-голосом.
@@ -92,6 +94,7 @@
             <div class="ctrl-row"><kbd>F / ПКМ</kbd><span>Фонарь</span></div>
             <div class="ctrl-row"><kbd>V</kbd><span>Голос (Push-to-Talk)</span></div>
             <div class="ctrl-row"><kbd>K</kbd><span>Кооператив и рация</span></div>
+            <div class="ctrl-row"><kbd>E / J</kbd><span>Взять записку / Журнал</span></div>
             <div class="ctrl-row"><kbd>M</kbd><span>Каталог звуков</span></div>
           </div>
 
@@ -112,7 +115,7 @@
         </div>
 
         <!-- TAB 2: 4-PLAYER CO-OP & ACOUSTIC VOICE CHAT (PORTHOLE COMPATIBLE) -->
-        <div id="panel-coop" class="coop-panel hidden">
+        <div id="panel-coop" class="tab-pane scroll-pane coop-panel hidden">
           <div class="coop-porthole-note">
             <strong>Игра по сети через Porthole (до 4 человек):</strong> создатель комнаты пробрасывает порт
             <code>5173</code> в Porthole и нажимает «Создать комнату». Друзья открывают адрес Porthole в браузере
@@ -206,12 +209,13 @@
         </div>
 
         <!-- TAB 3: INTERACTIVE SOUND CATALOG -->
-        <div id="panel-sounds" class="sound-lab hidden">
-          <div class="sound-lab-hint">
+        <div id="panel-sounds" class="tab-pane sound-lab hidden">
+          <div class="sound-studio-bar">
             Нажмите <b>▶ Прослушать</b>, чтобы оценить реальную аудиозапись прямо сейчас, и <b>Выбрать</b>, чтобы применить её в игре.
           </div>
-          <div id="sound-categories-list" class="sound-categories-list"></div>
+          <div id="sound-categories-list" class="sound-catalog-list"></div>
         </div>
+        <div id="panel-notes" class="tab-pane scroll-pane hidden"><p class="subtitle">Найденные записи остаются в этом журнале.</p><div id="notes-list"></div></div>
       </div>
     </div>
 

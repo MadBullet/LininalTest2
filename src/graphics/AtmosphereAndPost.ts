@@ -15,6 +15,7 @@ export interface SpatialAnomalyScreenInfo {
 }
 
 export class AtmosphereAndPost {
+  private renderer: THREE.WebGLRenderer;
   private composer: EffectComposer;
   private bloomPass: UnrealBloomPass;
   private dreamPass: ShaderPass;
@@ -46,6 +47,9 @@ export class AtmosphereAndPost {
     camera: THREE.PerspectiveCamera,
     textures: LibraryTextureSet
   ) {
+    this.renderer = renderer;
+    renderer.setClearColor('#5c4d3e', 1);
+
     // 1. Balanced, Readable Moody Liminal Lighting (smoothly shifts in Concrete Desolation!)
     this.hemiLight = new THREE.HemisphereLight('#a89784', '#82705d', 1.12);
     scene.add(this.hemiLight);
@@ -68,10 +72,12 @@ export class AtmosphereAndPost {
       uAbyssColor: { value: this.archiveAbyss.clone() },
     };
 
-    const domeGeo = new THREE.SphereGeometry(460, 32, 24);
+    // Radius 240 sits cleanly inside camera.far (600) so the dome is NEVER clipped into black!
+    const domeGeo = new THREE.SphereGeometry(240, 32, 24);
     const domeMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
+      depthTest: false,
       uniforms: this.domeUniforms,
       vertexShader: `
         varying vec3 vDir;
@@ -98,6 +104,7 @@ export class AtmosphereAndPost {
       `,
     });
     this.voidSphere = new THREE.Mesh(domeGeo, domeMat);
+    this.voidSphere.renderOrder = -1000;
     this.voidSphere.frustumCulled = false;
     scene.add(this.voidSphere);
 
@@ -293,6 +300,7 @@ export class AtmosphereAndPost {
     this.domeUniforms.uTopColor.value.lerpColors(this.archiveTop, this.desolTop, db);
     this.domeUniforms.uHorizonColor.value.lerpColors(this.archiveHoriz, this.desolHoriz, db);
     this.domeUniforms.uAbyssColor.value.lerpColors(this.archiveAbyss, this.desolAbyss, db);
+    this.renderer.setClearColor(this.domeUniforms.uHorizonColor.value, 1);
 
     this.hemiLight.color.setRGB(
       THREE.MathUtils.lerp(0.659, 0.62, db),

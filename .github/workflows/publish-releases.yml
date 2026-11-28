@@ -53,3 +53,23 @@ jobs:
           else
             gh release upload "${TAG}" "${EXE_FILE}" --clobber
           fi
+
+      # The requested v0.3.0 is an additional name for the saved v9 snapshot,
+      # not for the current build. Compile from the pinned commit independently.
+      - name: Publish requested v0.3.0 v9 snapshot
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          V9_SHA=07194a884a036e433bc03d16cc1ee495ec514e91
+          if gh release view v0.3.0 --json assets --jq '.assets[].name' 2>/dev/null | grep -Fxq LiminalLibrary_v0.3.0.exe; then
+            echo 'v0.3.0 already published'
+            exit 0
+          fi
+          python3 scripts/build-releases.py v0.3.0 "$V9_SHA"
+          if gh release view v0.3.0 >/dev/null 2>&1; then
+            gh release upload v0.3.0 compiled/LiminalLibrary_v0.3.0.exe --clobber
+          else
+            gh release create v0.3.0 compiled/LiminalLibrary_v0.3.0.exe \
+              --target "$V9_SHA" --title 'v0.3.0 — v9' \
+              --notes 'Сохранённая сборка v9: автономный Windows x64 .exe со звуком и кооперативом.'
+          fi

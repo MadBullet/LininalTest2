@@ -43,7 +43,7 @@ function formatTierLabel(tierIdx: number): string {
   return `ЯРУС −${toRoman(Math.abs(tierIdx))}`;
 }
 
-type MenuTabId = 'main' | 'coop' | 'sounds';
+type MenuTabId = 'main' | 'coop' | 'sounds' | 'notes';
 
 class LiminalLibraryGame {
   private renderer: THREE.WebGLRenderer;
@@ -88,6 +88,9 @@ class LiminalLibraryGame {
   private tabMain = document.getElementById('tab-main') as HTMLButtonElement;
   private tabCoop = document.getElementById('tab-coop') as HTMLButtonElement;
   private tabSounds = document.getElementById('tab-sounds') as HTMLButtonElement;
+  private tabNotes = document.getElementById('tab-notes') as HTMLButtonElement;
+  private panelNotes = document.getElementById('panel-notes')!;
+  private notesList = document.getElementById('notes-list')!;
   private panelMain = document.getElementById('panel-main')!;
   private panelCoop = document.getElementById('panel-coop')!;
   private panelSounds = document.getElementById('panel-sounds')!;
@@ -142,7 +145,7 @@ class LiminalLibraryGame {
       80,
       window.innerWidth / window.innerHeight,
       0.08,
-      200
+      600
     );
 
     const textures = createLibraryTextures();
@@ -151,6 +154,7 @@ class LiminalLibraryGame {
     this.presence = new PresenceSystem(this.scene, this.world, this.audio);
     this.atmosphere = new AtmosphereAndPost(this.renderer, this.scene, this.camera, textures);
     this.player = new PlayerController(this.camera, this.scene, this.world, this.audio);
+    this.world.onShelfTipStarted = (concrete, x, y, z) => this.audio.playShelfTipStart3D(concrete, x, y, z);
     this.coop = new CoopManager(this.scene, this.world, this.player, this.audio);
 
     this.player.onFlashlightChanged = (on) => {
@@ -193,14 +197,37 @@ class LiminalLibraryGame {
     this.tabMain.classList.toggle('active', tab === 'main');
     this.tabCoop.classList.toggle('active', tab === 'coop');
     this.tabSounds.classList.toggle('active', tab === 'sounds');
+    this.tabNotes.classList.toggle('active', tab === 'notes');
 
     this.panelMain.classList.toggle('hidden', tab !== 'main');
     this.panelCoop.classList.toggle('hidden', tab !== 'coop');
     this.panelSounds.classList.toggle('hidden', tab !== 'sounds');
+    this.panelNotes.classList.toggle('hidden', tab !== 'notes');
+    if (tab === 'notes') this.renderNotes();
 
     if (tab === 'coop') {
       void this.coop.voice.refreshInputDevices();
       void this.coop.probeLocalServerRoom();
+    }
+  }
+
+  private renderNotes(): void {
+    this.notesList.replaceChildren();
+    const notes = this.world.getDiscoveredNotes();
+    if (!notes.length) {
+      this.notesList.textContent = "Пока здесь пусто. Найдите записку и нажмите E, чтобы сохранить её.";
+      return;
+    }
+    for (const note of notes) {
+      const card = document.createElement("article");
+      card.className = "sound-cat-card journal-note";
+      const title = document.createElement("h3");
+      title.className = "sound-cat-title";
+      title.textContent = note.title;
+      const body = document.createElement("p");
+      body.textContent = note.body;
+      card.append(title, body);
+      this.notesList.appendChild(card);
     }
   }
 
@@ -437,7 +464,7 @@ class LiminalLibraryGame {
 
     for (const cat of SOUND_CATALOG) {
       const block = document.createElement('div');
-      block.className = 'sound-cat-block';
+      block.className = 'sound-cat-block sound-cat-card';
       block.dataset.catId = cat.id;
 
       const header = document.createElement('div');
@@ -449,7 +476,7 @@ class LiminalLibraryGame {
       sub.textContent = cat.subtitle;
 
       const variantsWrap = document.createElement('div');
-      variantsWrap.className = 'sound-variants-grid';
+      variantsWrap.className = 'sound-variants';
 
       const selectedId = this.audio.getSelectedVariant(cat.id);
 
@@ -532,6 +559,7 @@ class LiminalLibraryGame {
     this.tabMain.addEventListener('click', () => this.switchMenuTab('main'));
     this.tabCoop.addEventListener('click', () => this.switchMenuTab('coop'));
     this.tabSounds.addEventListener('click', () => this.switchMenuTab('sounds'));
+    this.tabNotes.addEventListener('click', () => this.switchMenuTab('notes'));
 
     const enterDream = async () => {
       await this.audio.init();
@@ -582,6 +610,19 @@ class LiminalLibraryGame {
           (document.activeElement as HTMLElement).blur();
         }
         return;
+      }
+
+      if (e.code === 'KeyE' && this.player.isPlaying && this.player.phase === 'normal' && !e.repeat) {
+        const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+        const note = this.world.findFocusedPlaque(this.camera.position, dir);
+        if (note && this.world.collectNote(note)) {
+          this.audio.playNotePickup();
+          this.plaqueCaption.classList.add('hidden');
+        }
+      }
+      if (e.code === 'KeyJ' && !e.repeat) {
+        if (this.player.isPlaying) this.openPauseOverlay('notes');
+        else this.switchMenuTab('notes');
       }
 
       if (e.code === 'KeyH' && this.player.isPlaying) {
@@ -745,7 +786,10 @@ class LiminalLibraryGame {
 
     const nearestLampDist = this.world.updatePerFrame(this.camera, this.elapsed, dt);
     const downwardSpeed = Math.max(0, -this.player.velocity.y);
-    this.audio.update(dt, nearestLampDist, this.player.isPlaying ? downwardSpeed : 0);
+    const desolationBlend = this.world.getDesolationFactorAtWorldPos(
+      this.camera.position.x, this.camera.position.y, this.camera.position.z
+    );
+    this.audio.update(dt, nearestLampDist, this.player.isPlaying ? downwardSpeed : 0, desolationBlend);
 
     if (this.player.isPlaying && !this.hudHidden) {
       const canMantle = this.player.canMantleAhead();
@@ -768,11 +812,11 @@ class LiminalLibraryGame {
       this.statusDist.textContent = `${Math.round(this.player.maxDistanceMeters)} м от входа`;
     }
 
-    const desolationBlend = this.world.getDesolationFactorAtWorldPos(
-      this.camera.position.x,
-      this.camera.position.y,
-      this.camera.position.z
-    );
+    const presenceAnomaly = this.presence.getSpatialAnomalyScreenInfo();
+    const chamberAnomaly = this.world.getAnomalyChamberDistortion(this.camera);
+    const anomaly = chamberAnomaly.strength > presenceAnomaly.strength
+      ? { active: true, strength: chamberAnomaly.strength, uvX: chamberAnomaly.ndcX, uvY: chamberAnomaly.ndcY, radius: 0.25 }
+      : presenceAnomaly;
 
     this.atmosphere.updateAndRender(
       dt,
@@ -783,7 +827,7 @@ class LiminalLibraryGame {
       this.player.impactFlash,
       this.player.blackoutProgress,
       this.presence.getDreadLevel(),
-      this.presence.getSpatialAnomalyScreenInfo(),
+      anomaly,
       desolationBlend
     );
   }

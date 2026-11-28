@@ -66,6 +66,8 @@ export class AudioEngine {
   // Ambient & real-recorded tension/lamp loop nodes (ZERO WebAudio oscillators!)
   private ambientBus: GainNode | null = null;
   private ambientSampleSource: AudioBufferSourceNode | null = null;
+  private desolationAmbientBus: GainNode | null = null;
+  private desolationAmbientSource: AudioBufferSourceNode | null = null;
   private dreadLoopGain: GainNode | null = null;
   private dreadLoopSource: AudioBufferSourceNode | null = null;
   private activeDreadVariant = '';
@@ -164,7 +166,7 @@ export class AudioEngine {
   public setSelectedVariant(catId: SoundCategoryId, variantId: string): void {
     this.selections[catId] = variantId;
     this.saveSelections();
-    if (catId === 'ambient' && this.initialized) {
+    if ((catId === 'ambient' || catId === 'ambient_desolation') && this.initialized) {
       this.applyActiveAmbient();
     }
     if (catId === 'freefall' && this.initialized) {
@@ -233,6 +235,10 @@ export class AudioEngine {
     this.ambientBus = ctx.createGain();
     this.ambientBus.gain.value = 0.42;
     this.ambientBus.connect(master);
+
+    this.desolationAmbientBus = ctx.createGain();
+    this.desolationAmbientBus.gain.value = 0.0;
+    this.desolationAmbientBus.connect(master);
 
     this.setupDreadLoopBus(ctx);
     this.setupLampHumBus(ctx);
@@ -418,14 +424,40 @@ export class AudioEngine {
     const variant = cat?.variants.find((v) => v.id === sel) ?? cat?.variants[0];
     const file = variant?.files[0];
     const buf = file ? this.buffers.get(file) : undefined;
-    if (!buf) return;
+    if (buf) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      src.connect(this.ambientBus);
+      src.start(0);
+      this.ambientSampleSource = src;
+    }
 
-    const src = this.ctx.createBufferSource();
-    src.buffer = buf;
-    src.loop = true;
-    src.connect(this.ambientBus);
-    src.start(0);
-    this.ambientSampleSource = src;
+    // Also start/refresh Concrete Desolation zone ambient loop
+    if (this.desolationAmbientBus) {
+      if (this.desolationAmbientSource) {
+        try {
+          this.desolationAmbientSource.stop();
+          this.desolationAmbientSource.disconnect();
+        } catch {
+          // Ignore
+        }
+        this.desolationAmbientSource = null;
+      }
+      const dSel = this.selections.ambient_desolation;
+      const dCat = SOUND_CATALOG.find((c) => c.id === 'ambient_desolation');
+      const dVar = dCat?.variants.find((v) => v.id === dSel) ?? dCat?.variants[0];
+      const dFile = dVar?.files[0];
+      const dBuf = dFile ? this.buffers.get(dFile) : undefined;
+      if (dBuf) {
+        const dSrc = this.ctx.createBufferSource();
+        dSrc.buffer = dBuf;
+        dSrc.loop = true;
+        dSrc.connect(this.desolationAmbientBus);
+        dSrc.start(0);
+        this.desolationAmbientSource = dSrc;
+      }
+    }
   }
 
   private refreshLampHumSource(): void {
@@ -966,13 +998,25 @@ export class AudioEngine {
     }
   }
 
-  public update(dt: number, nearestLampDist: number, freefallSpeed: number): void {
+  public update(
+    dt: number,
+    nearestLampDist: number,
+    freefallSpeed: number,
+    desolationBlend = 0
+  ): void {
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
+    const db = Math.max(0, Math.min(1, desolationBlend));
 
-    if (this.ambientBus) {
-      const targetAmb = now < this.duckUntilTime ? 0.04 : 0.42;
-      this.ambientBus.gain.setTargetAtTime(targetAmb, now, 0.14);
+    if (!this.previewLoopId) {
+      if (this.ambientBus) {
+        const targetAmb = now < this.duckUntilTime ? 0.03 : 0.42 * (1.0 - db * 0.92);
+        this.ambientBus.gain.setTargetAtTime(targetAmb, now, 0.18);
+      }
+      if (this.desolationAmbientBus) {
+        const targetDesol = now < this.duckUntilTime ? 0.02 : 0.45 * db;
+        this.desolationAmbientBus.gain.setTargetAtTime(targetDesol, now, 0.18);
+      }
     }
 
     const dreadSel = this.selections.presence_dread;
@@ -1665,6 +1709,58 @@ export class AudioEngine {
     });
   }
 
+  public playNotePickup(): void {
+    const rustle =
+      this.buffers.get('audio/env_note_rustle.wav') ??
+      this.buffers.get('audio/page_turn_real.wav');
+    this.playBufferOneShot(rustle, {
+      gain: 0.52,
+      wet: 0.12,
+      rate: 0.98 + Math.random() * 0.06,
+    });
+  }
+
+  public playShelfTipStart3D(isConcrete: boolean, wx: number, wy: number, wz: number): void {
+    if (isConcrete) {
+      const rumble =
+        this.buffers.get('audio/imp_pd_rumble.ogg') ??
+        this.buffers.get('audio/slide_stone_grind.wav');
+      this.playWorld3DBuffer(rumble, wx, wy, wz, {
+        gain: 0.64,
+        wet: 0.34,
+        rate: 0.88,
+        duration: 1.85,
+        refDistance: 3.5,
+        maxDistance: 32.0,
+      });
+      this.playWorld3DBuffer(this.buffers.get('audio/slide_sand1.ogg'), wx, wy + 1.0, wz, {
+        gain: 0.46,
+        wet: 0.22,
+        delay: 0.22,
+        duration: 1.4,
+        rate: 0.92,
+      });
+    } else {
+      const groan =
+        this.buffers.get('audio/env_tree_creak.ogg') ??
+        this.buffers.get('audio/env_door_creak.mp3');
+      this.playWorld3DBuffer(groan, wx, wy, wz, {
+        gain: 0.66,
+        wet: 0.26,
+        rate: 0.84,
+        duration: 1.8,
+        refDistance: 3.5,
+        maxDistance: 32.0,
+      });
+      this.playWorld3DBuffer(this.buffers.get('audio/imp_wood_break.ogg'), wx, wy - 0.5, wz, {
+        gain: 0.45,
+        wet: 0.22,
+        delay: 0.88,
+        rate: 0.86,
+      });
+    }
+  }
+
   public playFatalImpact(overrideVariant?: string, isPreview = false): void {
     const v = overrideVariant ?? this.selections.freefall;
     const mult = isPreview ? 1.15 : 1.0;
@@ -1804,11 +1900,12 @@ export class AudioEngine {
     await this.ensureInitialized();
     if (!this.ctx) return;
 
-    const wasSameAmbientPreview = catId === 'ambient' && this.previewLoopId === variantId;
+    const wasSameAmbientPreview =
+      (catId === 'ambient' || catId === 'ambient_desolation') && this.previewLoopId === variantId;
     this.stopPreview();
     if (wasSameAmbientPreview) return;
 
-    if (catId === 'ambient') {
+    if (catId === 'ambient' || catId === 'ambient_desolation') {
       this.previewLoopId = variantId;
       if (this.ambientSampleSource) {
         try {
@@ -1819,7 +1916,10 @@ export class AudioEngine {
         }
         this.ambientSampleSource = null;
       }
-      const cat = SOUND_CATALOG.find((c) => c.id === 'ambient');
+      if (this.desolationAmbientBus) {
+        this.desolationAmbientBus.gain.setTargetAtTime(0.0, this.ctx.currentTime, 0.05);
+      }
+      const cat = SOUND_CATALOG.find((c) => c.id === catId);
       const v = cat?.variants.find((x) => x.id === variantId);
       const buf = v?.files[0] ? this.buffers.get(v.files[0]) : undefined;
       if (buf && this.ambientBus) {
@@ -1839,6 +1939,9 @@ export class AudioEngine {
     this.duckUntilTime = this.ctx.currentTime + 2.8;
     if (this.ambientBus) {
       this.ambientBus.gain.setTargetAtTime(0.03, this.ctx.currentTime, 0.05);
+    }
+    if (this.desolationAmbientBus) {
+      this.desolationAmbientBus.gain.setTargetAtTime(0.02, this.ctx.currentTime, 0.05);
     }
 
     switch (catId) {
