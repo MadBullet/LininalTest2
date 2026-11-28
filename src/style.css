@@ -1,0 +1,323 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  user-select: none;
+}
+
+html,
+body,
+#game-root {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #070605;
+  font-family: 'Georgia', 'Times New Roman', serif;
+  color: #cfc3b0;
+}
+
+#game-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.hidden {
+  display: none !important;
+}
+
+/* HUD */
+#hud {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 10;
+}
+
+#reticle {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 4px;
+  height: 4px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: rgba(214, 198, 174, 0.45);
+  box-shadow: 0 0 6px rgba(0, 0, 0, 0.85);
+  transition: transform 0.14s ease, background 0.14s ease;
+}
+
+#reticle.interactive {
+  width: 13px;
+  height: 13px;
+  background: transparent;
+  border: 1.5px solid rgba(214, 186, 138, 0.85);
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+
+#mantle-hint {
+  position: absolute;
+  left: 50%;
+  top: calc(50% + 18px);
+  transform: translateX(-50%);
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgba(216, 192, 152, 0.72);
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.95);
+}
+
+#sector-banner {
+  position: absolute;
+  left: 50%;
+  top: 54px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  opacity: 0;
+  transition: opacity 0.8s ease;
+}
+
+#sector-banner.visible {
+  opacity: 0.78;
+}
+
+.sector-line {
+  width: 38px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(182, 156, 118, 0.55), transparent);
+}
+
+#sector-banner-text {
+  font-size: 12.5px;
+  letter-spacing: 0.28em;
+  color: #bfb098;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.95);
+}
+
+#plaque-caption {
+  position: absolute;
+  left: 50%;
+  bottom: 78px;
+  transform: translateX(-50%);
+  padding: 12px 22px;
+  background: rgba(11, 9, 7, 0.84);
+  border: 1px solid rgba(138, 114, 78, 0.32);
+  backdrop-filter: blur(6px);
+  text-align: center;
+  max-width: 540px;
+}
+
+#plaque-code {
+  font-size: 12.5px;
+  letter-spacing: 0.18em;
+  color: #bfa070;
+  margin-bottom: 5px;
+}
+
+#plaque-sub {
+  font-size: 13px;
+  font-style: italic;
+  color: rgba(206, 194, 174, 0.82);
+}
+
+#status-bar {
+  position: absolute;
+  right: 22px;
+  bottom: 18px;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 11.5px;
+  letter-spacing: 0.06em;
+  color: rgba(196, 182, 160, 0.42);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
+}
+
+#status-bar .sep {
+  margin: 0 7px;
+  opacity: 0.4;
+}
+
+#status-bar .muted {
+  opacity: 0.6;
+}
+
+/* Death / Recursive Fall Overlay */
+#death-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  animation: fadeInSlow 0.65s ease forwards;
+}
+
+@keyframes fadeInSlow {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.death-inner {
+  text-align: center;
+  max-width: 560px;
+  padding: 24px;
+}
+
+.death-title {
+  font-size: 18px;
+  letter-spacing: 0.24em;
+  color: #b59668;
+  margin-bottom: 12px;
+}
+
+.death-desc {
+  font-size: 14.5px;
+  line-height: 1.6;
+  color: rgba(198, 184, 162, 0.74);
+  margin-bottom: 14px;
+  font-style: italic;
+}
+
+.death-stats {
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 11.5px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgba(156, 134, 98, 0.62);
+}
+
+/* Start / Pause Menu */
+#menu-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(
+    circle at center,
+    rgba(14, 11, 8, 0.68) 0%,
+    rgba(6, 5, 4, 0.92) 100%
+  );
+  backdrop-filter: blur(4px);
+}
+
+.menu-panel {
+  width: min(540px, 92vw);
+  padding: 32px 34px;
+  background: rgba(12, 10, 8, 0.90);
+  border: 1px solid rgba(132, 108, 76, 0.26);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.92);
+}
+
+.eyebrow {
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 10px;
+  letter-spacing: 0.22em;
+  color: rgba(168, 140, 98, 0.68);
+  margin-bottom: 10px;
+}
+
+.title {
+  font-size: 28px;
+  font-weight: normal;
+  letter-spacing: 0.14em;
+  color: #dfd2bc;
+  margin-bottom: 12px;
+}
+
+.subtitle {
+  font-size: 14px;
+  line-height: 1.58;
+  color: rgba(196, 182, 160, 0.74);
+  margin-bottom: 22px;
+}
+
+.primary-btn {
+  width: 100%;
+  padding: 13px 20px;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.2em;
+  color: #120e09;
+  background: linear-gradient(180deg, #bfa276 0%, #8f7248 100%);
+  border: none;
+  cursor: pointer;
+  transition: filter 0.15s ease, transform 0.1s ease;
+  margin-bottom: 22px;
+}
+
+.primary-btn:hover {
+  filter: brightness(1.1);
+}
+
+.primary-btn:active {
+  transform: scale(0.99);
+}
+
+.controls-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 16px;
+  padding: 14px 0;
+  border-top: 1px solid rgba(132, 108, 76, 0.18);
+  border-bottom: 1px solid rgba(132, 108, 76, 0.18);
+  margin-bottom: 16px;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 12px;
+}
+
+.ctrl-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: rgba(196, 182, 160, 0.78);
+}
+
+kbd {
+  display: inline-block;
+  padding: 2px 6px;
+  font-family: monospace;
+  font-size: 11px;
+  color: #d1bc97;
+  background: rgba(200, 174, 132, 0.08);
+  border: 1px solid rgba(154, 128, 90, 0.3);
+  border-radius: 3px;
+  white-space: nowrap;
+}
+
+.settings-box {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 12px;
+  color: rgba(188, 174, 152, 0.75);
+}
+
+.slider-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.slider-row input[type='range'] {
+  width: 170px;
+  accent-color: #a68658;
+  cursor: pointer;
+}
+
+@media (max-width: 560px) {
+  .controls-grid {
+    grid-template-columns: 1fr;
+  }
+}

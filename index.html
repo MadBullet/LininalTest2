@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ВЕРХНИЙ КАТАЛОГ — Бесконечная библиотека сна</title>
+  </head>
+  <body>
+    <div id="game-root">
+      <canvas id="game-canvas"></canvas>
+
+      <!-- Subtle in-game HUD -->
+      <div id="hud" class="hidden">
+        <div id="reticle"></div>
+        <div id="mantle-hint" class="hidden">Зацеп за карниз</div>
+
+        <!-- Atmospheric sector transition whisper -->
+        <div id="sector-banner" class="hidden">
+          <div class="sector-line"></div>
+          <div id="sector-banner-text">ВХОДНОЙ КАСКАД</div>
+          <div class="sector-line"></div>
+        </div>
+
+        <div id="plaque-caption" class="hidden">
+          <div id="plaque-code"></div>
+          <div id="plaque-sub"></div>
+        </div>
+
+        <div id="status-bar">
+          <span id="status-cycle">СОН I</span>
+          <span class="sep">·</span>
+          <span id="status-sector">ВХОДНОЙ КАСКАД</span>
+          <span class="sep">·</span>
+          <span id="status-dist">0 м от входа</span>
+          <span class="sep">·</span>
+          <span id="status-flashlight">Фонарик: выкл [F]</span>
+          <span class="sep">·</span>
+          <span class="muted">[H] скрыть интерфейс</span>
+        </div>
+      </div>
+
+      <!-- Post-fall fatal impact blackout caption -->
+      <div id="death-overlay" class="hidden">
+        <div class="death-inner">
+          <div class="death-title">ПАДЕНИЕ ОБОРВАЛОСЬ ЭТАЖОМ НИЖЕ</div>
+          <div id="death-desc" class="death-desc">
+            Пропасть вывела сквозь книжный потолок в другой зал бесконечной структуры.
+          </div>
+          <div id="death-stats" class="death-stats">Пройдено от входа: 0 м</div>
+        </div>
+      </div>
+
+      <!-- Start / Pause Atmospheric Overlay -->
+      <div id="menu-overlay">
+        <div class="menu-panel">
+          <div class="eyebrow">ЛИМИНАЛЬНОЕ ПРОСТРАНСТВО // ПРОЦЕДУРНЫЙ АРХИВ</div>
+          <h1 class="title">БИБЛИОТЕКА СНА</h1>
+          <p class="subtitle">
+            Бесконечный мрачный архив под потолком из книг. Между стеллажами — один метр пустоты и
+            бездонная пропасть, ведущая сквозь своды следующих ярусов.
+          </p>
+
+          <button id="play-btn" class="primary-btn">ВОЙТИ В ЗАЛ</button>
+
+          <div class="controls-grid">
+            <div class="ctrl-row"><kbd>W A S D</kbd> <span>Шаг по верхам стеллажей</span></div>
+            <div class="ctrl-row"><kbd>Shift</kbd> <span>Разбег перед прыжком</span></div>
+            <div class="ctrl-row"><kbd>Пробел</kbd> <span>Прыжок / зацеп за край полки</span></div>
+            <div class="ctrl-row"><kbd>F</kbd> / <kbd>ПКМ</kbd> <span>Фонарик</span></div>
+            <div class="ctrl-row"><kbd>R</kbd> <span>Вернуться на каменный балкон</span></div>
+            <div class="ctrl-row"><kbd>Esc</kbd> <span>Пауза и настройки</span></div>
+          </div>
+
+          <div class="settings-box">
+            <label class="slider-row">
+              <span>Чувствительность мыши</span>
+              <input id="sens-slider" type="range" min="0.5" max="4.0" step="0.1" value="2.0" />
+            </label>
+            <label class="slider-row">
+              <span>Громкость эмбиента и шорохов</span>
+              <input id="vol-slider" type="range" min="0" max="1" step="0.05" value="0.78" />
+            </label>
+            <label class="slider-row">
+              <span>Экспозиция (яркость зала)</span>
+              <input id="exp-slider" type="range" min="0.55" max="1.60" step="0.05" value="1.06" />
+            </label>
+            <label class="slider-row">
+              <span>Плотность мрачной дымки</span>
+              <input id="fog-slider" type="range" min="0.007" max="0.022" step="0.0005" value="0.0115" />
+            </label>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
