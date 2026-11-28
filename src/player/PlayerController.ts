@@ -158,6 +158,11 @@ export class PlayerController {
   public onWorldResetByLocal?: (seed: number, cycle: number, isAbyss: boolean) => void;
   public onSharedShelfTouch?: (collider: AABBCollider) => void;
   public onPlayerDeath?: () => void;
+  /** Return true only when a special realm handled its own respawn. */
+  public onRespawnOverride?: () => boolean;
+  /** Optional encounter owns the lock; pointer movement is used to struggle. */
+  public gazeLock: { isCameraLocked(): boolean; resist(dx: number, dy: number): unknown } | null = null;
+  public gazeTarget: THREE.Vector3 | null = null;
 
   // Co-op shared world flags
   public coopSharedWorldMode = false;
@@ -187,6 +192,12 @@ export class PlayerController {
     // match the camera optical center (50%, 50% reticle) pixel-for-pixel at all distances!
     this.spotMain = new THREE.SpotLight('#f3e6cf', 0, 84, 0.42, 0.52, 1.15);
     this.spotMain.position.set(0, 0, 0);
+    this.spotMain.castShadow = true;
+    this.spotMain.shadow.mapSize.set(1024, 1024);
+    this.spotMain.shadow.camera.near = 0.15;
+    this.spotMain.shadow.camera.far = 45;
+    this.spotMain.shadow.bias = -0.00015;
+    this.spotMain.shadow.normalBias = 0.025;
 
     this.spotSpill = new THREE.SpotLight('#d8c4a6', 0, 32, 0.94, 0.92, 1.42);
     this.spotSpill.position.set(0, 0, 0);
@@ -293,7 +304,9 @@ export class PlayerController {
 
   private applyFlashlightIntensities(): void {
     this.spotMain.intensity = this.flashlightOn ? 44.0 * this.presenceLightMult : 0;
-    this.spotSpill.intensity = this.flashlightOn ? 10.5 * this.presenceLightMult : 0;
+    // Keep the unshadowed peripheral fill subtle, so it does not wash out
+    // the main shadow-casting beam or visibly light up behind walls.
+    this.spotSpill.intensity = this.flashlightOn ? 3.5 * this.presenceLightMult : 0;
   }
 
   private isCrouchKeyHeld(): boolean {
@@ -355,6 +368,10 @@ export class PlayerController {
       if (!this.isPlaying) return;
       if (!document.pointerLockElement && !draggingFallback) return;
       if (this.phase === 'dead_blackout') return;
+      if (this.gazeLock?.isCameraLocked()) {
+        this.gazeLock.resist(e.movementX, e.movementY);
+        return;
+      }
 
       this.yaw -= e.movementX * this.sensitivity;
       this.pitch -= e.movementY * this.sensitivity;
@@ -420,7 +437,28 @@ export class PlayerController {
     return true;
   }
 
+  /** Local realm transition, without resetting the shared dream or inventory. */
+  public teleportTo(position: THREE.Vector3, yaw = 0, pitch = -0.05): void {
+    this.position.copy(position);
+    this.velocity.set(0, 0, 0);
+    this.yaw = yaw; this.pitch = pitch;
+    this.grounded = true;
+    this.hasJumpedInAir = false; this.hasVertWallranInAir = false;
+    this.isCrouching = false; this.isSliding = false;
+    this.currentEyeHeight = STAND_EYE_HEIGHT;
+    this.fallPeakY = position.y; this.landingDip = 0;
+    this.squatTimer = 0; this.squatDuration = 0; this.squatAmplitude = 0;
+    this.cameraRoll = 0; this.targetCameraRoll = 0; this.lateralEyeOffset = 0;
+    this.lastWallNormalX = 0; this.lastWallNormalZ = 0; this.sameWallLockTimer = 0;
+    this.jumpBufferTimer = 0; this.coyoteTimer = 0;
+    this.phase = 'normal'; this.blackoutProgress = 0; this.impactFlash = 0; this.veilMistPulse = 0;
+    this.keys.clear();
+    this.onDeathOverlayUpdate?.(false, Math.round(this.maxDistanceMeters), this.cycleCount);
+    this.syncCamera(0);
+  }
+
   public respawnOnBalcony(incrementCycle: boolean): void {
+    if (this.onRespawnOverride?.()) return;
     const spawnOffsets = [-1.25, -0.42, 0.42, 1.25];
     const spawnX = this.coopSharedWorldMode ? (spawnOffsets[this.coopSpawnSlot] ?? 0) : 0;
 
@@ -1145,7 +1183,7 @@ export class PlayerController {
     }
 
     // Track furthest exploration distance from the entrance
-    if (this.phase === 'normal') {
+    if (this.phase === 'normal' && !this.world.isEyeTrialActive?.()) {
       const dist = Math.hypot(this.position.x, this.position.z - 2.35);
       if (dist > this.maxDistanceMeters) {
         this.maxDistanceMeters = dist;
@@ -1471,6 +1509,15 @@ export class PlayerController {
       this.position.z - Math.sin(this.yaw) * bobX
     );
 
+    if (this.gazeTarget && this.gazeLock?.isCameraLocked()) {
+      const dx = this.gazeTarget.x - this.camera.position.x;
+      const dy = this.gazeTarget.y - this.camera.position.y;
+      const dz = this.gazeTarget.z - this.camera.position.z;
+      if (Math.hypot(dx, dy, dz) > 1e-6) {
+        this.yaw = Math.atan2(-dx, -dz);
+        this.pitch = Math.atan2(dy, Math.hypot(dx, dz));
+      }
+    }
     const euler = new THREE.Euler(this.pitch, this.yaw, this.cameraRoll, 'YXZ');
     this.camera.quaternion.setFromEuler(euler);
 

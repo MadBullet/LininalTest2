@@ -78,11 +78,10 @@ export class RemoteCharacterAvatar {
   private hipR = new THREE.Group();
   private kneeR = new THREE.Group();
 
-  // Remote flashlight (3D SpotLight + soft volumetric beam cone)
+  // Use a real spotlight rather than an opaque geometric cone.
   private flashPivot = new THREE.Group();
   private spotLight!: THREE.SpotLight;
   private spotTarget = new THREE.Object3D();
-  private beamCone!: THREE.Mesh;
   private lensGlow!: THREE.Mesh;
 
   // Nameplate + speaking badge
@@ -182,6 +181,8 @@ export class RemoteCharacterAvatar {
 
   private addMesh(parent: THREE.Object3D, geo: THREE.BufferGeometry, mat: THREE.Material, x = 0, y = 0, z = 0): THREE.Mesh {
     const m = new THREE.Mesh(geo, mat);
+    m.castShadow = true;
+    m.receiveShadow = true;
     m.position.set(x, y, z);
     parent.add(m);
     this.rigMeshes.push(m);
@@ -294,27 +295,18 @@ export class RemoteCharacterAvatar {
     this.flashPivot.position.set(0.12, 0.34, -0.16);
     this.spine.add(this.flashPivot);
 
-    this.spotLight = new THREE.SpotLight('#efe0c4', 2.4, 38, 0.46, 0.62, 1.35);
+    this.spotLight = new THREE.SpotLight('#efe0c4', 32, 38, 0.46, 0.62, 1.35);
     this.spotLight.position.set(0, 0, 0);
+    this.spotLight.castShadow = true;
+    this.spotLight.shadow.mapSize.set(256, 256);
+    this.spotLight.shadow.camera.near = 0.18;
+    this.spotLight.shadow.camera.far = 35;
+    this.spotLight.shadow.bias = -0.0002;
+    this.spotLight.shadow.normalBias = 0.025;
     this.spotTarget.position.set(0, 0, -18);
     this.flashPivot.add(this.spotLight);
     this.flashPivot.add(this.spotTarget);
     this.spotLight.target = this.spotTarget;
-
-    // Subtle volumetric cone so teammates can see the light beam cutting through dusty air
-    const coneGeo = new THREE.ConeGeometry(1.65, 9.5, 16, 1, true);
-    coneGeo.translate(0, -4.75, 0);
-    coneGeo.rotateX(Math.PI * 0.5);
-    const coneMat = new THREE.MeshBasicMaterial({
-      color: '#f2e3c6',
-      transparent: true,
-      opacity: 0.055,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending,
-    });
-    this.beamCone = new THREE.Mesh(coneGeo, coneMat);
-    this.flashPivot.add(this.beamCone);
 
     const lensGeo = new THREE.SphereGeometry(0.032, 8, 8);
     const lensMat = new THREE.MeshBasicMaterial({ color: '#fff3d6' });
@@ -458,7 +450,6 @@ export class RemoteCharacterAvatar {
 
     // Update flashlight visibility & pitch
     this.spotLight.visible = this.flashlightOn;
-    this.beamCone.visible = this.flashlightOn;
     this.lensGlow.visible = this.flashlightOn;
     this.flashPivot.rotation.x = this.currentPitch;
 
@@ -691,8 +682,6 @@ export class RemoteCharacterAvatar {
 
   public dispose(): void {
     this.clearRigMeshes();
-    this.beamCone.geometry.dispose();
-    (this.beamCone.material as THREE.Material).dispose();
     this.lensGlow.geometry.dispose();
     (this.lensGlow.material as THREE.Material).dispose();
     this.nameTex.dispose();

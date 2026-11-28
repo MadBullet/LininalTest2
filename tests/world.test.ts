@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { CollapseScheduler } from '../src/world/CollapseScheduler';
 import { FallingShelfPhysics } from '../src/world/FallingShelfPhysics';
 import { startLocalCoopHost } from '../src/coop/HostLaunch';
-import { WorldGenerator, GRID_PITCH } from '../src/world/WorldGenerator';
+import { WorldGenerator, GRID_PITCH, mainRouteRow } from '../src/world/WorldGenerator';
 import { hash2i } from '../src/utils/noise';
 
 test('long survival triggers once and events respect the five-minute cooldown', () => {
@@ -237,7 +237,7 @@ test('shared shelf snapshots create moving geometry, restore late joiners and tr
   guest.clearTippedShelves();
 });
 
-test('forward route has stable surfaces, gentle height changes, and bounded isolated jumps across seeds and tiers', () => {
+test('turning route has stable connected turns and isolated jump gaps across seeds and tiers', () => {
   const texture = new THREE.Texture();
   const textures = new Proxy({ plaqueMaps: [texture, texture, texture, texture] }, {
     get(target, key) { return Reflect.get(target, key) ?? texture; },
@@ -246,18 +246,32 @@ test('forward route has stable surfaces, gentle height changes, and bounded isol
   for (const seed of [1337, 9256, 55555, -197]) {
     world.worldSeed = seed;
     for (const tier of [-2, 0, 3]) {
+      let turns = 0, gaps = 0;
       for (let gz = -1; gz >= -1200; gz--) {
-        const c = world.getCellWithConnections(0, gz, tier);
-        assert.equal(c.exists, true, `${seed} ${tier} ${gz}`);
-        assert.equal(c.reachesCeiling, false);
-        assert.ok(Math.abs(c.topY - tier * 30) <= 2.16001);
-        const next = world.getCellWithConnections(0, gz - 1, tier);
-        assert.ok(Math.abs(c.topY - next.topY) < 0.08);
-        if (gz < -1 && !c.connectPosZ) {
-          assert.equal(world.getCellWithConnections(0, gz - 1, tier).connectPosZ, true);
-          assert.equal(world.getCellWithConnections(0, gz + 1, tier).connectPosZ, true);
+        const row = mainRouteRow(gz, tier, seed)!;
+        if (row.minX !== row.maxX) turns++;
+        for (let gx = row.minX; gx <= row.maxX; gx++) {
+          const c = world.getCellWithConnections(gx, gz, tier);
+          assert.equal(c.exists, true, `${seed} ${tier} ${gx}:${gz}`);
+          assert.equal(c.reachesCeiling, false);
+          assert.ok(Math.abs(c.topY - tier * 30) <= 2.16001);
+          if (gx < row.maxX) assert.equal(c.connectPosX, true);
+        }
+        if (gz < -1) {
+          const previous = mainRouteRow(gz + 1, tier, seed)!;
+          const shared = Math.max(row.minX, previous.minX);
+          assert.ok(shared <= Math.min(row.maxX, previous.maxX));
+          const c = world.getCellWithConnections(shared, gz, tier);
+          const next = world.getCellWithConnections(shared, gz + 1, tier);
+          assert.ok(Math.abs(c.topY - next.topY) < 0.08);
+          if (!c.connectPosZ) {
+            gaps++;
+            assert.equal((-gz - 1) % 7, 4);
+            assert.equal(row.minX, row.maxX);
+          }
         }
       }
+      assert.ok(turns > 100 && gaps > 100);
     }
   }
   assert.equal(world.getCellWithConnections(0, -1, 0).topY, 0);
@@ -281,18 +295,31 @@ test('the real movement controller can traverse forward route and jump its gaps'
       const audio = new Proxy({}, { get: () => () => {} });
       const player = new PlayerController(new THREE.PerspectiveCamera(), scene, world, audio as never) as any;
       player.isPlaying = true;
-      player.keys.add('KeyW');
-      for (let i = 0; i < 1300 && player.position.z > -52; i++) {
-        for (let cell = 9; cell <= 36; cell += 9) {
-          const center = -(cell - 0.5) * GRID_PITCH;
-          const before = player.position.z - center;
-          if (player.grounded && before > 0.8 && before < 1.5) player.jumpBufferTimer = 0.15;
+      const waypoints: Array<{ x: number; z: number; jump: boolean }> = [];
+      let lastX = 0;
+      for (let gz = -1; gz >= -25; gz--) {
+        const row = mainRouteRow(gz, 0, 1337)!;
+        waypoints.push({ x: lastX * GRID_PITCH, z: gz * GRID_PITCH, jump: (-gz - 1) % 7 === 4 });
+        const step = Math.sign(row.forwardX - lastX);
+        for (let x = lastX + step; step !== 0 && (step > 0 ? x <= row.forwardX : x >= row.forwardX); x += step) {
+          waypoints.push({ x: x * GRID_PITCH, z: gz * GRID_PITCH, jump: false });
         }
+        lastX = row.forwardX;
+      }
+      let waypoint = 0;
+      for (let i = 0; i < 6000 && waypoint < waypoints.length; i++) {
+        const target = waypoints[waypoint];
+        const dx = target.x - player.position.x, dz = target.z - player.position.z;
+        const distance = Math.hypot(dx, dz);
+        if (distance < 0.25) { waypoint++; continue; }
+        player.yaw = Math.atan2(-dx, -dz);
+        player.keys.add('KeyW');
+        if (target.jump && player.grounded && distance < 1.5) player.jumpBufferTimer = 0.15;
         player.update(1 / 60);
         assert.notEqual(player.phase, 'dead_blackout');
-        assert.ok(player.position.y > -4, `fell in ${collapsed ? 'collapsed' : 'normal'} world at z=${player.position.z} y=${player.position.y}`);
+        assert.ok(player.position.y > -4, `fell at waypoint ${waypoint}: ${player.position.toArray()}`);
       }
-      assert.ok(player.position.z < -52, `blocked in ${collapsed ? 'collapsed' : 'normal'} world at z=${player.position.z}`);
+      assert.equal(waypoint, waypoints.length, `blocked at waypoint ${waypoint}: ${player.position.toArray()}`);
     }
   } finally {
     if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
@@ -300,4 +327,61 @@ test('the real movement controller can traverse forward route and jump its gaps'
     if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument);
     else Reflect.deleteProperty(globalThis, 'document');
   }
+});
+
+test('both shelf types use matching visible and shadow cutouts without cutting caps', () => {
+  const texture = new THREE.Texture();
+  const textures = new Proxy({ plaqueMaps: [texture, texture, texture, texture] }, {
+    get(target, key) { return Reflect.get(target, key) ?? texture; },
+  });
+  const world = new WorldGenerator(new THREE.Scene(), textures as never, 1337) as any;
+  const shelf = world.shelfBodyInst as THREE.InstancedMesh;
+  const material = shelf.material as THREE.MeshStandardMaterial;
+  const depth = shelf.customDepthMaterial as THREE.MeshDepthMaterial;
+  assert.equal(material.alphaMap, texture);
+  assert.equal(depth.alphaMap, texture);
+  assert.equal(material.alphaTest, 0.5);
+  assert.equal(depth.alphaTest, 0.5);
+  const surfaceShader = { uniforms: {}, vertexShader: THREE.ShaderLib.standard.vertexShader, fragmentShader: THREE.ShaderLib.standard.fragmentShader };
+  const depthShader = { uniforms: {}, vertexShader: THREE.ShaderLib.depth.vertexShader, fragmentShader: THREE.ShaderLib.depth.fragmentShader };
+  material.onBeforeCompile(surfaceShader as never, {} as never);
+  depth.onBeforeCompile(depthShader as never, {} as never);
+  assert.match(surfaceShader.vertexShader, /vAlphaMapUv = sUV/);
+  assert.match(depthShader.vertexShader, /vAlphaMapUv = vec2\(horiz/);
+  assert.match(surfaceShader.fragmentShader, /vIsCapFace < 0\.5/);
+  assert.match(depthShader.fragmentShader, /vShelfCap < 0\.5/);
+  assert.doesNotMatch(depthShader.vertexShader, /\\n/);
+  assert.doesNotMatch(depthShader.fragmentShader, /\\n/);
+  const desol = world.desolShelfBodyInst as THREE.InstancedMesh;
+  const desolMaterial = desol.material as THREE.MeshStandardMaterial;
+  const desolDepth = desol.customDepthMaterial as THREE.MeshDepthMaterial;
+  assert.equal(desolMaterial.alphaMap, texture);
+  assert.equal(desolDepth.alphaMap, texture);
+  assert.equal(desolMaterial.alphaTest, 0.5);
+  assert.equal(desolDepth.alphaTest, 0.5);
+  const desolShader = { uniforms: {}, vertexShader: THREE.ShaderLib.depth.vertexShader, fragmentShader: THREE.ShaderLib.depth.fragmentShader };
+  desolDepth.onBeforeCompile(desolShader as never, {} as never);
+  assert.match(desolShader.vertexShader, /vAlphaMapUv = vec2\(horiz/);
+  assert.match(desolShader.fragmentShader, /vShelfCap < 0\.5/);
+});
+
+test('overhead clearance follows real geometry instead of a tier-wide ceiling', () => {
+  const texture = new THREE.Texture();
+  const textures = new Proxy({ plaqueMaps: [texture, texture, texture, texture] }, {
+    get(target, key) { return Reflect.get(target, key) ?? texture; },
+  });
+  const scene = new THREE.Scene();
+  const world = new WorldGenerator(scene, textures as never, 1337) as any;
+  // No giant player-following tier planes are created.
+  assert.equal(scene.children.some((child: any) => child.geometry?.parameters?.width === 480), false);
+  const colliders: any[] = Array.from(world.chunks.values()).flatMap((chunk: any) => chunk.colliders);
+  const upper = colliders.find(c => c.minY > 5 && c.minY < 35 && c.maxX - c.minX > 0.2 && c.maxZ - c.minZ > 0.2);
+  assert.ok(upper, 'expected an actual shelf on an upper tier');
+  const x = (upper.minX + upper.maxX) / 2, z = (upper.minZ + upper.maxZ) / 2;
+  const nearby: any[] = [];
+  world.queryNearbyColliders(x, z, nearby, 0.35);
+  const expected = Math.min(...nearby.filter(c => c.minY > 0.3 && x + 0.24 > c.minX && x - 0.24 < c.maxX && z + 0.24 > c.minZ && z - 0.24 < c.maxZ).map(c => c.minY));
+  assert.equal(world.getOverheadCeilingLimitY(x, 0, z), expected);
+  // Empty space at heights above all loaded geometry has no invisible ceiling.
+  assert.equal(world.getOverheadCeilingLimitY(0, 1000, 0), Infinity);
 });

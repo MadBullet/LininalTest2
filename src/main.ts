@@ -1,18 +1,26 @@
 import * as THREE from 'three';
-import { AudioEngine } from './audio/AudioEngine';
+import { AudioEngine, type SpatialCueHandle } from './audio/AudioEngine';
 import { SOUND_CATALOG, SoundCategoryId } from './audio/SoundCatalog';
 import { CHARACTER_ARCHETYPES, getArchetypeDef } from './coop/CharacterModel';
 import { CoopManager, CoopStatusSnapshot } from './coop/CoopManager';
 import { AtmosphereAndPost } from './graphics/AtmosphereAndPost';
+import { FlashlightBounce } from './graphics/FlashlightBounce';
 import { createLibraryTextures } from './graphics/ProceduralTextures';
 import { PlayerController } from './player/PlayerController';
 import { PresenceSystem } from './world/PresenceSystem';
-import { AnomalyHazards, HazardKind, HazardTarget, HAZARD_LABELS, HAZARD_WARNING_SECONDS } from './world/AnomalyHazards';
-import { HazardVisuals } from './world/HazardVisuals';
 import { MajorCollapse } from './world/MajorCollapse';
 import { CollapseVisuals } from './world/CollapseVisuals';
+import { nearbySpatialFields, spatialFieldEffect, SpatialFieldWarnings } from './world/SpatialAnomalyField';
+import { YellowAnomaly, isYellowShelf, YELLOW_GRAVITY } from './world/YellowAnomaly';
+import { RecordPlayerDirector, RECORD_TRACKS, type RecordEvent } from './world/RecordPlayerDirector';
+import { RecordPlayerVisuals, isLookingAtEye } from './world/RecordPlayerVisuals';
+import { EyeEncounter } from './world/EyeEncounter';
+import { EyeTrialSession, type CaptureLocation } from './world/EyeTrialSession';
+import { EchoShelfDirector } from './world/EchoShelfDirector';
 import {
   getTierIndexAtY,
+  getTierCeilingY,
+  AABBCollider,
   SECTOR_NAMES_RU,
   SectorKind,
   WorldGenerator,
@@ -41,12 +49,6 @@ function toRoman(num: number): string {
   return res;
 }
 
-function formatTierLabel(tierIdx: number): string {
-  if (tierIdx === 0) return 'ЯРУС 0';
-  if (tierIdx > 0) return `ЯРУС +${toRoman(tierIdx)}`;
-  return `ЯРУС −${toRoman(Math.abs(tierIdx))}`;
-}
-
 type MenuTabId = 'main' | 'coop' | 'sounds' | 'notes';
 
 class LiminalLibraryGame {
@@ -58,16 +60,38 @@ class LiminalLibraryGame {
   private world: WorldGenerator;
   private presence: PresenceSystem;
   private atmosphere: AtmosphereAndPost;
+  private flashlightBounce: FlashlightBounce;
+  private performanceMode = false;
   private player: PlayerController;
   private coop: CoopManager;
-  private hazards = new AnomalyHazards();
-  private hazardVisuals: HazardVisuals;
   private collapse = new MajorCollapse();
   private collapseVisuals: CollapseVisuals;
   private collapseBroadcastTimer = 0;
-  private hazardBroadcastTimer = 0;
   private lastHazardRoom: string | null = null;
   private lastHazardWorld = '';
+  private spatialWarnings = new SpatialFieldWarnings();
+  private recordDirector = new RecordPlayerDirector();
+  private echo = new EchoShelfDirector();
+  private echoBroadcastTimer = 0;
+  private echoWarningId = 0;
+  private echoTriggerId = 0;
+  private recordVisuals: RecordPlayerVisuals;
+  private eye = new EyeEncounter();
+  private eyeTrial: EyeTrialSession;
+  private captureLocation: CaptureLocation | null = null;
+  private recordBroadcastTimer = 0;
+  private recordAudioKey = '';
+  private recordAudioGeneration = 0;
+  private recordAudio: SpatialCueHandle | null = null;
+  private recordOcclusionTimer = 0;
+  private yellow = new YellowAnomaly();
+  private yellowRoom: string | null | undefined;
+  private yellowWorld = '';
+  private yellowBroadcast = 0;
+  private yellowScan = 0;
+  private yellowRequestAt = -Infinity;
+  private yellowColliders: AABBCollider[] = [];
+  private yellowMesh: THREE.InstancedMesh;
 
   private clock = new THREE.Clock();
   private elapsed = 0;
@@ -86,10 +110,10 @@ class LiminalLibraryGame {
   private deathSub = document.getElementById('death-sub')!;
 
   private statusCycle = document.getElementById('status-cycle')!;
-  private statusTier = document.getElementById('status-tier')!;
   private statusSector = document.getElementById('status-sector')!;
   private statusDist = document.getElementById('status-dist')!;
   private statusLight = document.getElementById('status-light')!;
+  private statusYellow = document.getElementById('status-yellow')!;
 
   // Co-op HUD & Menu Elements
   private coopHud = document.getElementById('coop-hud')!;
@@ -133,7 +157,6 @@ class LiminalLibraryGame {
   private micMeterFill = document.getElementById('mic-meter-fill')!;
 
   private currentSector: SectorKind = 'threshold';
-  private currentTier = 0;
   private bannerTimeout: number | null = null;
   private hudHidden = false;
   private hasStartedOnce = false;
@@ -151,10 +174,17 @@ class LiminalLibraryGame {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.8));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.06;
+    this.renderer.toneMappingExposure = 0.92;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
+    this.yellowMesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.22, 1),
+      new THREE.MeshStandardMaterial({ color: 0xf4c144, emissive: 0xc68414, emissiveIntensity: 1.3, roughness: 0.35 }), 48);
+    this.yellowMesh.count = 0;
+    this.yellowMesh.frustumCulled = false;
+    this.scene.add(this.yellowMesh);
     this.camera = new THREE.PerspectiveCamera(
       80,
       window.innerWidth / window.innerHeight,
@@ -164,32 +194,39 @@ class LiminalLibraryGame {
 
     const textures = createLibraryTextures();
     this.audio = new AudioEngine();
-    this.world = new WorldGenerator(this.scene, textures, 1337);
+    this.world = new WorldGenerator(this.scene, textures, 1337, { experimentalMegastructure: true });
     this.presence = new PresenceSystem(this.scene, this.world, this.audio);
     this.atmosphere = new AtmosphereAndPost(this.renderer, this.scene, this.camera, textures);
+    this.flashlightBounce = new FlashlightBounce(this.scene, this.world);
     this.player = new PlayerController(this.camera, this.scene, this.world, this.audio);
+    this.player.gazeLock = this.eye;
+    this.recordVisuals = new RecordPlayerVisuals(this.scene);
+    this.eyeTrial = new EyeTrialSession(this.world, this.player, textures);
+    this.eyeTrial.onGustWarning = () => {
+      this.showBannerText('ГЛАЗ · ПРИБЛИЖАЕТСЯ ПОРЫВ');
+      this.audio.playSpatialPresenceCue('corner_retreat', this.player.position.x, this.player.position.y + 1.5, this.player.position.z - 4, false);
+    };
+    this.eyeTrial.onTrialRespawn = () => this.showBannerText('ИСПЫТАНИЕ · НАЧАЛО');
+    this.eyeTrial.onFinish = () => { this.eye.finishTrial(); this.showBannerText('ВОЗВРАЩЕНИЕ'); };
     this.world.onShelfTipStarted = (concrete, x, y, z) => this.audio.playShelfTipStart3D(concrete, x, y, z);
     this.coop = new CoopManager(this.scene, this.world, this.player, this.audio);
-    this.hazardVisuals = new HazardVisuals(this.scene);
-    this.collapseVisuals = new CollapseVisuals(this.scene);
+    this.coop.onFootstep = (x, y, z) => {
+      const status = this.coop.getStatusSnapshot();
+      if ((!status.inRoom || status.isHost) && this.echo.footstep(x, y, z) && status.inRoom) {
+        this.coop.publishWorldEvent('echo_snapshot', { state: this.echo.snapshot() });
+      }
+    };
+    this.collapseVisuals = new CollapseVisuals(this.scene, textures);
     this.collapse.onWarning = event => {
       this.audio.playShelfTipStart3D(true, event.x, event.y + 8, event.z);
       if (this.player.isPlaying && Math.hypot(this.player.position.x - event.x, this.player.position.z - event.z) < 45) this.showBannerText('СВОД ТРЕЩИТ · ОСТОРОЖНО');
     };
     this.collapse.onImpact = event => this.audio.playShelfTipStart3D(true, event.x, event.y + 4, event.z);
     this.player.onPlayerDeath = () => {
+      if (this.eyeTrial.isActive()) return;
       const status = this.coop.getStatusSnapshot();
       if (!status.inRoom || status.isHost) this.collapse.recordDeath();
       else this.coop.requestWorldAction('player_death', {});
-    };
-    this.coop.onWorldRequest = payload => {
-      if (payload.kind === 'player_death') this.collapse.recordDeath();
-    };
-    this.hazards.onWarning = event => {
-      this.audio.playShelfTipStart3D(false, event.x, event.y + 1, event.z);
-      if (this.player.isPlaying && Math.hypot(this.player.position.x - event.x, this.player.position.z - event.z) < 24) {
-        this.showBannerText(`${HAZARD_LABELS[event.kind]} · ОСТОРОЖНО`);
-      }
     };
     this.coop.onWorldEvent = payload => {
       if (!payload.data || typeof payload.data !== 'object') return;
@@ -197,8 +234,21 @@ class LiminalLibraryGame {
       // Clear old state before applying the snapshot, not on the next frame.
       this.resetHazardsForWorldChange();
       const state = (payload.data as Record<string, unknown>).state;
-      if (payload.kind === 'hazard_snapshot') this.hazards.restore(state);
       if (payload.kind === 'collapse_snapshot') this.collapse.restore(state);
+      if (payload.kind === 'record_snapshot') this.recordDirector.restore(state, this.lastHazardWorld);
+      if (payload.kind === 'echo_snapshot') this.echo.restore(state, this.lastHazardWorld);
+      if (payload.kind === 'yellow_snapshot') {
+        this.resetYellowForWorldChange();
+        this.yellow.restore(state, this.yellowWorld);
+      }
+    };
+    this.coop.onWorldRequest = (payload, senderId) => {
+      if (payload.kind === 'player_death') this.collapse.recordDeath();
+      this.resetYellowForWorldChange();
+      if (!payload.data || typeof payload.data !== 'object') return;
+      const data = payload.data as Record<string, unknown>;
+      if (payload.kind === 'yellow_pickup' && typeof data.key === 'string') this.tryYellowPickup(senderId, data.key);
+      if (payload.kind === 'yellow_use') this.useYellow(senderId);
     };
 
     this.player.onFlashlightChanged = (on) => {
@@ -209,15 +259,13 @@ class LiminalLibraryGame {
       if (visible) {
         this.deathOverlay.classList.remove('hidden');
         const fallInfo = fallMeters ? `Падение с высоты ${fallMeters} м · ` : '';
-        const modeInfo = this.player.coopSharedWorldMode
+        const modeInfo = this.eyeTrial.isActive() ? 'Возвращение к началу испытания...' : this.player.coopSharedWorldMode
           ? 'Возвращение на общий балкон комнаты...'
           : `Сон ${toRoman(cycle)} пройден на ${distMeters} м · Возрождение на каменном балконе...`;
         this.deathSub.textContent = `${fallInfo}${modeInfo}`;
       } else {
         this.deathOverlay.classList.add('hidden');
         this.statusCycle.textContent = `СОН ${toRoman(cycle)}`;
-        this.currentTier = 0;
-        this.statusTier.textContent = formatTierLabel(0);
         this.showSectorBanner('threshold');
       }
     };
@@ -674,6 +722,11 @@ class LiminalLibraryGame {
           this.plaqueCaption.classList.add('hidden');
         }
       }
+      if (e.code === 'KeyG' && this.player.isPlaying && this.player.phase !== 'dead_blackout' && !e.repeat) {
+        const status = this.coop.getStatusSnapshot();
+        if (!status.inRoom || status.isHost) this.useYellow(this.coop.getLocalPlayerId());
+        else if (this.yellow.hasItem(this.coop.getLocalPlayerId())) this.coop.requestWorldAction('yellow_use', {});
+      }
       if (e.code === 'KeyJ' && !e.repeat) {
         if (this.player.isPlaying) this.openPauseOverlay('notes');
         else this.switchMenuTab('notes');
@@ -708,6 +761,20 @@ class LiminalLibraryGame {
     const optSens = document.getElementById('opt-sens') as HTMLInputElement;
     const optFov = document.getElementById('opt-fov') as HTMLInputElement;
     const optVol = document.getElementById('opt-vol') as HTMLInputElement;
+    const optPerformance = document.getElementById('opt-performance') as HTMLInputElement;
+    try { optPerformance.checked = localStorage.getItem('liminal-performance-mode') === '1'; } catch { /* storage is optional */ }
+    const applyPerformance = () => {
+      this.performanceMode = optPerformance.checked;
+      this.atmosphere.setPerformanceMode(optPerformance.checked);
+      const ratio = Math.min(window.devicePixelRatio, optPerformance.checked ? 1 : 1.8);
+      this.renderer.setPixelRatio(ratio);
+      this.atmosphere.setPixelRatio(ratio);
+      this.renderer.setSize(window.innerWidth, window.innerHeight);
+      this.atmosphere.setSize(window.innerWidth, window.innerHeight);
+      try { localStorage.setItem('liminal-performance-mode', optPerformance.checked ? '1' : '0'); } catch { /* storage is optional */ }
+    };
+    optPerformance.addEventListener('change', applyPerformance);
+    applyPerformance();
 
     optSens.addEventListener('input', () => {
       this.player.sensitivity = parseFloat(optSens.value) * 0.002;
@@ -755,22 +822,6 @@ class LiminalLibraryGame {
     }, 3400);
   }
 
-  private selectHazardTarget(kind: HazardKind, anchor: { x: number; y: number; z: number; yaw: number }): HazardTarget | null {
-    const forwardX = -Math.sin(anchor.yaw), forwardZ = -Math.cos(anchor.yaw);
-    const directionX = Math.cos(anchor.yaw), directionZ = -Math.sin(anchor.yaw);
-    if (kind === 'breath' || kind === 'footstep_echo') {
-      const shelf = this.world.findUnstableShelfNear(anchor.x + forwardX * 4, anchor.y, anchor.z + forwardZ * 4);
-      if (!shelf?.cellKey) return null;
-      const sx = (shelf.minX + shelf.maxX) / 2, sz = (shelf.minZ + shelf.maxZ) / 2;
-      if (kind === 'footstep_echo') {
-        return { x: sx, y: shelf.topY, z: sz, directionX, directionZ, shelfKey: shelf.cellKey };
-      }
-      // Eligible isolated shelves point towards a neighbouring empty cell.
-      return { x: sx + (shelf.tipDirX ?? 0) * 2.1, y: shelf.topY, z: sz + (shelf.tipDirZ ?? 0) * 2.1, directionX, directionZ };
-    }
-    return { x: anchor.x + forwardX * 4, y: anchor.y, z: anchor.z + forwardZ * 4, directionX, directionZ };
-  }
-
   private resetHazardsForWorldChange(): void {
     const status = this.coop.getStatusSnapshot();
     const worldKey = `${this.world.getSeed()}:${this.world.getIsAlternateAbyssRealm()}`;
@@ -778,13 +829,203 @@ class LiminalLibraryGame {
       const roomChanged = status.roomCode !== this.lastHazardRoom;
       this.lastHazardRoom = status.roomCode;
       this.lastHazardWorld = worldKey;
-      this.hazards.reset();
+      if (this.eyeTrial.isActive()) this.eyeTrial.cancel();
+      this.eye.reset();
+      this.player.gazeTarget = null;
+      this.captureLocation = null;
+      this.recordDirector.reset(worldKey);
+      this.echo.reset(worldKey);
+      this.echoBroadcastTimer = 0; this.echoWarningId = 0; this.echoTriggerId = 0;
+      this.world.markedEchoShelf = null;
+      this.recordBroadcastTimer = 0;
+      this.syncRecordAudio(null);
+      this.spatialWarnings.reset();
       if (roomChanged) this.collapse.reset();
       else this.collapse.clearWorld();
-      this.world.markedEchoShelf = null;
       this.world.setCollapseState([], null);
-      this.hazardBroadcastTimer = 0;
       this.collapseBroadcastTimer = 0;
+    }
+  }
+
+  private resetYellowForWorldChange(): void {
+    const room = this.coop.getStatusSnapshot().roomCode;
+    if (this.yellowRoom !== room) {
+      this.yellowRoom = room;
+      this.yellow.reset();
+      this.yellowWorld = '';
+    }
+    const key = `${this.world.getSeed()}:${this.world.getIsAlternateAbyssRealm()}`;
+    if (this.yellowWorld !== key) {
+      this.yellowWorld = key;
+      this.yellow.changeWorld(key);
+      this.yellowScan = 0;
+    }
+  }
+
+  private publishYellow(): void {
+    const status = this.coop.getStatusSnapshot();
+    if (status.inRoom && status.isHost) {
+      this.coop.publishWorldEvent('yellow_snapshot', { state: this.yellow.snapshot() });
+      this.yellowBroadcast = 0;
+    }
+  }
+
+  private tryYellowPickup(id: string, key: string): boolean {
+    const player = this.coop.getIdentifiedPlayerLocations().find(p => p.id === id);
+    if (!player || !isYellowShelf(key, this.world.getSeed()) || !this.world.isShelfAvailable(key) || !this.world.isClearItemShelf(key)) return false;
+    const shelf = this.world.getShelfCollider(key);
+    if (!shelf || shelf.canTip || shelf.topY > getTierCeilingY(getTierIndexAtY(shelf.topY)) - 1.1) return false;
+    const x = (shelf.minX + shelf.maxX) * 0.5, z = (shelf.minZ + shelf.maxZ) * 0.5;
+    if (Math.hypot(player.x - x, player.z - z) > 1.3 || Math.abs(player.y - shelf.topY) > 1.2) return false;
+    if (!this.yellow.pickup(id, key)) return false;
+    if (id === this.coop.getLocalPlayerId()) this.showBannerText('ЖЁЛТАЯ АНОМАЛИЯ · [G]');
+    this.publishYellow();
+    return true;
+  }
+
+  private useYellow(id: string): void {
+    if (!this.yellow.use(id, this.coop.getIdentifiedPlayerLocations())) return;
+    this.publishYellow();
+  }
+
+  private updateYellow(dt: number): void {
+    this.resetYellowForWorldChange();
+    this.yellow.advance(dt);
+    const status = this.coop.getStatusSnapshot();
+    const id = this.coop.getLocalPlayerId();
+    if (!status.inRoom || status.isHost) {
+      this.yellow.retainPlayers(status.inRoom ? status.roster.map(p => p.id) : [id]);
+      this.yellowBroadcast += dt;
+      if (this.yellowBroadcast >= 0.5) this.publishYellow();
+    }
+    const remaining = this.yellow.remaining(id);
+    this.statusYellow.classList.toggle('hidden', !this.yellow.hasItem(id) && remaining <= 0);
+    this.statusYellow.textContent = this.yellow.hasItem(id) ? 'Аномалия [G]: ГОТОВА' : `Низкая гравитация: ${Math.ceil(remaining)} с`;
+    this.yellowScan -= dt;
+    if (this.yellowScan > 0) return;
+    this.yellowScan = 0.25;
+    if (!this.player.isPlaying || this.player.phase === 'dead_blackout' || this.eyeTrial.isActive()) { this.yellowMesh.count = 0; return; }
+    const p = this.player.position;
+    this.world.queryNearbyColliders(p.x, p.z, this.yellowColliders, 22);
+    const dummy = new THREE.Object3D();
+    let count = 0;
+    for (const shelf of this.yellowColliders) {
+      const key = shelf.cellKey;
+      if (!key || shelf.canTip || !isYellowShelf(key, this.world.getSeed()) || !this.world.isClearItemShelf(key) || this.yellow.isConsumed(key) ||
+          shelf.topY > getTierCeilingY(getTierIndexAtY(shelf.topY)) - 1.1 || Math.abs(p.y - shelf.topY) > 8) continue;
+      const x = (shelf.minX + shelf.maxX) * 0.5, z = (shelf.minZ + shelf.maxZ) * 0.5;
+      if (count < 48) {
+        dummy.position.set(x, shelf.topY + 0.48, z);
+        dummy.rotation.set(0.4, this.elapsed * 0.6, 0.25);
+        dummy.updateMatrix();
+        this.yellowMesh.setMatrixAt(count++, dummy.matrix);
+      }
+      if (!this.yellow.hasItem(id) && Math.hypot(p.x - x, p.z - z) <= 1.2 && Math.abs(p.y - shelf.topY) <= 1 && this.elapsed - this.yellowRequestAt > 1) {
+        this.yellowRequestAt = this.elapsed;
+        if (!status.inRoom || status.isHost) this.tryYellowPickup(id, key);
+        else this.coop.requestWorldAction('yellow_pickup', { key });
+      }
+    }
+    this.yellowMesh.count = count;
+    this.yellowMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  private syncRecordAudio(event: Readonly<RecordEvent> | null): void {
+    const key = event && !this.eyeTrial.isActive() ? `${this.lastHazardWorld}:${event.id}:${event.shelfKey}:${event.track}` : '';
+    if (key === this.recordAudioKey) return;
+    this.recordAudioKey = key;
+    const generation = ++this.recordAudioGeneration;
+    this.recordAudio?.stopFast();
+    this.recordAudio = null;
+    if (!event || !key) return;
+    void this.audio.playRecordPlayer(RECORD_TRACKS[event.track], event.x, event.y + 0.3, event.z, event.age).then(handle => {
+      if (generation !== this.recordAudioGeneration) { handle?.stopFast(); return; }
+      this.recordAudio = handle;
+    });
+  }
+
+  private updateEcho(dt: number): void {
+    const status = this.coop.getStatusSnapshot();
+    const authoritative = !status.inRoom || status.isHost;
+    const players = this.coop.getSharedPlayerLocations();
+    const result = this.echo.advance(players.length ? dt : 0, authoritative, () => {
+      for (const p of players) {
+        const site = this.world.findEchoShelfNear(p.x, p.y, p.z);
+        if (site) return site;
+      }
+      return null;
+    });
+    const event = this.echo.getEvent();
+    this.world.markedEchoShelf = event && !event.fallen ? event.shelfKey : null;
+    if (result === 'fall' && event) {
+      const shelf = this.world.getShelfCollider(event.shelfKey);
+      if (shelf?.canTip) this.world.tryTriggerShelfTip(shelf, true);
+    }
+    if (status.inRoom && status.isHost) {
+      this.echoBroadcastTimer += dt;
+      if (result || this.echoBroadcastTimer >= 0.5) {
+        this.echoBroadcastTimer = 0;
+        this.coop.publishWorldEvent('echo_snapshot', { state: this.echo.snapshot() });
+      }
+    }
+    if (this.eyeTrial.isActive() || !this.player.isPlaying || !event) return;
+    if (this.echoWarningId !== event.id) {
+      this.echoWarningId = event.id;
+      if (event.age < 4) {
+        const blocked = this.world.computeAcousticOcclusion(this.camera.position.x, this.camera.position.y, this.camera.position.z,
+          event.x, event.y + 1.5, event.z) > 0;
+        this.audio.playSpatialPresenceCue('corner_retreat', event.x, event.y + 1.5, event.z, blocked);
+      }
+    }
+    if (event.triggeredAt !== null && this.echoTriggerId !== event.id) {
+      this.echoTriggerId = event.id;
+      if (event.age - event.triggeredAt < 3) this.audio.playRemotePlayerAction3D('step_walk', 'wood', event.x, event.y + 0.35, event.z);
+    }
+  }
+
+  private updateRecordEvent(dt: number): void {
+    const status = this.coop.getStatusSnapshot();
+    const authoritative = !status.inRoom || status.isHost;
+    const positions = this.coop.getSharedPlayerLocations().filter(p => Math.abs(p.x) < 10000 && Math.abs(p.z) < 10000);
+    const anchor = positions[0];
+    const changed = this.recordDirector.advance(positions.length ? dt : 0, authoritative,
+      anchor ? () => this.world.findRecordSiteNear(anchor.x, anchor.y, anchor.z) : undefined);
+    if (status.inRoom && status.isHost) {
+      this.recordBroadcastTimer += dt;
+      if (changed || this.recordBroadcastTimer >= 0.5) {
+        this.recordBroadcastTimer = 0;
+        this.coop.publishWorldEvent('record_snapshot', { state: this.recordDirector.snapshot() });
+      }
+    }
+    const event = this.recordDirector.getEvent();
+    this.recordVisuals.update(event, this.camera, !this.eyeTrial.isActive());
+    this.syncRecordAudio(event);
+    if (event && this.recordAudio && (this.recordOcclusionTimer -= dt) <= 0) {
+      this.recordOcclusionTimer = 0.5;
+      this.recordAudio.setOccluded(this.world.computeAcousticOcclusion(this.camera.position.x, this.camera.position.y,
+        this.camera.position.z, event.x, event.y + 0.3, event.z) > 0);
+    }
+    if (this.eyeTrial.isActive()) return;
+    if (!this.player.isPlaying || this.player.phase === 'dead_blackout') {
+      this.eye.reset(); this.player.gazeTarget = null; this.captureLocation = null; return;
+    }
+    const target = event ? this.recordVisuals.eyePosition(event) : null;
+    const looking = !!target && isLookingAtEye(this.camera, target) &&
+      this.world.computeAcousticOcclusion(this.camera.position.x, this.camera.position.y, this.camera.position.z,
+        target.x, target.y, target.z) === 0;
+    const previous = this.eye.getPhase();
+    const transition = this.eye.update(dt, !!event, looking);
+    if (transition === 'captured' && target) {
+      this.captureLocation = { position: this.player.position.clone(), yaw: this.player.yaw, pitch: this.player.pitch };
+      this.player.gazeTarget = target;
+      this.showBannerText('СОПРОТИВЛЯЙТЕСЬ ВЗГЛЯДУ · ДВИГАЙТЕ МЫШЬЮ');
+    } else if (transition === 'trial' && this.captureLocation) {
+      this.eyeTrial.start(this.captureLocation);
+      this.captureLocation = null;
+      this.syncRecordAudio(null);
+      this.showBannerText('ИСПЫТАНИЕ');
+    } else if (previous !== 'captured' && this.eye.getPhase() !== 'captured') {
+      this.player.gazeTarget = null;
     }
   }
 
@@ -795,35 +1036,8 @@ class LiminalLibraryGame {
     const positions = this.coop.getSharedPlayerLocations();
     const allPositions = this.coop.getSharedPlayerLocations(false);
     const running = positions.length > 0;
-    let changed = false;
-    if (running) {
-      changed = this.hazards.advance(dt, authoritative, positions.length
-        ? kind => this.selectHazardTarget(kind, positions[0])
-        : undefined);
-    }
-    const event = this.hazards.getEvent();
-    this.world.markedEchoShelf = event?.kind === 'footstep_echo' && !event.triggered ? event.shelfKey ?? null : null;
-    if (authoritative && event?.kind === 'footstep_echo' && !event.triggered && event.shelfKey && event.age >= HAZARD_WARNING_SECONDS) {
-      const touched = positions.some(p => Math.abs(p.y - event.y) < 0.7 && Math.abs(p.x - event.x) < 0.72 && Math.abs(p.z - event.z) < 0.72);
-      if (touched && this.world.crumbleMarkedShelf(event.shelfKey)) {
-        changed = this.hazards.markEchoTriggered() || changed;
-        this.world.markedEchoShelf = null;
-      }
-    }
-    if (status.inRoom && status.isHost) {
-      this.hazardBroadcastTimer += dt;
-      if (changed || this.hazardBroadcastTimer >= 0.5) {
-        this.hazardBroadcastTimer = 0;
-        this.coop.publishWorldEvent('hazard_snapshot', { state: this.hazards.snapshot() });
-      }
-    }
     const anchor = positions[0];
-    const collapseTarget = anchor ? {
-      x: anchor.x - Math.sin(anchor.yaw) * 12,
-      y: anchor.y,
-      z: anchor.z - Math.cos(anchor.yaw) * 12,
-      tier: getTierIndexAtY(anchor.y),
-    } : null;
+    const collapseTarget = anchor ? this.world.findCollapseSiteAhead(anchor.x, anchor.y, anchor.z, anchor.yaw) : null;
     const collapseChanged = running ? this.collapse.advance(dt, authoritative, collapseTarget, allPositions) : false;
     this.world.setCollapseState(this.collapse.getAreas(), this.collapse.getEvent());
     this.collapseVisuals.update(this.collapse.getEvent(), this.collapse.getAreas());
@@ -837,8 +1051,32 @@ class LiminalLibraryGame {
         this.coop.publishWorldEvent('collapse_snapshot', { state: this.collapse.snapshot() });
       }
     }
-    this.hazardVisuals.update(this.hazards.getEvent());
-    this.player.setHazardEffects(this.hazards.effectsAt(this.player.position.x, this.player.position.y, this.player.position.z));
+    this.updateEcho(dt);
+    this.updateRecordEvent(dt);
+    const { x, y, z } = this.player.position;
+    const trialWind = this.eyeTrial.update(dt);
+    const effects = { windX: trialWind.windX, windZ: trialWind.windZ, speedScale: 1, gravityScale: 1, mist: 0 };
+    const fields = this.eyeTrial.isActive() ? [] : nearbySpatialFields(x, y, z, this.world.getSeed(), this.world.isRoomMegastructure());
+    if (this.player.isPlaying && this.player.phase !== 'dead_blackout') {
+      for (const field of this.spatialWarnings.update(fields, x, y, z)) {
+        const cue = field.kind === 'breath' ? 'behind_breath' : field.kind === 'frozen_time' ? 'corner_whisper' : 'corner_retreat';
+        const blocked = this.world.computeAcousticOcclusion(x, y + 1.6, z, field.x, field.y + 1, field.z) > 0;
+        this.audio.playSpatialPresenceCue(cue, field.x, field.y + 1, field.z, blocked);
+      }
+    } else this.spatialWarnings.reset();
+    for (const field of fields) {
+      if (Math.hypot(x - field.x, z - field.z) < 5 &&
+          this.world.computeAcousticOcclusion(x, y + 1.6, z, field.x, field.y + 0.6, field.z) > 0) continue;
+      const force = spatialFieldEffect(field, x, y, z);
+      effects.windX += force.windX;
+      effects.windZ += force.windZ;
+      if (force.gravityScale < 0) effects.gravityScale = force.gravityScale;
+      effects.speedScale = Math.min(effects.speedScale, force.speedScale);
+      effects.mist = Math.max(effects.mist, force.mist);
+    }
+    if (this.yellow.remaining(this.coop.getLocalPlayerId()) > 0 && effects.gravityScale > 0) effects.gravityScale *= YELLOW_GRAVITY;
+    this.player.setHazardEffects(effects);
+    this.coop.voice.setFrozenTime(this.player.isPlaying && effects.speedScale < 1);
   }
 
   private animate(): void {
@@ -846,6 +1084,7 @@ class LiminalLibraryGame {
 
     const dt = Math.min(0.05, this.clock.getDelta());
     this.elapsed += dt;
+    this.updateYellow(dt);
     this.updateHazards(dt);
 
     if (this.player.isPlaying) {
@@ -856,24 +1095,15 @@ class LiminalLibraryGame {
         this.player.position.z
       );
 
-      if (this.player.phase !== 'dead_blackout') {
-        const newTier = getTierIndexAtY(this.player.position.y);
+      if (this.player.phase !== 'dead_blackout' && !this.eyeTrial.isActive()) {
         const sec = this.world.getSectorAtWorldPos(
           this.player.position.x,
           this.player.position.z,
           this.player.position.y
         );
 
-        if (newTier !== this.currentTier) {
-          const ascended = newTier > this.currentTier;
-          this.currentTier = newTier;
-          this.currentSector = sec;
-          this.statusTier.textContent = formatTierLabel(newTier);
-          this.statusSector.textContent = SECTOR_NAMES_RU[sec];
-          this.showBannerText(
-            `${formatTierLabel(newTier)} · ${ascended ? 'ВЕРХНИЙ СВОД' : 'НИЖНИЙ СВОД'}`
-          );
-        } else if (sec !== this.currentSector) {
+        // Streaming bands are internal and not shown as reliable floor numbers.
+        if (sec !== this.currentSector) {
           this.currentSector = sec;
           this.showSectorBanner(sec);
         }
@@ -951,27 +1181,40 @@ class LiminalLibraryGame {
       }
 
       this.statusCycle.textContent = `СОН ${toRoman(this.player.cycleCount)}`;
-      this.statusTier.textContent = formatTierLabel(this.currentTier);
       this.statusDist.textContent = `${Math.round(this.player.maxDistanceMeters)} м от входа`;
     }
 
-    const presenceAnomaly = this.presence.getSpatialAnomalyScreenInfo();
-    const chamberAnomaly = this.world.getAnomalyChamberDistortion(this.camera);
-    const anomaly = chamberAnomaly.strength > presenceAnomaly.strength
-      ? { active: true, strength: chamberAnomaly.strength, uvX: chamberAnomaly.ndcX, uvY: chamberAnomaly.ndcY, radius: 0.25 }
-      : presenceAnomaly;
+    const chamberAnomaly = this.eyeTrial.isActive() ? { strength: 0, ndcX: 0.5, ndcY: 0.5 } : this.world.getAnomalyChamberDistortion(this.camera);
+    let anomaly = { active: chamberAnomaly.strength > 0, strength: chamberAnomaly.strength, uvX: chamberAnomaly.ndcX, uvY: chamberAnomaly.ndcY, radius: 0.25 };
+    const visibleFields = this.eyeTrial.isActive() ? [] : nearbySpatialFields(this.player.position.x, this.player.position.y, this.player.position.z, this.world.getSeed(), this.world.isRoomMegastructure());
+    for (const field of visibleFields) {
+      const point = new THREE.Vector3(field.x, field.y + 1.5, field.z);
+      const distance = point.distanceTo(this.camera.position);
+      const direction = point.clone().sub(this.camera.position).normalize();
+      if (direction.dot(this.camera.getWorldDirection(new THREE.Vector3())) <= 0.15 ||
+          this.world.computeAcousticOcclusion(this.camera.position.x, this.camera.position.y, this.camera.position.z,
+            point.x, point.y, point.z) > 0) continue;
+      point.project(this.camera);
+      const strength = Math.max(0, 1 - distance / 18) * 0.9;
+      if (strength > anomaly.strength && Math.abs(point.x) < 1.5 && Math.abs(point.y) < 1.5) {
+        anomaly = { active: true, strength, uvX: point.x * 0.5 + 0.5, uvY: point.y * 0.5 + 0.5, radius: THREE.MathUtils.clamp(4 / Math.max(distance, 1), 0.08, 0.4) };
+      }
+    }
 
+    this.flashlightBounce.update(dt, this.camera, this.player.isPlaying && this.player.flashlightOn && !this.performanceMode);
     this.atmosphere.updateAndRender(
       dt,
       this.elapsed,
       this.camera.position,
       downwardSpeed,
-      Math.max(this.player.veilMistPulse, this.hazards.effectsAt(this.player.position.x, this.player.position.y, this.player.position.z).mist),
+      this.player.veilMistPulse,
       this.player.impactFlash,
       this.player.blackoutProgress,
       this.presence.getDreadLevel(),
       anomaly,
-      desolationBlend
+      desolationBlend,
+      this.player.isPlaying && this.player.flashlightOn,
+      this.player.isPlaying
     );
   }
 }

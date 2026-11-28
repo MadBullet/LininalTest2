@@ -193,6 +193,7 @@ typedef struct {
     int flashlight;
     int speaking;
     int playing;
+    int eye_trial;
     uint8_t rx_buf[32768];
     int rx_len;
 } WsClient;
@@ -347,14 +348,15 @@ static void format_peer_json(const WsClient *p, char *buf, size_t sz) {
         buf, sz,
         "{\"id\":\"%s\",\"slotIndex\":%d,\"name\":\"%s\",\"modelId\":\"%s\","
         "\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,\"vx\":%.2f,\"vy\":%.2f,\"vz\":%.2f,"
-        "\"yaw\":%.3f,\"pitch\":%.3f,\"anim\":\"%s\",\"wallRight\":%s,\"flashlight\":%s,\"speaking\":%s,\"playing\":%s}",
+        "\"yaw\":%.3f,\"pitch\":%.3f,\"anim\":\"%s\",\"wallRight\":%s,\"flashlight\":%s,\"speaking\":%s,\"playing\":%s,\"eyeTrial\":%s}",
         p->id, p->slot_index, p->name, p->model_id,
         p->x, p->y, p->z, p->vx, p->vy, p->vz,
         p->yaw, p->pitch, p->anim,
         p->wall_right ? "true" : "false",
         p->flashlight ? "true" : "false",
         p->speaking ? "true" : "false",
-        p->playing ? "true" : "false"
+        p->playing ? "true" : "false",
+        p->eye_trial ? "true" : "false"
     );
 }
 
@@ -508,18 +510,20 @@ static void handle_ws_message(WsClient *c, uint8_t opcode, const uint8_t *data, 
         c->flashlight = json_get_bool(json, "flashlight", 1);
         c->speaking = json_get_bool(json, "speaking", 0);
         c->playing = json_get_bool(json, "playing", 0);
+        c->eye_trial = json_get_bool(json, "eyeTrial", 0);
 
         char msg[512];
         snprintf(
             msg, sizeof(msg),
             "{\"type\":\"peer_state\",\"id\":\"%s\",\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,"
             "\"vx\":%.2f,\"vy\":%.2f,\"vz\":%.2f,\"yaw\":%.3f,\"pitch\":%.3f,"
-            "\"anim\":\"%s\",\"wallRight\":%s,\"flashlight\":%s,\"speaking\":%s,\"playing\":%s}",
+            "\"anim\":\"%s\",\"wallRight\":%s,\"flashlight\":%s,\"speaking\":%s,\"playing\":%s,\"eyeTrial\":%s}",
             c->id, c->x, c->y, c->z, c->vx, c->vy, c->vz, c->yaw, c->pitch, c->anim,
             c->wall_right ? "true" : "false",
             c->flashlight ? "true" : "false",
             c->speaking ? "true" : "false",
-            c->playing ? "true" : "false"
+            c->playing ? "true" : "false",
+            c->eye_trial ? "true" : "false"
         );
         broadcast_room_text(c->room_code, msg, c->id);
     } else if (strcmp(type, "sfx") == 0) {

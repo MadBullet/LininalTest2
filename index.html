@@ -39,13 +39,12 @@
         <div class="hud-left">
           <span id="status-cycle">СОН I</span>
           <span class="sep">·</span>
-          <span id="status-tier">ЯРУС 0</span>
-          <span class="sep">·</span>
           <span id="status-sector">ВХОДНОЙ БАЛКОН</span>
           <span class="sep">·</span>
           <span id="status-dist">0 м от входа</span>
         </div>
         <div class="hud-right">
+          <span id="status-yellow" class="hidden">Аномалия [G]: ГОТОВА</span>
           <span id="status-light">Фонарь [F]: ВКЛ</span>
           <span class="sep">·</span>
           <span>Кооп [K]</span>
@@ -92,6 +91,7 @@
             <div class="ctrl-row"><kbd>ПРОБЕЛ</kbd><span>Прыжок / Бег по стене / Хват</span></div>
             <div class="ctrl-row"><kbd>C / CTRL</kbd><span>Присесть / Подкат с разбега</span></div>
             <div class="ctrl-row"><kbd>F / ПКМ</kbd><span>Фонарь</span></div>
+            <div class="ctrl-row"><kbd>G</kbd><span>Использовать жёлтую аномалию</span></div>
             <div class="ctrl-row"><kbd>V</kbd><span>Голос (Push-to-Talk)</span></div>
             <div class="ctrl-row"><kbd>K</kbd><span>Кооператив и рация</span></div>
             <div class="ctrl-row"><kbd>E / J</kbd><span>Взять записку / Журнал</span></div>
@@ -110,6 +110,10 @@
             <label class="slider-row">
               <span>Общая громкость</span>
               <input id="opt-vol" type="range" min="0" max="1.5" step="0.05" value="0.9" />
+            </label>
+            <label class="slider-row">
+              <span>Экономный режим (без объёмного тумана и отражений света)</span>
+              <input id="opt-performance" type="checkbox" />
             </label>
           </div>
         </div>

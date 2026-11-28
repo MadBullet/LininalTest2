@@ -36,6 +36,7 @@ jobs:
             *) echo "This workflow is restricted to 1.0 beta versions." >&2; exit 1 ;;
           esac
           TAG="v${PKG_VER}"
+          test -f "docs/release-notes-${TAG}.md" || { echo "Missing release notes for ${TAG}" >&2; exit 1; }
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           npm test
           python3 scripts/build-releases.py "${TAG}" "HEAD"
@@ -48,11 +49,14 @@ jobs:
           TAG="${{ steps.build_step.outputs.tag }}"
           EXE_FILE="compiled/LiminalLibrary_${TAG}.exe"
           LICENSE_FILE="compiled/LiminalLibrary_${TAG}_licenses.txt"
-          if ! gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release create "${TAG}" --draft --prerelease \
-              --target "${GITHUB_SHA}" \
-              --title "1.0 — бета" \
-              --notes-file docs/release-notes-1.0-beta.md
+          NOTES_FILE="docs/release-notes-${TAG}.md"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            echo "Release ${TAG} already exists; refusing to overwrite it." >&2
+            exit 1
           fi
-          gh release upload "${TAG}" "${EXE_FILE}" "${LICENSE_FILE}" --clobber
-          gh release edit "${TAG}" --draft=false --prerelease --title "1.0 — бета" --notes-file docs/release-notes-1.0-beta.md
+          gh release create "${TAG}" --draft --prerelease \
+            --target "${GITHUB_SHA}" \
+            --title "${TAG} — предварительная бета" \
+            --notes-file "${NOTES_FILE}"
+          gh release upload "${TAG}" "${EXE_FILE}" "${LICENSE_FILE}"
+          gh release edit "${TAG}" --draft=false --prerelease

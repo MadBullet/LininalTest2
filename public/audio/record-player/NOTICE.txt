@@ -1,0 +1,27 @@
+Record-player music
+
+The following recordings are presented by their authors on OpenGameArt under
+CC0 1.0 Universal (https://creativecommons.org/publicdomain/zero/1.0/).
+They are not recordings by The Caretaker. These copies were re-encoded to MP3
+by the intermediary repository below; they have not been further modified here.
+
+Kistol — Catmint
+Original and licence: https://opengameart.org/content/catmint
+Intermediary file: https://github.com/isoomin2003-gif/business-agent2/blob/main/public/media/music/catmint.mp3
+SHA-256: b838117ba309b3e5cf665c3f2ce6436ea81f13255895de0a51c52457c0f56a45
+
+Joth — Contemplation
+Original and licence: https://opengameart.org/content/contemplation-0
+Intermediary file: https://github.com/isoomin2003-gif/business-agent2/blob/main/public/media/music/contemplation-0.mp3
+SHA-256: 4cabcf0686469fff3a444a24e46e24ab9bcbbcd33441536c4c96c518ebf93d43
+
+Loyalty Freak Music — Friends, 2018
+Original and licence: https://opengameart.org/content/friends-2018
+Intermediary file: https://github.com/isoomin2003-gif/business-agent2/blob/main/public/media/music/friends-2018.mp3
+SHA-256: a495c0037892d022e9093f3174fa9b28d99cafa05dea70a6927d2dc29278f447
+
+The Cynic Project — November Snow
+Original and licence: https://opengameart.org/content/november-snow
+Please credit: The Cynic Project / cynicmusic.com / pixelsphere.org
+Intermediary file: https://github.com/isoomin2003-gif/business-agent2/blob/main/public/media/music/november-snow.mp3
+SHA-256: 474853a68e9d511164e51c76f669ff0200c54b89f70cca101a2ba1e0648e3ec1

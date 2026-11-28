@@ -611,7 +611,7 @@ export class PresenceSystem {
     // -------------------------------------------------------------------------
     this.nextEventTimer -= dt;
     if (this.nextEventTimer <= 0 && this.peekerState === 'inactive' && !this.gliderActive) {
-      const candidates = [0, 1, 2, 3, 4].filter((k) => k !== this.lastEventKind);
+      const candidates = [2, 3, 4].filter((k) => k !== this.lastEventKind);
       const pick = candidates[Math.floor(Math.random() * candidates.length)];
 
       let triggered = false;

@@ -819,6 +819,48 @@ export class AudioEngine {
     };
   }
 
+  /** Load a rare record on demand rather than decoding minutes of music on every
+   * startup. Each client starts at the room event's elapsed time. */
+  public async playRecordPlayer(track: string, wx: number, wy: number, wz: number, age: number): Promise<SpatialCueHandle | null> {
+    if (!this.ctx || !this.dryBus || !this.wetBus || !/^audio\/record-player\/[a-z0-9-]+\.mp3$/.test(track)) return null;
+    const ctx = this.ctx;
+    const started = performance.now();
+    try {
+      const response = await fetch(track);
+      if (!response.ok) return null;
+      const buffer = await ctx.decodeAudioData(await response.arrayBuffer());
+      if (!Number.isFinite(buffer.duration) || buffer.duration <= 0) return null;
+      const now = ctx.currentTime;
+      const source = ctx.createBufferSource(); source.buffer = buffer; source.loop = true;
+      const filter = ctx.createBiquadFilter(); filter.type = 'lowpass'; filter.frequency.value = 3200;
+      const panner = ctx.createPanner();
+      panner.panningModel = 'HRTF'; panner.distanceModel = 'inverse';
+      panner.refDistance = 5; panner.maxDistance = 75; panner.rolloffFactor = 0.8;
+      panner.positionX.setValueAtTime(wx, now); panner.positionY.setValueAtTime(wy, now); panner.positionZ.setValueAtTime(wz, now);
+      const gain = ctx.createGain(); gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.72, now + 0.4);
+      source.connect(filter); filter.connect(panner); panner.connect(gain); gain.connect(this.dryBus);
+      source.start(now, (Math.max(0, age) + (performance.now() - started) / 1000) % buffer.duration);
+      let stopped = false;
+      return {
+        stopFast: () => {
+          if (stopped) return;
+          stopped = true;
+          try {
+            const t = ctx.currentTime;
+            gain.gain.cancelScheduledValues(t);
+            gain.gain.setValueAtTime(Math.max(0.0001, gain.gain.value), t);
+            gain.gain.linearRampToValueAtTime(0.0001, t + 0.2);
+            source.stop(t + 0.22);
+          } catch { /* It may already have stopped. */ }
+        },
+        setOccluded: blocked => {
+          if (!stopped) filter.frequency.setTargetAtTime(blocked ? 900 : 3200, ctx.currentTime, 0.1);
+        },
+      };
+    } catch { return null; }
+  }
+
   /**
    * Plays an eerie spatialized 3D sound anchored at exact world coordinates `(wx, wy, wz)`.
    */

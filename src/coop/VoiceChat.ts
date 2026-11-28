@@ -28,6 +28,17 @@ interface RemoteSpeakerChain {
 }
 
 const VOICE_SAMPLE_RATE = 16000;
+const FROZEN_VOICE_FLAG = 0x80;
+const FROZEN_PLAYBACK_RATE = 0.75;
+const MAX_VOICE_BACKLOG_SECONDS = 0.20;
+
+/** Bound latency instead of letting slowed speech drift indefinitely. */
+export function planVoicePlayback(now: number, next: number, duration: number, frozen: boolean): { start: number; next: number; rate: number } | null {
+  const rate = frozen ? FROZEN_PLAYBACK_RATE : 1;
+  if (next > now + MAX_VOICE_BACKLOG_SECONDS) return null;
+  const start = next < now + 0.008 ? now + 0.038 : next;
+  return { start, next: start + duration / rate, rate };
+}
 
 // Fast G.711 mu-law encode/decode for crisp 16kHz voice at only 16 KB/s over Porthole TCP/WS
 function encodeMuLawSample(sample: number): number {
@@ -88,6 +99,10 @@ export class VoiceChat {
   private localTransmitting = false;
   private voiceGateHoldTimer = 0;
   private resampleCarry = 0;
+  private frozenTime = false;
+
+  /** Attached to each outgoing packet so every listener hears the affected speaker. */
+  public setFrozenTime(active: boolean): void { this.frozenTime = active; }
 
   public onSendVoicePacket?: (packet: Uint8Array) => void;
   public onDevicesUpdated?: (devices: VoiceDeviceOption[]) => void;
@@ -275,10 +290,11 @@ export class VoiceChat {
         const estSamples = Math.floor((input.length - this.resampleCarry) / ratio) + 1;
         if (estSamples <= 0) return;
 
-        // 2-byte payload header: [0] = modeFlag (1 = radio, 0 = ptt), [1] = reserved
+        // Byte 1 keeps the 16kHz marker in its low bits and carries the
+        // sender's frozen-time effect in its high bit; relays pass it through.
         const packet = new Uint8Array(2 + estSamples);
         packet[0] = this.mode === 'radio' ? 1 : 0;
-        packet[1] = 16; // 16kHz marker
+        packet[1] = 16 | (this.frozenTime ? FROZEN_VOICE_FLAG : 0);
 
         let outIdx = 2;
         let pos = this.resampleCarry;
@@ -451,6 +467,7 @@ export class VoiceChat {
     if (!peerId) return null;
 
     const isRadioMode = bytes[16] === 1;
+    const frozen = (bytes[17] & FROZEN_VOICE_FLAG) !== 0;
     const ulawPayload = bytes.subarray(18);
     const sampleCount = ulawPayload.length;
     if (sampleCount <= 0) return null;
@@ -471,20 +488,18 @@ export class VoiceChat {
     chain.lastPacketAt = performance.now();
     chain.isRadioPacket = isRadioMode;
 
-    // Jitter-buffered gapless playback
-    const now = ctx.currentTime;
-    if (chain.nextPlayTime < now + 0.008 || chain.nextPlayTime > now + 0.28) {
-      chain.nextPlayTime = now + 0.038;
+    // Slowed buffers take longer to play. Drop an occasional packet when the
+    // queue is full instead of letting delay grow for as long as someone talks.
+    const playback = planVoicePlayback(ctx.currentTime, chain.nextPlayTime, audioBuf.duration, frozen);
+    if (playback) {
+      const src = ctx.createBufferSource();
+      src.buffer = audioBuf;
+      src.playbackRate.value = playback.rate;
+      src.connect(chain.occlusionFilter);
+      if (isRadioMode) src.connect(chain.radioBandpass);
+      src.start(playback.start);
+      chain.nextPlayTime = playback.next;
     }
-
-    const src = ctx.createBufferSource();
-    src.buffer = audioBuf;
-    src.connect(chain.occlusionFilter);
-    if (isRadioMode) {
-      src.connect(chain.radioBandpass);
-    }
-    src.start(chain.nextPlayTime);
-    chain.nextPlayTime += audioBuf.duration;
 
     return { peerId, level: chain.currentLevel };
   }
@@ -495,7 +510,8 @@ export class VoiceChat {
    */
   public updateAcoustics(
     listenerPos: THREE.Vector3,
-    peerHeadPositions: ReadonlyMap<string, THREE.Vector3>
+    peerHeadPositions: ReadonlyMap<string, THREE.Vector3>,
+    isolatedPeers: ReadonlySet<string> = new Set()
   ): void {
     const ctx = this.audioEngine.getAudioContext();
     if (!ctx) return;
@@ -504,6 +520,13 @@ export class VoiceChat {
     const nowMs = performance.now();
 
     for (const [peerId, chain] of this.remoteChains) {
+      if (isolatedPeers.has(peerId)) {
+        chain.dryGain.gain.setTargetAtTime(0, now, 0.03);
+        chain.reverbSend.gain.setTargetAtTime(0, now, 0.03);
+        chain.echoSend.gain.setTargetAtTime(0, now, 0.03);
+        chain.radioGain.gain.setTargetAtTime(0, now, 0.03);
+        continue;
+      }
       const head = peerHeadPositions.get(peerId);
       if (head) {
         chain.headPos.copy(head);
@@ -574,9 +597,10 @@ export class VoiceChat {
         echoFeedback * (0.45 + Math.min(0.55, dist / 28)) * (1.0 - occlusion * 0.35);
       chain.echoSend.gain.setTargetAtTime(targetEchoSend, now, 0.10);
 
-      // 4. In "Рация" mode, keep a subtle warm radio-link whisper audible even at long range / heavy occlusion!
+      // The direct radio path bypasses distance attenuation and occlusion so
+      // distant speech remains intelligible. The user's volume control still applies.
       const targetRadioGain = chain.isRadioPacket
-        ? THREE.MathUtils.clamp((dist - 14) / 38, 0.03, 0.24) + occlusion * 0.10
+        ? THREE.MathUtils.clamp((dist - 10) / 32, 0.09, 0.60) + occlusion * 0.16
         : 0.0;
       chain.radioGain.gain.setTargetAtTime(targetRadioGain, now, 0.08);
     }

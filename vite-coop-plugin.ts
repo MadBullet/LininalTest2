@@ -25,6 +25,7 @@ interface PlayerConn {
   flashlight: boolean;
   speaking: boolean;
   playing: boolean;
+  eyeTrial: boolean;
 }
 
 interface CoopRoom {
@@ -71,6 +72,7 @@ function serializePeer(p: PlayerConn) {
     flashlight: p.flashlight,
     speaking: p.speaking,
     playing: p.playing,
+    eyeTrial: p.eyeTrial,
   };
 }
 
@@ -170,6 +172,7 @@ function attachCoopWebSocketRelay(httpServer: {
       flashlight: true,
       speaking: false,
       playing: false,
+      eyeTrial: false,
     };
 
     sendJson(ws, {
@@ -360,6 +363,7 @@ function attachCoopWebSocketRelay(httpServer: {
           conn.flashlight = Boolean(msg.flashlight);
           conn.speaking = Boolean(msg.speaking);
           conn.playing = Boolean(msg.playing);
+          conn.eyeTrial = Boolean(msg.eyeTrial);
 
           broadcastRoomJson(
             room,
@@ -379,6 +383,7 @@ function attachCoopWebSocketRelay(httpServer: {
               flashlight: conn.flashlight,
               speaking: conn.speaking,
               playing: conn.playing,
+              eyeTrial: conn.eyeTrial,
             },
             conn.id
           );

@@ -84,6 +84,7 @@ export class CoopManager {
       yaw: number;
       playing: boolean;
       speaking: boolean;
+      eyeTrial: boolean;
     }
   >();
 
@@ -99,6 +100,9 @@ export class CoopManager {
   /** Transport hooks for host-authoritative world features (not simulation by themselves). */
   public onWorldRequest?: (payload: Record<string, unknown>, senderId: string) => void;
   public onWorldEvent?: (payload: Record<string, unknown>, senderId: string) => void;
+  /** Host-side listener for real local or peer footsteps; peer positions come
+   * from their latest state, not the untrusted coordinates in an SFX packet. */
+  public onFootstep?: (x: number, y: number, z: number) => void;
 
   constructor(
     scene: THREE.Scene,
@@ -132,7 +136,10 @@ export class CoopManager {
 
     // Wire local player's parkour/footstep SFX -> Co-op room broadcast
     this.player.onLocalActionSfx = (kind, surface) => {
-      if (!this.roomCode || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+      if (!this.world.isEyeTrialActive() && (kind === 'step_walk' || kind === 'step_sprint')) {
+        this.onFootstep?.(this.player.position.x, this.player.position.y, this.player.position.z);
+      }
+      if (this.world.isEyeTrialActive() || !this.roomCode || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
       this.ws.send(
         JSON.stringify({
           type: 'sfx',
@@ -147,7 +154,7 @@ export class CoopManager {
 
     // Wire VoiceChat outgoing binary packets -> WebSocket binary relay
     this.voice.onSendVoicePacket = (packet: Uint8Array) => {
-      if (!this.roomCode || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+      if (this.world.isEyeTrialActive() || !this.roomCode || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
       if (this.peers.size === 0) return;
       this.ws.send(packet);
     };
@@ -560,6 +567,7 @@ export class CoopManager {
         peer.position.set(Number(msg.x) || 0, Number(msg.y) || 0, Number(msg.z) || 0);
         peer.yaw = Number(msg.yaw) || 0;
         peer.playing = Boolean(msg.playing);
+        peer.eyeTrial = Boolean(msg.eyeTrial);
         peer.avatar.applyNetworkState(
           Number(msg.x) || 0,
           Number(msg.y) || 0,
@@ -578,6 +586,12 @@ export class CoopManager {
       }
 
       case 'peer_sfx': {
+        const peer = this.peers.get(String(msg.id || ''));
+        if (peer?.playing && !peer.eyeTrial && (msg.kind === 'step_walk' || msg.kind === 'step_sprint') &&
+            [peer.position.x, peer.position.y, peer.position.z].every(Number.isFinite)) {
+          this.onFootstep?.(peer.position.x, peer.position.y, peer.position.z);
+        }
+        if (this.world.isEyeTrialActive() || peer?.eyeTrial) return;
         const sx = Number(msg.x) || 0;
         const sy = Number(msg.y) || 0;
         const sz = Number(msg.z) || 0;
@@ -669,7 +683,7 @@ export class CoopManager {
     if (!entry) {
       const avatar = new RemoteCharacterAvatar(name, validModel);
       this.scene.add(avatar.root);
-      entry = { id, name, modelId: validModel, avatar, position: new THREE.Vector3(), yaw: 0, playing: Boolean(p.playing), speaking: Boolean(p.speaking) };
+      entry = { id, name, modelId: validModel, avatar, position: new THREE.Vector3(), yaw: 0, playing: Boolean(p.playing), speaking: Boolean(p.speaking), eyeTrial: Boolean(p.eyeTrial) };
       this.peers.set(id, entry);
     } else {
       entry.name = name;
@@ -680,6 +694,7 @@ export class CoopManager {
     entry.position.set(Number(p.x) || 0, Number(p.y) || 0, Number(p.z) || 0);
     entry.yaw = Number(p.yaw) || 0;
     entry.playing = Boolean(p.playing);
+    entry.eyeTrial = Boolean(p.eyeTrial);
     entry.avatar.applyNetworkState(
       Number(p.x) || 0,
       Number(p.y) || 0,
@@ -732,6 +747,7 @@ export class CoopManager {
         flashlight: this.player.flashlightOn,
         speaking: this.voice.isTransmittingNow(),
         playing: this.player.isPlaying,
+        eyeTrial: this.world.isEyeTrialActive(),
       })
     );
   }
@@ -766,6 +782,7 @@ export class CoopManager {
       const voiceLvl = this.voice.getPeerVoiceLevel(id);
       peer.avatar.setVoiceActivity(peer.speaking || voiceLvl > 0.03, voiceLvl);
       peer.avatar.update(dt);
+      peer.avatar.root.visible = !this.world.isEyeTrialActive() && !peer.eyeTrial;
 
       let headVec = this.peerHeadScratch.get(id);
       if (!headVec) {
@@ -776,7 +793,9 @@ export class CoopManager {
     }
 
     // 3. Update 3D HRTF + Wall Occlusion + Concrete/Chasm Reverb & Echo on incoming voices
-    this.voice.updateAcoustics(this.player.camera.position, this.peerHeadScratch);
+    const isolated = new Set<string>();
+    for (const [id, peer] of this.peers) if (this.world.isEyeTrialActive() || peer.eyeTrial) isolated.add(id);
+    this.voice.updateAcoustics(this.player.camera.position, this.peerHeadScratch, isolated);
 
     // 4. Refresh HUD roster distances & speaking badges ~4 times/sec
     this.rosterRefreshAccum += dt;
@@ -786,12 +805,28 @@ export class CoopManager {
     }
   }
 
+  public getLocalPlayerId(): string { return this.roomCode ? this.selfId : 'solo'; }
+
+  /** Identified active positions used by host-authoritative area effects. */
+  public getIdentifiedPlayerLocations(): Array<{ id: string; x: number; y: number; z: number }> {
+    const result: Array<{ id: string; x: number; y: number; z: number }> = [];
+    if (this.player.isPlaying && this.player.phase !== 'dead_blackout' && !this.world.isEyeTrialActive()) {
+      result.push({ id: this.getLocalPlayerId(), x: this.player.position.x, y: this.player.position.y, z: this.player.position.z });
+    }
+    if (this.roomCode) for (const peer of this.peers.values()) {
+      if (peer.playing && !peer.eyeTrial && [peer.position.x, peer.position.y, peer.position.z].every(Number.isFinite)) {
+        result.push({ id: peer.id, x: peer.position.x, y: peer.position.y, z: peer.position.z });
+      }
+    }
+    return result;
+  }
+
   public getSharedPlayerLocations(activeOnly = true): Array<{ x: number; y: number; z: number; yaw: number }> {
-    const locations = !activeOnly || this.player.isPlaying
+    const locations = (!activeOnly || this.player.isPlaying) && !this.world.isEyeTrialActive()
       ? [{ x: this.player.position.x, y: this.player.position.y, z: this.player.position.z, yaw: this.player.yaw }]
       : [];
     if (this.roomCode) for (const peer of this.peers.values()) {
-      if ((!activeOnly || peer.playing) && [peer.position.x, peer.position.y, peer.position.z, peer.yaw].every(Number.isFinite)) {
+      if ((!activeOnly || peer.playing) && !peer.eyeTrial && [peer.position.x, peer.position.y, peer.position.z, peer.yaw].every(Number.isFinite)) {
         locations.push({ x: peer.position.x, y: peer.position.y, z: peer.position.z, yaw: peer.yaw });
       }
     }

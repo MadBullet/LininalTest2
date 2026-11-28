@@ -1,6 +1,23 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { VoiceChat } from '../src/coop/VoiceChat';
+import { VoiceChat, planVoicePlayback } from '../src/coop/VoiceChat';
+
+test('frozen voice slows down without unbounded backlog or overlapping queued packets', () => {
+  let next = 0, dropped = 0, played = 0;
+  for (let frame = 0; frame < 1000; frame++) {
+    const now = frame * 0.064;
+    const playback = planVoicePlayback(now, next, 0.064, true);
+    if (!playback) { dropped++; continue; }
+    assert.equal(playback.rate, 0.75);
+    assert.ok(playback.start >= now);
+    assert.ok(next < now + 0.008 || playback.start >= next);
+    assert.ok(playback.next - now < 0.30);
+    next = playback.next;
+    played++;
+  }
+  assert.ok(dropped > 0 && played > dropped);
+  assert.equal(planVoicePlayback(0, 0, 0.064, false)?.rate, 1);
+});
 
 function withBrowser(mediaDevices: object): () => void {
   const navDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');

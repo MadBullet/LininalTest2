@@ -5,6 +5,8 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { LibraryTextureSet } from './ProceduralTextures';
+import { createVolumetricFogPass } from './VolumetricFog';
+import { RealtimeReflections } from './RealtimeReflections';
 
 export interface SpatialAnomalyScreenInfo {
   active: boolean;
@@ -19,6 +21,9 @@ export class AtmosphereAndPost {
   private composer: EffectComposer;
   private bloomPass: UnrealBloomPass;
   private dreamPass: ShaderPass;
+  private fogPass: ShaderPass;
+  private camera: THREE.PerspectiveCamera;
+  private reflections: RealtimeReflections;
   private voidSphere: THREE.Mesh;
   private domeUniforms: {
     uTopColor: { value: THREE.Color };
@@ -33,13 +38,13 @@ export class AtmosphereAndPost {
   private dustPositions: Float32Array;
   private dustCount = 1350;
 
-  private readonly archiveTop = new THREE.Color('#4a3e33');
-  private readonly archiveHoriz = new THREE.Color('#5c4d3e');
-  private readonly archiveAbyss = new THREE.Color('#3b3026');
+  private readonly archiveTop = new THREE.Color('#162126');
+  private readonly archiveHoriz = new THREE.Color('#22343c');
+  private readonly archiveAbyss = new THREE.Color('#0b151a');
 
-  private readonly desolTop = new THREE.Color('#474948');
-  private readonly desolHoriz = new THREE.Color('#61625e');
-  private readonly desolAbyss = new THREE.Color('#313230');
+  private readonly desolTop = new THREE.Color('#181f20');
+  private readonly desolHoriz = new THREE.Color('#293638');
+  private readonly desolAbyss = new THREE.Color('#101819');
 
   constructor(
     renderer: THREE.WebGLRenderer,
@@ -48,20 +53,22 @@ export class AtmosphereAndPost {
     textures: LibraryTextureSet
   ) {
     this.renderer = renderer;
-    renderer.setClearColor('#5c4d3e', 1);
+    this.camera = camera;
+    this.reflections = new RealtimeReflections(renderer, scene);
+    renderer.setClearColor('#22343c', 1);
 
     // 1. Balanced, Readable Moody Liminal Lighting (smoothly shifts in Concrete Desolation!)
-    this.hemiLight = new THREE.HemisphereLight('#a89784', '#82705d', 1.12);
+    this.hemiLight = new THREE.HemisphereLight('#778c97', '#655749', 0.15);
     scene.add(this.hemiLight);
 
-    const ambient = new THREE.AmbientLight('#756657', 0.72);
+    const ambient = new THREE.AmbientLight('#756657', 0.08);
     scene.add(ambient);
 
-    this.dirMain = new THREE.DirectionalLight('#d4bea2', 0.88);
+    this.dirMain = new THREE.DirectionalLight('#d4bea2', 0.10);
     this.dirMain.position.set(16, 15, -26);
     scene.add(this.dirMain);
 
-    this.ceilingBounce = new THREE.DirectionalLight('#a89278', 0.72);
+    this.ceilingBounce = new THREE.DirectionalLight('#a89278', 0.05);
     this.ceilingBounce.position.set(-8, -14, 18);
     scene.add(this.ceilingBounce);
 
@@ -139,8 +146,11 @@ export class AtmosphereAndPost {
       samples: 4,
     });
 
+    rt.depthTexture = new THREE.DepthTexture(size.x, size.y, THREE.UnsignedIntType);
     this.composer = new EffectComposer(renderer, rt);
     this.composer.addPass(new RenderPass(scene, camera));
+    this.fogPass = createVolumetricFogPass();
+    this.composer.addPass(this.fogPass);
 
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(window.innerWidth, window.innerHeight),
@@ -225,7 +235,7 @@ export class AtmosphereAndPost {
               float n2 = valueNoise(flowP * 2.15 + vec2(13.7, -uTime * 2.9)) - 0.5;
               float waveX = sin(vUv.y * 115.0 - uTime * 8.5) * 0.45 + n1 * 1.15 + n2 * 0.65;
               float waveY = cos(vUv.x * 95.0 * uAspect + uTime * 6.8) * 0.35 + n2 * 1.05;
-              vec2 refractOffset = vec2(waveX, waveY) * (0.0135 * heatMask * heatMask);
+              vec2 refractOffset = vec2(waveX, waveY) * (0.032 * heatMask * heatMask);
               sampleUv = clamp(vUv + refractOffset, vec2(0.001), vec2(0.999));
             }
           }
@@ -233,16 +243,12 @@ export class AtmosphereAndPost {
           vec2 center = sampleUv - 0.5;
           float dist = length(center);
 
-          float ca = (uFreefallFactor * 0.011 + uPresenceDread * 0.0045) * dist + heatMask * 0.0032;
+          float ca = (uFreefallFactor * 0.011 + uPresenceDread * 0.0045) * dist;
           float r = texture2D(tDiffuse, sampleUv + center * ca).r;
           float g = texture2D(tDiffuse, sampleUv).g;
           float b = texture2D(tDiffuse, sampleUv - center * ca).b;
           vec3 col = vec3(r, g, b);
 
-          // Barely perceptible smoky air darkening inside the core of the heat shimmer
-          if (heatMask > 0.001) {
-            col *= 1.0 - heatMask * 0.16;
-          }
 
           // Desaturate slightly toward grounded dusty stone/wood or cool concrete-ash in Desolation Zone
           float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
@@ -275,6 +281,14 @@ export class AtmosphereAndPost {
     this.composer.addPass(this.dreamPass);
   }
 
+  /** Optional fallback for machines that cannot afford the extra passes. */
+  public setPerformanceMode(enabled: boolean): void {
+    this.fogPass.enabled = !enabled;
+    this.reflections.setEnabled(!enabled);
+  }
+
+  public setPixelRatio(ratio: number): void { this.composer.setPixelRatio(ratio); }
+
   public setSize(width: number, height: number): void {
     this.composer.setSize(width, height);
     this.bloomPass.setSize(width, height);
@@ -291,7 +305,9 @@ export class AtmosphereAndPost {
     blackout: number,
     presenceDread = 0,
     anomaly?: SpatialAnomalyScreenInfo,
-    desolationBlend = 0
+    desolationBlend = 0,
+    flashlightOn = false,
+    reflectionsEnabled = true
   ): void {
     this.voidSphere.position.copy(cameraPos);
 
@@ -303,14 +319,14 @@ export class AtmosphereAndPost {
     this.renderer.setClearColor(this.domeUniforms.uHorizonColor.value, 1);
 
     this.hemiLight.color.setRGB(
-      THREE.MathUtils.lerp(0.659, 0.62, db),
-      THREE.MathUtils.lerp(0.592, 0.63, db),
-      THREE.MathUtils.lerp(0.518, 0.61, db)
+      THREE.MathUtils.lerp(0.37, 0.40, db),
+      THREE.MathUtils.lerp(0.46, 0.45, db),
+      THREE.MathUtils.lerp(0.51, 0.44, db)
     );
     this.dirMain.color.setRGB(
-      THREE.MathUtils.lerp(0.831, 0.76, db),
-      THREE.MathUtils.lerp(0.745, 0.77, db),
-      THREE.MathUtils.lerp(0.635, 0.74, db)
+      THREE.MathUtils.lerp(0.48, 0.55, db),
+      THREE.MathUtils.lerp(0.58, 0.60, db),
+      THREE.MathUtils.lerp(0.63, 0.60, db)
     );
     this.ceilingBounce.color.setRGB(
       THREE.MathUtils.lerp(0.659, 0.58, db),
@@ -362,6 +378,17 @@ export class AtmosphereAndPost {
       this.dreamPass.uniforms.uAnomalyStrength.value = 0.0;
     }
 
+    this.reflections.update(dt, cameraPos, reflectionsEnabled);
+    // RenderPass draws into the current read buffer. Its identity changes as
+    // passes swap buffers, so resolve the matching depth texture every frame.
+    this.camera.updateMatrixWorld();
+    this.fogPass.uniforms.tDepth.value = this.composer.readBuffer.depthTexture;
+    this.fogPass.uniforms.uInverseProjection.value.copy(this.camera.projectionMatrixInverse);
+    this.fogPass.uniforms.uCameraWorld.value.copy(this.camera.matrixWorld);
+    this.fogPass.uniforms.uCameraPosition.value.copy(this.camera.position);
+    this.fogPass.uniforms.uTime.value = time;
+    this.fogPass.uniforms.uDesolation.value = db;
+    this.fogPass.uniforms.uFlashlight.value = flashlightOn ? 1 : 0;
     this.composer.render();
   }
 }

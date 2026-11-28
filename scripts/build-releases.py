@@ -97,7 +97,7 @@ def build_vfs_exe(commit_sha: str, base_name: str):
 
     # Redistribute required notices alongside the embedded game resources.
     with open(os.path.join(dist_dir, "THIRD_PARTY_LICENSES.txt"), "w", encoding="utf-8") as notices:
-        for path in ("third_party/webview/LICENSE", "third_party/webview2/LICENSE.txt"):
+        for path in ("third_party/webview/LICENSE", "third_party/webview2/LICENSE.txt", "public/audio/record-player/NOTICE.txt"):
             with open(os.path.join(work_dir, path), encoding="utf-8") as source:
                 notices.write(f"{path}\n\n{source.read()}\n\n")
 

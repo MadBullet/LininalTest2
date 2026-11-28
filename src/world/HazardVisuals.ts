@@ -39,6 +39,9 @@ export class HazardVisuals {
     this.beam.material.color.setHex(color);
     this.material.color.setHex(color);
     const warning = event.age < HAZARD_WARNING_SECONDS;
+    this.ring.visible = event.kind !== 'frozen_time';
+    this.beam.visible = event.kind !== 'frozen_time';
+    this.material.opacity = event.kind === 'frozen_time' ? 0.10 : 0.75;
     const pulse = 0.65 + 0.35 * Math.sin(event.age * (warning ? 8 : 3));
     this.ring.material.opacity = warning ? 0.45 + pulse * 0.35 : 0.45;
     this.beam.material.opacity = warning ? 0.06 + pulse * 0.10 : 0.10;

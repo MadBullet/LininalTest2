@@ -3,7 +3,7 @@ import { CollapseScheduler, CollapseSchedulerSnapshot } from './CollapseSchedule
 export const COLLAPSE_WARNING_SECONDS = 5;
 export const COLLAPSE_IMPACT_SECONDS = 5;
 export const COLLAPSE_BLOCK_SECONDS = 15;
-export const COLLAPSE_AREA_RADIUS = 3.2;
+export const COLLAPSE_AREA_RADIUS = 6.0;
 
 export interface CollapseArea {
   id: number;
@@ -11,6 +11,8 @@ export interface CollapseArea {
   y: number;
   z: number;
   tier: number;
+  /** Underside of a real upper construction selected by the host. */
+  sourceY?: number;
 }
 export interface CollapseEvent extends CollapseArea { age: number; }
 export interface CollapseSnapshot {
@@ -57,7 +59,9 @@ export class MajorCollapse {
       const v = a as CollapseArea;
       return Number.isSafeInteger(v.id) && v.id > 0 && v.id <= (s.sequence as number) &&
         Number.isSafeInteger(v.tier) && Math.abs(v.tier) <= 1000000 &&
-        [v.x, v.y, v.z].every(n => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= 1e7);
+        [v.x, v.y, v.z].every(n => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= 1e7) &&
+        (v.sourceY === undefined || (typeof v.sourceY === 'number' && Number.isFinite(v.sourceY) &&
+          v.sourceY > v.y + 3 && v.sourceY <= v.y + 60));
     };
     if (!s.areas.every(validArea) || new Set(s.areas.map(a => a.id)).size !== s.areas.length) return false;
     if (s.event !== null) {
@@ -85,7 +89,7 @@ export class MajorCollapse {
       const before = this.event.age;
       this.event.age += dt;
       if (before < COLLAPSE_WARNING_SECONDS && this.event.age >= COLLAPSE_WARNING_SECONDS) {
-        if (authoritative) this.areas.push({ id: this.event.id, x: this.event.x, y: this.event.y, z: this.event.z, tier: this.event.tier });
+        if (authoritative) this.areas.push({ id: this.event.id, x: this.event.x, y: this.event.y, z: this.event.z, tier: this.event.tier, sourceY: this.event.sourceY });
         this.onImpact?.({ ...this.event });
         changed = true;
       }
@@ -113,6 +117,6 @@ export class MajorCollapse {
     const e = this.event;
     return Boolean(e && e.age >= COLLAPSE_WARNING_SECONDS && e.age < COLLAPSE_WARNING_SECONDS + COLLAPSE_IMPACT_SECONDS &&
       Math.abs(x - e.x) < COLLAPSE_AREA_RADIUS && Math.abs(z - e.z) < COLLAPSE_AREA_RADIUS &&
-      y <= (e.tier * 30 + 16.8) && y >= (e.tier - 3) * 30 + 16.8);
+      y <= (e.sourceY ?? (e.tier * 30 + 16.8)) && y >= (e.tier - 3) * 30 + 16.8);
   }
 }
