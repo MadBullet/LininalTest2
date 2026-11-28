@@ -64,6 +64,7 @@ jobs:
             echo 'v0.3.0 already published'
             exit 0
           fi
+          mkdir -p /tmp/v9-release
           gh release download v0.9.0 --pattern LiminalLibrary_v0.9.0.exe --dir /tmp/v9-release
           cp /tmp/v9-release/LiminalLibrary_v0.9.0.exe compiled/LiminalLibrary_v0.3.0.exe
           if gh release view v0.3.0 >/dev/null 2>&1; then
