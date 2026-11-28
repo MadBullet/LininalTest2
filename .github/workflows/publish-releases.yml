@@ -28,43 +28,28 @@ jobs:
           python3 -m pip install --upgrade pip ziglang
           npm ci
 
-      - name: Compile both Windows x64 .exe versions
+      - name: Compile Windows x64 .exe for current version
+        id: build_step
         run: |
-          python3 scripts/build-releases.py
+          PKG_VER=$(node -p "require('./package.json').version")
+          TAG="v${PKG_VER}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          python3 scripts/build-releases.py "${TAG}" "HEAD"
           ls -lh compiled/
 
-      - name: Publish Release v0.1.0 (Intermediate Baseline)
+      - name: Publish GitHub Release with Standalone Windows .exe
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if ! gh release view v0.1.0 >/dev/null 2>&1; then
-            gh release create v0.1.0 \
-              compiled/LiminalLibrary_v1_Intermediate.exe \
-              compiled/LiminalLibrary_v1_Intermediate.html \
-              --target a860bc260bd15ed4b8602ad6e89b8008320db094 \
-              --title "v0.1.0 — Промежуточная версия (базовая генерация библиотеки)" \
-              --notes "Автономная 64-битная Windows (.exe) сборка промежуточной версии: процедурная генерация лиминальной библиотеки сна, 5 архитектурных секторов, сбалансированное мрачное освещение и реалистичные звуки дерева и камня (коммит a860bc2)."
+          TAG="${{ steps.build_step.outputs.tag }}"
+          EXE_FILE="compiled/LiminalLibrary_${TAG}.exe"
+          COMMIT_MSG=$(git log -1 --pretty=%s)
+          if ! gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release create "${TAG}" \
+              "${EXE_FILE}" \
+              --target "${GITHUB_SHA}" \
+              --title "${TAG} — ${COMMIT_MSG}" \
+              --notes "Автономная 64-битная Windows (.exe) сборка со встроенным архивом всех 184 аудиофайлов и встроенным сервером кооператива до 4 игроков (совместимо с Porthole на порту 5173 без установки Node.js)."
           else
-            gh release upload v0.1.0 \
-              compiled/LiminalLibrary_v1_Intermediate.exe \
-              compiled/LiminalLibrary_v1_Intermediate.html \
-              --clobber
-          fi
-
-      - name: Publish Release v0.2.0 (Mirror's Edge Parkour & 168 Plaques Update)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if ! gh release view v0.2.0 >/dev/null 2>&1; then
-            gh release create v0.2.0 \
-              compiled/LiminalLibrary_v2_Parkour.exe \
-              compiled/LiminalLibrary_v2_Parkour.html \
-              --target da9562158a88dca957a46bc191634bc80fa67ef0 \
-              --title "v0.2.0 — Паркур Mirror's Edge, 168 табличек и видимый нижний зал" \
-              --notes "Автономная 64-битная Windows (.exe) сборка обновлённой версии: выровненные стеллажи без съезда книг, 168 загадочных табличек, яркий центрированный фонарик, видимый сразу нижний зал при падении в пропасть и паркур в духе Mirror's Edge 1 (горизонтальный бег по стене по параболической дуге с наклоном камеры, вертикальный забег с захватом уступа, присяд + подкат на спринте и амортизирующий присед при приземлении)."
-          else
-            gh release upload v0.2.0 \
-              compiled/LiminalLibrary_v2_Parkour.exe \
-              compiled/LiminalLibrary_v2_Parkour.html \
-              --clobber
+            gh release upload "${TAG}" "${EXE_FILE}" --clobber
           fi

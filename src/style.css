@@ -210,11 +210,212 @@ body,
 }
 
 .menu-panel {
-  width: min(540px, 92vw);
-  padding: 32px 34px;
-  background: rgba(12, 10, 8, 0.90);
-  border: 1px solid rgba(132, 108, 76, 0.26);
+  width: min(560px, 94vw);
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  padding: 28px 32px;
+  background: rgba(12, 10, 8, 0.92);
+  border: 1px solid rgba(132, 108, 76, 0.28);
   box-shadow: 0 24px 70px rgba(0, 0, 0, 0.92);
+  transition: width 0.2s ease;
+}
+
+.menu-panel.wide {
+  width: min(790px, 95vw);
+}
+
+.menu-tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid rgba(132, 108, 76, 0.24);
+  padding-bottom: 10px;
+}
+
+.menu-tab {
+  flex: 1;
+  padding: 9px 12px;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  color: rgba(196, 182, 160, 0.65);
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid rgba(132, 108, 76, 0.2);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.menu-tab:hover {
+  color: #e2d4bc;
+  border-color: rgba(182, 150, 104, 0.45);
+}
+
+.menu-tab.active {
+  color: #140f0a;
+  background: linear-gradient(180deg, #c4a678 0%, #94764c 100%);
+  border-color: #c4a678;
+}
+
+.tab-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* Sound Audition Tab */
+.sound-studio-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid rgba(132, 108, 76, 0.2);
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 12px;
+}
+
+.sound-load-status {
+  color: rgba(198, 182, 156, 0.78);
+}
+
+.sound-studio-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.secondary-btn {
+  padding: 6px 12px;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 11.5px;
+  letter-spacing: 0.06em;
+  color: #d8c6a8;
+  background: rgba(190, 160, 114, 0.10);
+  border: 1px solid rgba(158, 130, 88, 0.36);
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+  white-space: nowrap;
+}
+
+.secondary-btn:hover {
+  background: rgba(190, 160, 114, 0.22);
+  border-color: rgba(198, 168, 120, 0.65);
+}
+
+.sound-catalog-list {
+  overflow-y: auto;
+  max-height: 56vh;
+  padding-right: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.sound-catalog-list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.sound-catalog-list::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.sound-catalog-list::-webkit-scrollbar-thumb {
+  background: rgba(156, 130, 90, 0.42);
+}
+
+.sound-cat-card {
+  padding: 13px 15px;
+  background: rgba(20, 16, 12, 0.72);
+  border: 1px solid rgba(132, 108, 76, 0.22);
+}
+
+.sound-cat-title {
+  font-size: 14.5px;
+  letter-spacing: 0.06em;
+  color: #decbb0;
+  margin-bottom: 3px;
+}
+
+.sound-cat-sub {
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 11.5px;
+  color: rgba(182, 168, 146, 0.62);
+  margin-bottom: 10px;
+}
+
+.sound-variants {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.sound-var-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  background: rgba(10, 8, 6, 0.65);
+  border: 1px solid rgba(124, 102, 72, 0.18);
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.sound-var-row.selected {
+  background: rgba(168, 136, 86, 0.13);
+  border-color: rgba(198, 164, 110, 0.58);
+}
+
+.sound-var-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.sound-var-label {
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #dfd2bc;
+  margin-bottom: 2px;
+}
+
+.sound-var-desc {
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 11px;
+  color: rgba(184, 170, 148, 0.65);
+}
+
+.sound-var-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.var-play-btn,
+.var-select-btn {
+  padding: 5px 10px;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid rgba(154, 128, 88, 0.36);
+  background: rgba(255, 255, 255, 0.04);
+  color: #d8c6a8;
+  transition: all 0.13s ease;
+}
+
+.var-play-btn:hover,
+.var-select-btn:hover {
+  background: rgba(194, 162, 114, 0.22);
+  border-color: rgba(204, 172, 122, 0.65);
+}
+
+.var-select-btn.active {
+  background: linear-gradient(180deg, #bfa276 0%, #8f7248 100%);
+  border-color: #bfa276;
+  color: #140f0a;
 }
 
 .eyebrow {
@@ -316,8 +517,390 @@ kbd {
   cursor: pointer;
 }
 
+/* ==========================================================================
+   4-Player Co-op, Character Selection & Positional Voice Chat UI
+   ========================================================================== */
+
+#coop-hud {
+  position: fixed;
+  top: 22px;
+  left: 26px;
+  min-width: 215px;
+  max-width: 280px;
+  padding: 9px 12px;
+  background: rgba(9, 8, 7, 0.56);
+  border: 1px solid rgba(154, 128, 88, 0.28);
+  backdrop-filter: blur(4px);
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 11.5px;
+  color: #dcd0bc;
+  pointer-events: none;
+}
+
+.coop-hud-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 5px;
+  margin-bottom: 5px;
+  border-bottom: 1px solid rgba(154, 128, 88, 0.2);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  font-size: 10.5px;
+}
+
+.coop-mic-idle {
+  color: rgba(190, 176, 152, 0.65);
+}
+
+.coop-mic-live {
+  color: #f3d28b;
+  text-shadow: 0 0 8px rgba(232, 188, 98, 0.55);
+}
+
+.coop-mic-muted {
+  color: #b96e63;
+}
+
+.coop-hud-peers {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.coop-hud-peer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: rgba(216, 204, 184, 0.85);
+}
+
+.coop-hud-peer-row.speaking {
+  color: #f5dfb2;
+  font-weight: 600;
+}
+
+.coop-panel {
+  max-height: 62vh;
+  overflow-y: auto;
+  padding-right: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.coop-panel::-webkit-scrollbar {
+  width: 6px;
+}
+
+.coop-panel::-webkit-scrollbar-thumb {
+  background: rgba(168, 140, 98, 0.36);
+  border-radius: 3px;
+}
+
+.coop-porthole-note {
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 11.5px;
+  line-height: 1.48;
+  color: rgba(208, 194, 170, 0.82);
+  padding: 9px 11px;
+  background: rgba(182, 148, 96, 0.09);
+  border: 1px solid rgba(168, 140, 98, 0.28);
+}
+
+.coop-porthole-note code {
+  color: #e8cfa4;
+  background: rgba(255, 255, 255, 0.06);
+  padding: 1px 4px;
+  border-radius: 2px;
+}
+
+.coop-section {
+  background: rgba(16, 13, 10, 0.72);
+  border: 1px solid rgba(138, 114, 80, 0.24);
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.coop-section-title {
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #d6be96;
+}
+
+.coop-name-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 12px;
+  color: rgba(204, 190, 168, 0.85);
+}
+
+.coop-name-row input,
+.coop-field input,
+.coop-voice-device-row select {
+  flex: 1;
+  padding: 7px 9px;
+  background: rgba(8, 7, 6, 0.85);
+  border: 1px solid rgba(154, 128, 88, 0.36);
+  color: #e6dac6;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 12px;
+  outline: none;
+}
+
+.coop-name-row input:focus,
+.coop-field input:focus,
+.coop-voice-device-row select:focus {
+  border-color: #c8a874;
+}
+
+.coop-archetype-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+}
+
+.archetype-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 8px 9px;
+  background: rgba(10, 8, 6, 0.68);
+  border: 1px solid rgba(132, 108, 76, 0.24);
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.14s ease;
+}
+
+.archetype-card:hover {
+  border-color: rgba(196, 164, 112, 0.55);
+  background: rgba(168, 136, 86, 0.09);
+}
+
+.archetype-card.selected {
+  border-color: #c8a874;
+  background: rgba(182, 148, 96, 0.17);
+}
+
+.archetype-swatch {
+  width: 22px;
+  height: 34px;
+  border-radius: 2px;
+  flex-shrink: 0;
+  border: 1px solid rgba(220, 198, 162, 0.35);
+  position: relative;
+}
+
+.archetype-title {
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  color: #e4d7c1;
+  margin-bottom: 2px;
+}
+
+.archetype-sub {
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 10.5px;
+  line-height: 1.32;
+  color: rgba(188, 174, 152, 0.68);
+}
+
+.coop-inputs-grid {
+  display: grid;
+  grid-template-columns: 1.6fr 1fr;
+  gap: 8px;
+}
+
+.coop-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 11px;
+  color: rgba(194, 180, 158, 0.78);
+}
+
+.coop-btn-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.coop-action-btn {
+  padding: 9px 12px;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+  border: 1px solid rgba(168, 140, 98, 0.45);
+  background: rgba(255, 255, 255, 0.05);
+  color: #e2d4bc;
+  transition: all 0.14s ease;
+}
+
+.coop-action-btn:hover {
+  background: rgba(194, 162, 114, 0.22);
+}
+
+.coop-action-btn.primary {
+  background: linear-gradient(180deg, #bfa276 0%, #8f7248 100%);
+  border-color: #bfa276;
+  color: #140f0a;
+}
+
+.coop-active-box {
+  padding: 9px 10px;
+  background: rgba(10, 9, 7, 0.78);
+  border: 1px solid rgba(194, 162, 110, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.coop-active-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 12px;
+}
+
+.coop-badge-label {
+  font-size: 10.5px;
+  color: rgba(194, 178, 152, 0.72);
+  margin-right: 4px;
+}
+
+.coop-active-code {
+  font-family: monospace;
+  font-size: 15px;
+  letter-spacing: 0.14em;
+  color: #f0d7a8;
+}
+
+.coop-active-count {
+  font-size: 11.5px;
+  color: rgba(196, 182, 160, 0.76);
+  margin-left: 4px;
+}
+
+.coop-active-btns {
+  display: flex;
+  gap: 6px;
+}
+
+.coop-roster-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.coop-roster-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 8px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(138, 114, 80, 0.2);
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 11.5px;
+  color: #dfd2bc;
+}
+
+.coop-roster-item.speaking {
+  border-color: rgba(226, 188, 112, 0.7);
+  background: rgba(206, 168, 98, 0.12);
+}
+
+.coop-error-msg {
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 11.5px;
+  color: #e49588;
+  padding: 6px 8px;
+  background: rgba(140, 42, 32, 0.22);
+  border: 1px solid rgba(196, 82, 68, 0.42);
+}
+
+.coop-voice-device-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 12px;
+  color: rgba(204, 190, 168, 0.85);
+}
+
+.coop-voice-modes {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 7px;
+}
+
+.voice-mode-btn {
+  padding: 7px 8px;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid rgba(154, 128, 88, 0.35);
+  background: rgba(255, 255, 255, 0.04);
+  color: #d8c6a8;
+  transition: all 0.13s ease;
+}
+
+.voice-mode-btn.active {
+  background: linear-gradient(180deg, #bfa276 0%, #8f7248 100%);
+  border-color: #bfa276;
+  color: #140f0a;
+}
+
+.voice-mode-btn.muted {
+  background: rgba(150, 48, 38, 0.35);
+  border-color: rgba(208, 94, 80, 0.65);
+  color: #f0b6ac;
+}
+
+.mic-meter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.mic-meter-track {
+  width: 170px;
+  height: 7px;
+  background: rgba(12, 10, 8, 0.9);
+  border: 1px solid rgba(154, 128, 88, 0.32);
+  overflow: hidden;
+}
+
+.mic-meter-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #7fa874 0%, #d8b568 72%, #d47158 100%);
+  transition: width 0.06s linear;
+}
+
 @media (max-width: 560px) {
-  .controls-grid {
+  .controls-grid,
+  .coop-archetype-grid,
+  .coop-inputs-grid,
+  .coop-btn-row,
+  .coop-voice-modes {
     grid-template-columns: 1fr;
   }
 }

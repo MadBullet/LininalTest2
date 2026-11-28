@@ -3,92 +3,214 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>ВЕРХНИЙ КАТАЛОГ — Бесконечная библиотека сна</title>
+    <title>БИБЛИОТЕКА СНОВ — Архив Безмолвия</title>
+    <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
-    <div id="game-root">
-      <canvas id="game-canvas"></canvas>
+    <div id="canvas-container"></div>
 
-      <!-- Subtle in-game HUD -->
-      <div id="hud" class="hidden">
-        <div id="reticle"></div>
-        <div id="mantle-hint" class="hidden">Зацеп за карниз</div>
+    <!-- Minimalist Atmospheric HUD -->
+    <div id="hud" class="hidden">
+      <div id="reticle"></div>
 
-        <!-- Atmospheric sector transition whisper -->
-        <div id="sector-banner" class="hidden">
-          <div class="sector-line"></div>
-          <div id="sector-banner-text">ВХОДНОЙ КАСКАД</div>
-          <div class="sector-line"></div>
+      <!-- Subtle Co-op Room & Voice Status (visible only when in a Co-op room) -->
+      <div id="coop-hud" class="hidden">
+        <div class="coop-hud-header">
+          <span id="coop-hud-room">КОМНАТА ----</span>
+          <span id="coop-hud-mic" class="coop-mic-idle">МИКР: [V]</span>
         </div>
+        <div id="coop-hud-peers" class="coop-hud-peers"></div>
+      </div>
 
-        <div id="plaque-caption" class="hidden">
-          <div id="plaque-code"></div>
-          <div id="plaque-sub"></div>
-        </div>
+      <!-- Whispered Sector Banner -->
+      <div id="sector-banner" class="sector-banner">ЧИТАЛЬНЫЙ ЯРУС</div>
 
-        <div id="status-bar">
+      <!-- Focused Shelf / Plaque Inscription -->
+      <div id="plaque-caption" class="plaque-caption hidden">
+        <div id="plaque-code" class="plaque-code">СЕКЦИЯ IV · КАТАЛОГ УТРАЧЕННЫХ ИМЁН</div>
+        <div id="plaque-sub" class="plaque-sub">Тома без дат и авторов</div>
+      </div>
+
+      <!-- Subtle Ledge Grab Hint -->
+      <div id="mantle-hint" class="mantle-hint hidden">[ПРОБЕЛ] Подтянуться на карниз</div>
+
+      <!-- Bottom Status Strip -->
+      <div class="hud-bottom">
+        <div class="hud-left">
           <span id="status-cycle">СОН I</span>
-          <span class="sep">·</span>
-          <span id="status-sector">ВХОДНОЙ КАСКАД</span>
-          <span class="sep">·</span>
+          <span class="hud-sep">·</span>
+          <span id="status-tier">ЯРУС 0</span>
+          <span class="hud-sep">·</span>
+          <span id="status-sector">ВХОДНОЙ БАЛКОН</span>
+          <span class="hud-sep">·</span>
           <span id="status-dist">0 м от входа</span>
-          <span class="sep">·</span>
-          <span id="status-flashlight">Фонарик: выкл [F]</span>
-          <span class="sep">·</span>
-          <span class="muted">[H] скрыть интерфейс</span>
+        </div>
+        <div class="hud-right">
+          <span id="status-light">Фонарь [F]: ВКЛ</span>
+          <span class="hud-sep">·</span>
+          <span>Кооп [K]</span>
+          <span class="hud-sep">·</span>
+          <span>Звуки [M]</span>
+          <span class="hud-sep">·</span>
+          <span>Скрыть [H]</span>
         </div>
       </div>
+    </div>
 
-      <!-- Post-fall fatal impact blackout caption -->
-      <div id="death-overlay" class="hidden">
-        <div class="death-inner">
-          <div class="death-title">ПАДЕНИЕ ОБОРВАЛОСЬ ЭТАЖОМ НИЖЕ</div>
-          <div id="death-desc" class="death-desc">
-            Пропасть вывела сквозь книжный потолок в другой зал бесконечной структуры.
-          </div>
-          <div id="death-stats" class="death-stats">Пройдено от входа: 0 м</div>
+    <!-- Fatal High-Fall Awakening Overlay -->
+    <div id="death-overlay" class="death-overlay hidden">
+      <div class="death-text">СОН ОБОРВАЛСЯ</div>
+      <div id="death-sub" class="death-sub">Падение с большой высоты · Пробуждение на каменном балконе...</div>
+    </div>
+
+    <!-- Start / Pause / Co-op / Sound Catalog Overlay -->
+    <div id="menu-overlay" class="menu-overlay">
+      <div class="menu-card">
+        <div class="eyebrow">ЛИМИНАЛЬНЫЙ АРХИВ · ВЕРСИЯ IX</div>
+        <h1 class="title">БИБЛИОТЕКА СНОВ</h1>
+
+        <div class="menu-tabs">
+          <button id="tab-main" class="tab-btn active">АРХИВ СНА</button>
+          <button id="tab-coop" class="tab-btn">КООПЕРАТИВ (ДО 4)</button>
+          <button id="tab-sounds" class="tab-btn">КАТАЛОГ ЗВУКОВ</button>
         </div>
-      </div>
 
-      <!-- Start / Pause Atmospheric Overlay -->
-      <div id="menu-overlay">
-        <div class="menu-panel">
-          <div class="eyebrow">ЛИМИНАЛЬНОЕ ПРОСТРАНСТВО // ПРОЦЕДУРНЫЙ АРХИВ</div>
-          <h1 class="title">БИБЛИОТЕКА СНА</h1>
+        <!-- TAB 1: MAIN -->
+        <div id="panel-main">
           <p class="subtitle">
-            Бесконечный мрачный архив под потолком из книг. Между стеллажами — один метр пустоты и
-            бездонная пропасть, ведущая сквозь своды следующих ярусов.
+            Бесконечные деревянные своды переплетаются с расколотыми бетонными руинами Зоны опустения.
+            Прыгайте между ярусами, скользите вдоль карнизов или исследуйте архив вчетвером с пространственным эхо-голосом.
           </p>
 
-          <button id="play-btn" class="primary-btn">ВОЙТИ В ЗАЛ</button>
+          <button id="btn-enter" class="primary-btn">ВОЙТИ В СОН</button>
 
           <div class="controls-grid">
-            <div class="ctrl-row"><kbd>W A S D</kbd> <span>Движение и бег по стенам</span></div>
-            <div class="ctrl-row"><kbd>Shift</kbd> <span>Спринт</span></div>
-            <div class="ctrl-row"><kbd>Пробел</kbd> <span>Прыжок / отскок от стены / уступ</span></div>
-            <div class="ctrl-row"><kbd>Ctrl</kbd> / <kbd>C</kbd> <span>Присяд / подкат на спринте</span></div>
-            <div class="ctrl-row"><kbd>F</kbd> / <kbd>ПКМ</kbd> <span>Фонарик</span></div>
-            <div class="ctrl-row"><kbd>R</kbd> <span>Вернуться на каменный балкон</span></div>
+            <div class="ctrl-row"><kbd>W A S D</kbd><span>Движение</span></div>
+            <div class="ctrl-row"><kbd>SHIFT</kbd><span>Бег + разгон</span></div>
+            <div class="ctrl-row"><kbd>ПРОБЕЛ</kbd><span>Прыжок / Бег по стене / Хват</span></div>
+            <div class="ctrl-row"><kbd>C / CTRL</kbd><span>Присесть / Подкат с разбега</span></div>
+            <div class="ctrl-row"><kbd>F / ПКМ</kbd><span>Фонарь</span></div>
+            <div class="ctrl-row"><kbd>V</kbd><span>Голос (Push-to-Talk)</span></div>
+            <div class="ctrl-row"><kbd>K</kbd><span>Кооператив и рация</span></div>
+            <div class="ctrl-row"><kbd>M</kbd><span>Каталог звуков</span></div>
           </div>
 
           <div class="settings-box">
             <label class="slider-row">
               <span>Чувствительность мыши</span>
-              <input id="sens-slider" type="range" min="0.5" max="4.0" step="0.1" value="2.0" />
+              <input id="opt-sens" type="range" min="0.3" max="2.5" step="0.05" value="1.0" />
             </label>
             <label class="slider-row">
-              <span>Громкость эмбиента и шорохов</span>
-              <input id="vol-slider" type="range" min="0" max="1" step="0.05" value="0.78" />
+              <span>Угол обзора (FOV)</span>
+              <input id="opt-fov" type="range" min="65" max="105" step="1" value="80" />
             </label>
             <label class="slider-row">
-              <span>Экспозиция (яркость зала)</span>
-              <input id="exp-slider" type="range" min="0.55" max="1.60" step="0.05" value="1.06" />
-            </label>
-            <label class="slider-row">
-              <span>Плотность мрачной дымки</span>
-              <input id="fog-slider" type="range" min="0.007" max="0.022" step="0.0005" value="0.0115" />
+              <span>Общая громкость</span>
+              <input id="opt-vol" type="range" min="0" max="1.5" step="0.05" value="0.9" />
             </label>
           </div>
+        </div>
+
+        <!-- TAB 2: 4-PLAYER CO-OP & ACOUSTIC VOICE CHAT (PORTHOLE COMPATIBLE) -->
+        <div id="panel-coop" class="coop-panel hidden">
+          <div class="coop-porthole-note">
+            <strong>Игра по сети через Porthole (до 4 человек):</strong> создатель комнаты пробрасывает порт
+            <code>5173</code> в Porthole и нажимает «Создать комнату». Друзья открывают адрес Porthole в браузере
+            (или вводят <code>IP:порт</code> ниже) и нажимают «Войти в комнату». Синхронизируются мир, паркур, фонари и 3D-голос с эхом и преградами.
+          </div>
+
+          <!-- Profile & Character Model Selection -->
+          <div class="coop-section">
+            <div class="coop-section-title">1. ВАШ ОБЛИК И ИМЯ В АРХИВЕ</div>
+            <div class="coop-name-row">
+              <label for="coop-name-input">Имя странника:</label>
+              <input id="coop-name-input" type="text" maxlength="22" value="Странник" placeholder="Введите имя..." />
+            </div>
+            <div id="coop-archetype-grid" class="coop-archetype-grid"></div>
+          </div>
+
+          <!-- Room Creation / Joining -->
+          <div class="coop-section">
+            <div class="coop-section-title">2. КОМНАТА СНА (МАКСИМУМ 4 УЧАСТНИКА)</div>
+
+            <div class="coop-inputs-grid">
+              <div class="coop-field">
+                <label for="coop-endpoint-input">Адрес хоста Porthole (пусто = этот сервер)</label>
+                <input id="coop-endpoint-input" type="text" placeholder="напр. 26.45.12.8:5173 или оставьте пустым" />
+              </div>
+              <div class="coop-field">
+                <label for="coop-code-input">Код комнаты (4 символа)</label>
+                <input id="coop-code-input" type="text" maxlength="8" placeholder="АВТО / КОД" />
+              </div>
+            </div>
+
+            <div id="coop-lobby-actions" class="coop-btn-row">
+              <button id="btn-coop-host" class="coop-action-btn primary">СОЗДАТЬ КОМНАТУ (ХОСТ)</button>
+              <button id="btn-coop-join" class="coop-action-btn">ВОЙТИ В КОМНАТУ</button>
+            </div>
+
+            <div id="coop-active-box" class="coop-active-box hidden">
+              <div class="coop-active-top">
+                <div>
+                  <span class="coop-badge-label">АКТИВНАЯ КОМНАТА:</span>
+                  <strong id="coop-active-code" class="coop-active-code">----</strong>
+                  <span id="coop-active-count" class="coop-active-count">(1/4)</span>
+                </div>
+                <div class="coop-active-btns">
+                  <button id="btn-coop-copy" class="var-play-btn">Копировать код</button>
+                  <button id="btn-coop-newdream" class="var-play-btn hidden">Новый общий сон</button>
+                  <button id="btn-coop-leave" class="var-select-btn">Выйти</button>
+                </div>
+              </div>
+              <div id="coop-roster-list" class="coop-roster-list"></div>
+            </div>
+
+            <div id="coop-error-msg" class="coop-error-msg hidden"></div>
+          </div>
+
+          <!-- Positional Voice Chat Controls -->
+          <div class="coop-section">
+            <div class="coop-section-title">3. ПРОСТРАНСТВЕННЫЙ ГОЛОСОВОЙ ЧАТ (3D HRTF + ЭХО И ПРЕГРАДЫ)</div>
+
+            <div class="coop-voice-device-row">
+              <label for="voice-device-select">Микрофон:</label>
+              <select id="voice-device-select">
+                <option value="default">Микрофон по умолчанию</option>
+              </select>
+              <button id="btn-voice-refresh" class="var-play-btn" title="Обновить список устройств">↻</button>
+            </div>
+
+            <div class="coop-voice-modes">
+              <button id="btn-mode-ptt" class="voice-mode-btn active">Push-to-Talk [V]</button>
+              <button id="btn-mode-radio" class="voice-mode-btn">Рация (постоянно)</button>
+              <button id="btn-voice-mute" class="voice-mode-btn">Микрофон: ВКЛ</button>
+            </div>
+
+            <div class="settings-box coop-voice-sliders">
+              <label class="slider-row">
+                <span>Громкость голосов игроков</span>
+                <input id="opt-voice-vol" type="range" min="0" max="2.0" step="0.05" value="1.15" />
+              </label>
+              <label class="slider-row">
+                <span>Чувствительность / усиление микрофона</span>
+                <input id="opt-mic-gain" type="range" min="0.2" max="2.2" step="0.05" value="1.15" />
+              </label>
+              <div class="mic-meter-row">
+                <span>Проверка микрофона:</span>
+                <div class="mic-meter-track">
+                  <div id="mic-meter-fill" class="mic-meter-fill"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 3: INTERACTIVE SOUND CATALOG -->
+        <div id="panel-sounds" class="sound-lab hidden">
+          <div class="sound-lab-hint">
+            Нажмите <b>▶ Прослушать</b>, чтобы оценить реальную аудиозапись прямо сейчас, и <b>Выбрать</b>, чтобы применить её в игре.
+          </div>
+          <div id="sound-categories-list" class="sound-categories-list"></div>
         </div>
       </div>
     </div>

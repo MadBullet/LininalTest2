@@ -7,27 +7,47 @@ import { PLAQUE_LORE_ENTRIES } from './PlaqueLore';
 export const GRID_PITCH = 2.10;       // 1.10m shelf width + 1.00m chasm = 2.10m
 export const SHELF_WIDTH = 1.10;      // Walkable width of bookshelf roof
 export const GAP_WIDTH = 1.00;        // Exact 1.00m chasm between shelves
-export const CEILING_Y = 11.2;        // Looming coffered book-ceiling height
-export const UPPER_TIER_BOTTOM_Y = -28.0; // Bottom of upper shelves = ceiling of lower hall!
-export const LOWER_HALL_ROOF_BASE = -52.0; // Visible lower library hall directly underneath!
+export const CEILING_Y = 16.8;        // Spacious raised coffered ceiling
+export const TIER_STRIDE = 30.0;      // Vertical distance between infinite stacked tiers (...-2, -1, 0, +1, +2...)
+export const TIER_BOTTOM_OFFSET = -13.2; // Meets lower tier's ceiling: t*30 - 13.2 === (t-1)*30 + 16.8!
+export const UPPER_TIER_BOTTOM_Y = TIER_BOTTOM_OFFSET;
 export const ABYSS_DEPTH = 38.0;
 
 const CHUNK_CELLS = 8;                // 16.8m x 16.8m per chunk
-const ACTIVE_RADIUS = 5;              // 11x11 chunks active around player
+const ACTIVE_RADIUS = 6;              // 13x13 real chunks (~109m radius — ZERO fake horizon mirages!)
+const WELL_BLOCK = 40;                // Rare macro-spacing (84m) for hidden inter-tier rifts
+const MAX_CEILING_HOLES = 16;         // Max active ceiling rifts per tier plane
+const BREACH_HALF_WORLD = 1.95 * GRID_PITCH; // Narrow 4.1m half-width irregular ceiling rift
+
+export function getTierIndexAtY(y: number): number {
+  return Math.floor((y - TIER_BOTTOM_OFFSET) / TIER_STRIDE);
+}
+
+export function getTierBaseY(tier: number): number {
+  return tier * TIER_STRIDE;
+}
+
+export function getTierCeilingY(tier: number): number {
+  return tier * TIER_STRIDE + CEILING_Y;
+}
 
 export type SectorKind =
   | 'threshold'
   | 'dense_stacks'
   | 'abyssal_well'
   | 'sunken_ruin'
-  | 'ceiling_gallery';
+  | 'ceiling_gallery'
+  | 'intertwined_rift'
+  | 'desolation_zone';
 
 export const SECTOR_NAMES_RU: Record<SectorKind, string> = {
   threshold: 'ВХОДНОЙ КАСКАД',
   dense_stacks: 'УЗКИЕ КАТАЛОГИ',
-  abyssal_well: 'КОЛОДЕЦ БЕЗДНЫ',
+  abyssal_well: 'КОЛОДЕЦ ПЕРЕХОДА',
   sunken_ruin: 'ПРОСЕВШИЙ АРХИВ',
-  ceiling_gallery: 'ПОДПОТОЛОЧНЫЙ ЯРУС',
+  ceiling_gallery: 'ВЫСОКИЙ СВОД',
+  intertwined_rift: 'ПЕРЕПЛЕТЁННЫЙ РУБЕЖ',
+  desolation_zone: 'ЗОНА ОПУСТЕНИЯ',
 };
 
 export interface AABBCollider {
@@ -47,6 +67,7 @@ export interface LampInstance {
   intensity: number;
   unstable: boolean;
   phase: number;
+  coldConcrete?: boolean;
 }
 
 export interface PlaqueInstance {
@@ -59,48 +80,110 @@ export interface PlaqueInstance {
   subText: string;
 }
 
+export interface AcousticEnvironmentSample {
+  /** 0 = wooden archive, 1 = stark reflective brutalist concrete hall */
+  concreteReflectivity: number;
+  /** 0 = open high gallery/chasm, 1 = tight enclosed corridor between tall stacks */
+  enclosure: number;
+}
+
 interface CellInfo {
   exists: boolean;
   topY: number;
   axis: 'Z' | 'X';
   sector: SectorKind;
+  isConcrete: boolean;
+  desolationFactor: number;
+  hasSandCap: boolean;
+  hasSandStream: boolean;
+  hasIntertwinedTendril: boolean;
   tiltX: number;
   tiltZ: number;
   connectPosZ: boolean;
   connectPosX: boolean;
+  bridgePosXTargetY?: number;
   reachesCeiling: boolean;
   hasLamp: boolean;
   lampUnstable: boolean;
-  hasAbyssLamp: boolean;
-  abyssLampY: number;
   hasBookStack: boolean;
   scatteredPages: number;
   plaqueVariant: number;
 }
 
+interface ShelfBoxSpec {
+  x: number;
+  y: number;
+  z: number;
+  sx: number;
+  sy: number;
+  sz: number;
+  topY: number;
+  tiltX: number;
+  tiltZ: number;
+  seedU: number;
+  tint: number;
+  hasCornice: boolean;
+  isConcrete: boolean;
+}
+
 interface ChunkData {
   cx: number;
   cz: number;
+  tier: number;
   key: string;
   colliders: AABBCollider[];
-  shelfBoxes: Array<{
+  shelfBoxes: ShelfBoxSpec[];
+  sandDrifts: Array<{
     x: number;
     y: number;
     z: number;
     sx: number;
     sy: number;
     sz: number;
-    topY: number;
-    tiltX: number;
-    tiltZ: number;
-    seedU: number;
-    tint: number;
-    hasCornice: boolean;
+    rotY: number;
+  }>;
+  sandStreams: Array<{
+    x: number;
+    y: number;
+    z: number;
+    width: number;
+    height: number;
+    rotY: number;
+    phase: number;
+  }>;
+  rootTendrils: Array<{
+    x: number;
+    y: number;
+    z: number;
+    len: number;
+    thick: number;
+    rotX: number;
+    rotY: number;
+    rotZ: number;
   }>;
   lamps: LampInstance[];
-  bookStacks: Array<{ x: number; y: number; z: number; rotY: number; rotZ: number; scale: number; colorIdx: number }>;
+  bookStacks: Array<{
+    x: number;
+    y: number;
+    z: number;
+    rotY: number;
+    rotZ: number;
+    scale: number;
+    colorIdx: number;
+  }>;
   pages: Array<{ x: number; y: number; z: number; rotY: number }>;
   plaques: PlaqueInstance[];
+}
+
+interface TierCeilingUnit {
+  tier: number;
+  mesh: THREE.Mesh;
+  woodBeamsInst: THREE.InstancedMesh;
+  concBeamsInst: THREE.InstancedMesh;
+  holesUniform: { value: THREE.Vector4[] };
+  desolMetaUniform: { value: THREE.Vector4 }; // (sectorOffX, sectorOffZ, tierSeed, 1.0)
+  lastSnapX: number;
+  lastSnapZ: number;
 }
 
 const PLAQUE_INSCRIPTIONS = PLAQUE_LORE_ENTRIES;
@@ -116,23 +199,33 @@ export class WorldGenerator {
   private chunks = new Map<string, ChunkData>();
   private lastCenterChunkX = 999999;
   private lastCenterChunkZ = 999999;
+  private lastCenterTier = 999999;
 
   private entranceGroup = new THREE.Group();
   private entranceColliders: AABBCollider[] = [];
 
-  private ceilingMesh!: THREE.Mesh;
-  private ceilingBeamsInst!: THREE.InstancedMesh;
-  private lastBeamSnapX = 999999;
-  private lastBeamSnapZ = 999999;
-  private ceilingHoleUniform = { value: new THREE.Vector4(0, 0, 3.5, 0) };
-  private ceilingShaftGroup = new THREE.Group();
+  // 3 dynamic tier ceiling planes (centerTier - 1, centerTier, centerTier + 1)
+  private ceilingUnits: TierCeilingUnit[] = [];
 
-  // Detailed multi-part GPU InstancedMeshes
+  // Wooden Archive GPU InstancedMeshes
   private shelfBodyInst!: THREE.InstancedMesh;
   private shelfTopCapInst!: THREE.InstancedMesh;
   private shelfCorniceInst!: THREE.InstancedMesh;
   private shelfPilasterInst!: THREE.InstancedMesh;
   private shelfInstanceMetaAttr!: THREE.InstancedBufferAttribute;
+
+  // Concrete Desolation GPU InstancedMeshes (cracked concrete + rotting sand-books!)
+  private desolShelfBodyInst!: THREE.InstancedMesh;
+  private desolTopCapInst!: THREE.InstancedMesh;
+  private desolCorniceInst!: THREE.InstancedMesh;
+  private desolPilasterInst!: THREE.InstancedMesh;
+  private desolInstanceMetaAttr!: THREE.InstancedBufferAttribute;
+
+  // Intertwined Transition Root-Tendrils & Sand Drifts / Falling Sand Streams!
+  private rootTendrilInst!: THREE.InstancedMesh;
+  private sandDriftInst!: THREE.InstancedMesh;
+  private sandStreamInst!: THREE.InstancedMesh;
+  private sandStreamTimeUniform = { value: 0 };
 
   private lampBaseInst!: THREE.InstancedMesh;
   private lampShadeInst!: THREE.InstancedMesh;
@@ -144,27 +237,26 @@ export class WorldGenerator {
   private plaqueStandInst!: THREE.InstancedMesh;
   private plaquePlateMeshes: THREE.InstancedMesh[] = [];
 
-  // Visible Lower Library Hall directly beneath the chasm (Y = -46m .. -60m)!
-  private lowerShelfInst!: THREE.InstancedMesh;
-  private lowerCapInst!: THREE.InstancedMesh;
-  private lowerLampBulbInst!: THREE.InstancedMesh;
-  private lowerMetaAttr!: THREE.InstancedBufferAttribute;
-  private lowerHallAnchor = new THREE.Vector2(99999, 99999);
-
-  private horizonInst!: THREE.InstancedMesh;
-  private horizonBeacons!: THREE.Points;
-  private horizonAnchor = new THREE.Vector2(99999, 99999);
-
   private lampLights: THREE.PointLight[] = [];
   private activeLamps: LampInstance[] = [];
   private activePlaques: PlaqueInstance[] = [];
+  private disturbedLampIndex = -1;
+  private disturbedLampTimer = 0;
+  private losBuf: AABBCollider[] = [];
 
-  // Balanced, moody, desaturated dusty taupe-umber fog (clearly shows scale without orange glare!)
+  private readonly warmFogNear = new THREE.Color('#4a3e33');
+  private readonly warmFogHorizon = new THREE.Color('#5c4d3e');
+  private readonly warmFogAbyss = new THREE.Color('#3b3026');
+
+  private readonly coldFogNear = new THREE.Color('#494b49');
+  private readonly coldFogHorizon = new THREE.Color('#61625e');
+  private readonly coldFogAbyss = new THREE.Color('#313230');
+
   public fogUniforms = {
     uFogNearColor: { value: new THREE.Color('#4a3e33') },
-    uFogHorizonColor: { value: new THREE.Color('#6b5a49') },
-    uFogAbyssColor: { value: new THREE.Color('#0c0907') },
-    uFogDensity: { value: 0.0115 },
+    uFogHorizonColor: { value: new THREE.Color('#5c4d3e') },
+    uFogAbyssColor: { value: new THREE.Color('#3b3026') },
+    uFogDensity: { value: 0.0128 },
     uCameraPos: { value: new THREE.Vector3() },
   };
 
@@ -173,39 +265,314 @@ export class WorldGenerator {
     this.textures = textures;
     this.worldSeed = seed;
 
-    this.buildCeiling();
+    this.buildCeilingUnits();
     this.buildEntranceBalcony();
     this.buildInstancedPools();
-    this.buildLowerLibraryHall();
-    this.buildHorizonSkyline();
-    this.buildLampLightPool(8);
+    this.buildLampLightPool(14);
 
-    this.updateAroundPlayer(0, 2.35, true);
+    this.updateAroundPlayer(0, 0, 2.35, true);
   }
 
   public getSeed(): number {
     return this.worldSeed;
   }
 
-  public getSectorAtWorldPos(wx: number, wz: number): SectorKind {
-    const gx = Math.round(wx / GRID_PITCH);
-    const gz = Math.round(wz / GRID_PITCH);
-    return this.classifySector(gx + this.sectorOffsetX, gz + this.sectorOffsetZ, gx, gz);
+  public getIsAlternateAbyssRealm(): boolean {
+    return this.isAlternateAbyssRealm;
   }
 
-  private classifySector(sgx: number, sgz: number, rawGX: number, rawGZ: number): SectorKind {
-    if (!this.isAlternateAbyssRealm && Math.abs(rawGX) <= 7 && rawGZ >= -15 && rawGZ <= 4) {
+  /**
+   * Computes smooth domain-warped `[0..1]` Concrete Desolation biome factor at grid `(sgx, sgz)`!
+   *  - `0.00 .. 0.22`: Pure Wooden Dream Archive
+   *  - `0.22 .. 0.78`: Intertwined Frontier (`ПЕРЕПЛЕТЁННЫЙ РУБЕЖ`) — wood & cracked concrete interweaving with gnarled root-bridges!
+   *  - `0.78 .. 1.00`: Full Concrete Desolation (`ЗОНА ОПУСТЕНИЯ`) — cracked brutalist concrete, sand drifts, and rotting sand-books!
+   */
+  private computeDesolationFactor(
+    sgx: number,
+    sgz: number,
+    rawGX: number,
+    rawGZ: number,
+    tierSeed: number,
+    protectEntrance: boolean
+  ): number {
+    // Keep the immediate Entrance Stone Balcony warm & wooden, while letting an intertwined frontier begin ~56m out!
+    let entranceMask = 1.0;
+    if (protectEntrance && !this.isAlternateAbyssRealm) {
+      const distFromBalcony = Math.hypot(rawGX, rawGZ - 1);
+      entranceMask = THREE.MathUtils.smoothstep(distFromBalcony, 16.0, 28.0);
+      if (entranceMask <= 0.001) return 0.0;
+    }
+
+    // Organic domain-warped fbm tendrils so the two biomes visibly intertwine like roots & fractures!
+    const warpX = (fbm2D(sgx * 0.048 + 31.7, sgz * 0.048 - 19.3, tierSeed + 2203, 2) - 0.5) * 18.5;
+    const warpZ = (fbm2D(sgx * 0.048 - 47.1, sgz * 0.048 + 23.9, tierSeed + 2503, 2) - 0.5) * 18.5;
+    const wx = sgx + warpX;
+    const wz = sgz + warpZ;
+
+    const macro = fbm2D(wx * 0.0155 - 12.4, wz * 0.0155 + 8.6, tierSeed + 3109, 3);
+    const veins = fbm2D(wx * 0.068 + 5.2, wz * 0.068 - 9.1, tierSeed + 3517, 2);
+
+    // Guarantee a discoverable Desolation region diagonally forward-left/right (~65..120m from balcony) on Tier 0!
+    let frontierBoost = 0.0;
+    if (protectEntrance && !this.isAlternateAbyssRealm) {
+      const pocketDist = Math.hypot(rawGX + 26, rawGZ + 28);
+      frontierBoost = (1.0 - THREE.MathUtils.smoothstep(pocketDist, 14.0, 34.0)) * 0.34;
+    }
+
+    const combined = macro * 0.82 + veins * 0.24 + frontierBoost;
+    const rawFactor = THREE.MathUtils.smoothstep(combined, 0.48, 0.67);
+    return rawFactor * entranceMask;
+  }
+
+  public getDesolationFactorAtWorldPos(wx: number, wy: number, wz: number): number {
+    const tier = getTierIndexAtY(wy);
+    const gx = Math.round(wx / GRID_PITCH);
+    const gz = Math.round(wz / GRID_PITCH);
+    const [offX, offZ] = this.getTierSectorOffsets(tier);
+    return this.computeDesolationFactor(
+      gx + offX,
+      gz + offZ,
+      gx,
+      gz,
+      this.getTierSeed(tier),
+      tier === 0
+    );
+  }
+
+  /**
+   * Checks line-of-sight obstacle count & wall thickness between two 3D points (used by VoiceChat & 3D Audio!).
+   * Returns `0` when clear, or `[0.25 .. 1.0]` occlusion ratio based on intervening shelves/concrete walls!
+   */
+  public computeAcousticOcclusion(
+    ax: number,
+    ay: number,
+    az: number,
+    bx: number,
+    by: number,
+    bz: number
+  ): number {
+    const dx = bx - ax;
+    const dy = by - ay;
+    const dz = bz - az;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist < 0.8) return 0;
+
+    const midX = (ax + bx) * 0.5;
+    const midZ = (az + bz) * 0.5;
+    this.queryNearbyColliders(midX, midZ, this.losBuf, Math.min(48, dist * 0.55 + 2.5));
+
+    const steps = Math.min(36, Math.max(6, Math.ceil(dist / 0.85)));
+    let blockedSamples = 0;
+    let concreteHits = 0;
+
+    for (let s = 1; s < steps; s++) {
+      const t = s / steps;
+      const px = ax + dx * t;
+      const py = ay + dy * t;
+      const pz = az + dz * t;
+
+      for (let i = 0; i < this.losBuf.length; i++) {
+        const c = this.losBuf[i];
+        if (
+          px > c.minX + 0.03 &&
+          px < c.maxX - 0.03 &&
+          pz > c.minZ + 0.03 &&
+          pz < c.maxZ - 0.03 &&
+          py > c.minY &&
+          py < c.topY - 0.03
+        ) {
+          blockedSamples++;
+          if (c.surface === 'concrete' || c.surface === 'stone') {
+            concreteHits++;
+          }
+          break;
+        }
+      }
+    }
+
+    if (blockedSamples === 0) return 0;
+    // Heavy concrete walls muffle high frequencies even more strongly than wooden shelves!
+    const baseOcc = Math.min(1.0, 0.32 + blockedSamples * 0.16 + concreteHits * 0.08);
+    return baseOcc;
+  }
+
+  /**
+   * Estimates local acoustic properties around `(wx, wy, wz)` for dynamic voice reverb & echo!
+   */
+  public sampleAcousticEnvironment(wx: number, wy: number, wz: number): AcousticEnvironmentSample {
+    const concreteReflectivity = this.getDesolationFactorAtWorldPos(wx, wy, wz);
+    this.queryNearbyColliders(wx, wz, this.losBuf, 6.5);
+    let tallWallsNear = 0;
+    for (let i = 0; i < this.losBuf.length; i++) {
+      const c = this.losBuf[i];
+      if (c.topY > wy + 1.2 && c.minY < wy - 0.5) {
+        tallWallsNear++;
+      }
+    }
+    const enclosure = THREE.MathUtils.clamp(tallWallsNear / 8.0, 0, 1);
+    return { concreteReflectivity, enclosure };
+  }
+
+  public triggerNearbyLampDisturbance(wx: number, wy: number, wz: number): boolean {
+    let bestIdx = -1;
+    let bestD2 = 24 * 24;
+    for (let i = 0; i < this.activeLamps.length; i++) {
+      const lp = this.activeLamps[i];
+      const dx = lp.x - wx;
+      const dy = lp.y - wy;
+      const dz = lp.z - wz;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 > 4.5 * 4.5 && d2 < bestD2) {
+        bestD2 = d2;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx >= 0) {
+      this.disturbedLampIndex = bestIdx;
+      this.disturbedLampTimer = 4.2;
+      return true;
+    }
+    return false;
+  }
+
+  private getTierSeed(tier: number): number {
+    return this.worldSeed + tier * 49157;
+  }
+
+  private getTierSectorOffsets(tier: number): [number, number] {
+    return [this.sectorOffsetX + tier * 117, this.sectorOffsetZ - tier * 89];
+  }
+
+  private getDreamArchetype(): number {
+    const cycleIdx = Math.max(0, Math.round((this.worldSeed - 1337) / 7919));
+    return cycleIdx % 5;
+  }
+
+  private getSpiralWellForBlock(mx: number, mz: number, tier: number): [number, number] | null {
+    if (
+      !this.isAlternateAbyssRealm &&
+      mx === 0 &&
+      (mz === 0 || mz === -1) &&
+      (tier === 0 || tier === -1)
+    ) {
+      return null;
+    }
+
+    const seedParity = Math.floor(hash2i(this.worldSeed, 97, this.worldSeed) * 2);
+    if (((mx + mz + tier + seedParity) & 1) !== 0) {
+      return null;
+    }
+
+    if (hash3i(mx, tier, mz, this.worldSeed + 6151) > 0.52) {
+      return null;
+    }
+
+    const jx = -11 + Math.floor(hash3i(mx, tier, mz, this.worldSeed + 7103) * 23);
+    const jz = -11 + Math.floor(hash3i(mx, tier, mz, this.worldSeed + 7919) * 23);
+    const cx = mx * WELL_BLOCK + jx;
+    const cz = mz * WELL_BLOCK + jz;
+
+    if (!this.isAlternateAbyssRealm && (tier === 0 || tier === -1) && Math.hypot(cx, cz) < 20) {
+      return null;
+    }
+    return [cx, cz];
+  }
+
+  private orientRiftDelta(
+    dx: number,
+    dz: number,
+    rx: number,
+    rz: number,
+    tier: number
+  ): [number, number] {
+    const flipX = hash3i(rx, tier, rz, this.worldSeed + 3301) >= 0.5 ? -1 : 1;
+    const flipZ = hash3i(rx, tier, rz, this.worldSeed + 3917) >= 0.5 ? -1 : 1;
+    const swap = hash3i(rx, tier, rz, this.worldSeed + 4409) >= 0.5;
+    const sx = dx * flipX;
+    const sz = dz * flipZ;
+    return swap ? [sz, sx] : [sx, sz];
+  }
+
+  private findNearbyWellCenter(gx: number, gz: number, tier: number): [number, number] | null {
+    const baseMX = Math.round(gx / WELL_BLOCK);
+    const baseMZ = Math.round(gz / WELL_BLOCK);
+    for (let dmx = -1; dmx <= 1; dmx++) {
+      for (let dmz = -1; dmz <= 1; dmz++) {
+        const c = this.getSpiralWellForBlock(baseMX + dmx, baseMZ + dmz, tier);
+        if (c && Math.abs(gx - c[0]) <= 3 && Math.abs(gz - c[1]) <= 3) {
+          return c;
+        }
+      }
+    }
+    return null;
+  }
+
+  public isPointInCeilingHole(wx: number, wz: number, tier: number): boolean {
+    const gx = Math.round(wx / GRID_PITCH);
+    const gz = Math.round(wz / GRID_PITCH);
+    const well = this.findNearbyWellCenter(gx, gz, tier);
+    if (!well) return false;
+    const centerWX = well[0] * GRID_PITCH;
+    const centerWZ = well[1] * GRID_PITCH;
+    return (
+      Math.abs(wx - centerWX) < BREACH_HALF_WORLD - 0.12 &&
+      Math.abs(wz - centerWZ) < BREACH_HALF_WORLD - 0.12
+    );
+  }
+
+  public getOverheadCeilingLimitY(wx: number, feetY: number, wz: number): number {
+    const tier = getTierIndexAtY(feetY + 0.6);
+    if (this.isPointInCeilingHole(wx, wz, tier)) {
+      return Infinity;
+    }
+    return getTierCeilingY(tier);
+  }
+
+  public getSectorAtWorldPos(wx: number, wz: number, wy = 0): SectorKind {
+    const tier = getTierIndexAtY(wy);
+    const gx = Math.round(wx / GRID_PITCH);
+    const gz = Math.round(wz / GRID_PITCH);
+    const [offX, offZ] = this.getTierSectorOffsets(tier);
+    return this.classifySectorWithSeed(
+      gx + offX,
+      gz + offZ,
+      gx,
+      gz,
+      this.getTierSeed(tier),
+      tier === 0
+    );
+  }
+
+  public getLowerSectorAtWorldPos(wx: number, wz: number): SectorKind {
+    return this.getSectorAtWorldPos(wx, wz, -TIER_STRIDE);
+  }
+
+  private classifySectorWithSeed(
+    sgx: number,
+    sgz: number,
+    rawGX: number,
+    rawGZ: number,
+    seed: number,
+    allowThreshold: boolean
+  ): SectorKind {
+    if (allowThreshold && !this.isAlternateAbyssRealm && Math.abs(rawGX) <= 3 && rawGZ >= -2 && rawGZ <= 4) {
       return 'threshold';
     }
 
-    // Smooth low-frequency biome fields (~38m - 65m per distinct district!)
-    const n1 = fbm2D(sgx * 0.032 + 11.3, sgz * 0.032 - 7.1, this.worldSeed + 401, 3);
-    const n2 = fbm2D(sgx * 0.028 - 23.7, sgz * 0.028 + 19.4, this.worldSeed + 809, 3);
+    const desol = this.computeDesolationFactor(sgx, sgz, rawGX, rawGZ, seed, allowThreshold);
+    if (desol >= 0.72) {
+      return 'desolation_zone';
+    }
+    if (desol >= 0.24) {
+      return 'intertwined_rift';
+    }
 
-    // Check periodic Abyssal Well centers (every 22 cells ~ 46m grid, in ~32% of cells)
+    const n1 = fbm2D(sgx * 0.032 + 11.3, sgz * 0.032 - 7.1, seed + 401, 3);
+    const n2 = fbm2D(sgx * 0.028 - 23.7, sgz * 0.028 + 19.4, seed + 809, 3);
+
     const wellCellX = Math.round(sgx / 22) * 22;
     const wellCellZ = Math.round(sgz / 22) * 22;
-    const wellHash = hash2i(wellCellX, wellCellZ, this.worldSeed + 1901);
+    const wellHash = hash2i(wellCellX, wellCellZ, seed + 1901);
     const distToWell = Math.hypot(sgx - wellCellX, sgz - wellCellZ);
     if (wellHash > 0.64 && distToWell < 7.8) {
       return 'abyssal_well';
@@ -229,198 +596,304 @@ export class WorldGenerator {
       this.sectorOffsetX = 460;
       this.sectorOffsetZ = -620;
       this.entranceGroup.visible = false;
-
-      this.ceilingHoleUniform.value.set(playerX, playerZ, 3.5, 1.0);
-      this.ceilingShaftGroup.position.set(playerX, CEILING_Y, playerZ);
-      this.ceilingShaftGroup.visible = true;
-    } else {
+    } else if (newSeed === 1337) {
       this.sectorOffsetX = 0;
       this.sectorOffsetZ = 0;
       this.entranceGroup.visible = true;
-      this.ceilingHoleUniform.value.set(0, 0, 3.5, 0.0);
-      this.ceilingShaftGroup.visible = false;
+    } else {
+      this.sectorOffsetX = Math.floor((hash2i(newSeed, 101, newSeed) - 0.5) * 4000);
+      this.sectorOffsetZ = Math.floor((hash2i(newSeed, 211, newSeed) - 0.5) * 4000);
+      this.entranceGroup.visible = true;
     }
 
     this.chunks.clear();
     this.lastCenterChunkX = 999999;
     this.lastCenterChunkZ = 999999;
-    this.lastBeamSnapX = 999999;
-    this.lastBeamSnapZ = 999999;
-    this.horizonAnchor.set(99999, 99999);
-    this.updateAroundPlayer(playerX, playerZ, true);
-  }
-
-  /**
-   * Returns the exact topY of the visible Lower Library Hall shelf directly below (x, z)
-   * so the player visibly plummets straight onto an actual shelf in the lower hall!
-   */
-  public getLowerHallImpactY(x: number, z: number): number {
-    const lgx = Math.round(x / (GRID_PITCH * 1.5));
-    const lgz = Math.round(z / (GRID_PITCH * 1.5));
-    const wave = fbm2D(lgx * 0.08 + 31.7, lgz * 0.08 - 19.3, this.worldSeed + 4409, 2);
-    return Math.round((LOWER_HALL_ROOF_BASE + (wave - 0.5) * 9.0) / 0.72) * 0.72;
-  }
-
-  public getNearestShelfTopBelow(x: number, z: number): number {
-    return this.getLowerHallImpactY(x, z);
-  }
-
-  private buildCeiling(): void {
-    const ceilingMat = new THREE.MeshStandardMaterial({
-      map: this.textures.ceilingMap,
-      normalMap: this.textures.ceilingNormal,
-      normalScale: new THREE.Vector2(1.25, 1.25),
-      roughness: 0.88,
-      metalness: 0.04,
-      side: THREE.FrontSide,
+    this.lastCenterTier = 999999;
+    this.ceilingUnits.forEach((u) => {
+      u.lastSnapX = 999999;
+      u.lastSnapZ = 999999;
     });
+    this.updateAroundPlayer(playerX, 0, playerZ, true);
+  }
 
-    ceilingMat.onBeforeCompile = (shader) => {
-      shader.uniforms.uCeilingHole = this.ceilingHoleUniform;
-      shader.uniforms.uFogNearColor = this.fogUniforms.uFogNearColor;
-      shader.uniforms.uFogHorizonColor = this.fogUniforms.uFogHorizonColor;
-      shader.uniforms.uFogDensity = this.fogUniforms.uFogDensity;
-      shader.uniforms.uCameraPos = this.fogUniforms.uCameraPos;
-
-      shader.vertexShader = shader.vertexShader
-        .replace(
-          '#include <common>',
-          `#include <common>
-           varying vec3 vWorldPosCeil;`
-        )
-        .replace(
-          '#include <worldpos_vertex>',
-          `#include <worldpos_vertex>
-           vec4 wpCeil = modelMatrix * vec4(transformed, 1.0);
-           vWorldPosCeil = wpCeil.xyz;
-           vec2 ceilWorldUV = wpCeil.xz * 0.185185;
-           #ifdef USE_MAP
-             vMapUv = ceilWorldUV;
-           #endif
-           #ifdef USE_NORMALMAP
-             vNormalMapUv = ceilWorldUV;
-           #endif`
-        );
-
-      shader.fragmentShader = shader.fragmentShader
-        .replace(
-          '#include <common>',
-          `#include <common>
-           uniform vec4 uCeilingHole;
-           uniform vec3 uFogNearColor;
-           uniform vec3 uFogHorizonColor;
-           uniform float uFogDensity;
-           uniform vec3 uCameraPos;
-           varying vec3 vWorldPosCeil;`
-        )
-        .replace(
-          '#include <map_fragment>',
-          `if (uCeilingHole.w > 0.5) {
-             if (abs(vWorldPosCeil.x - uCeilingHole.x) < uCeilingHole.z &&
-                 abs(vWorldPosCeil.z - uCeilingHole.y) < uCeilingHole.z) {
-               discard;
-             }
-           }
-           #include <map_fragment>`
-        )
-        .replace(
-          '#include <fog_fragment>',
-          `float distC = length(vWorldPosCeil - uCameraPos);
-           float fogF = 1.0 - exp(-pow(distC * uFogDensity * 0.94, 1.38));
-           vec3 fogCol = mix(uFogNearColor, uFogHorizonColor, smoothstep(14.0, 120.0, distC));
-           gl_FragColor.rgb = mix(gl_FragColor.rgb, fogCol, clamp(fogF, 0.0, 0.98));`
-        );
-    };
-
-    // Subdivided plane so vertex worldPos interpolates with high precision
-    const geo = new THREE.PlaneGeometry(480, 480, 48, 48);
-    geo.rotateX(Math.PI / 2);
-    this.ceilingMesh = new THREE.Mesh(geo, ceilingMat);
-    this.ceilingMesh.position.set(0, CEILING_Y, 0);
-    this.scene.add(this.ceilingMesh);
-
-    // Real 3D protruding dark-oak coffer beams hanging under the ceiling!
-    const beamMat = new THREE.MeshStandardMaterial({
+  private buildCeilingUnits(): void {
+    const woodBeamMat = new THREE.MeshStandardMaterial({
       map: this.textures.woodMap,
       normalMap: this.textures.woodNormal,
       normalScale: new THREE.Vector2(0.8, 0.8),
       roughness: 0.76,
       color: new THREE.Color('#785d43'),
     });
-    this.applyAtmosphericFogShader(beamMat);
-    const beamGeo = new THREE.BoxGeometry(1, 1, 1);
-    this.ceilingBeamsInst = new THREE.InstancedMesh(beamGeo, beamMat, 180);
-    this.ceilingBeamsInst.frustumCulled = false;
-    this.scene.add(this.ceilingBeamsInst);
+    this.applyAtmosphericFogShader(woodBeamMat);
 
-    // 4 vertical book-lined walls of the ceiling breach shaft (for recursive fall)
-    const shaftWallMat = new THREE.MeshStandardMaterial({
-      map: this.textures.shelfMap,
-      roughness: 0.9,
-      color: new THREE.Color('#38281b'),
+    const concBeamMat = new THREE.MeshStandardMaterial({
+      map: this.textures.concreteMap,
+      normalMap: this.textures.concreteNormal,
+      normalScale: new THREE.Vector2(1.0, 1.0),
+      roughness: 0.90,
+      color: new THREE.Color('#767570'),
     });
-    const shaftH = 26;
-    const halfHole = 3.5;
-    const wallThick = 1.2;
-    const configs: Array<[number, number, number, number]> = [
-      [0, -halfHole - wallThick / 2, halfHole * 2 + wallThick * 2, wallThick],
-      [0, +halfHole + wallThick / 2, halfHole * 2 + wallThick * 2, wallThick],
-      [-halfHole - wallThick / 2, 0, wallThick, halfHole * 2],
-      [+halfHole + wallThick / 2, 0, wallThick, halfHole * 2],
-    ];
-    configs.forEach(([ox, oz, sx, sz]) => {
-      const wg = new THREE.BoxGeometry(sx, shaftH, sz);
-      const wm = new THREE.Mesh(wg, shaftWallMat);
-      wm.position.set(ox, shaftH / 2, oz);
-      this.ceilingShaftGroup.add(wm);
-    });
-    this.ceilingShaftGroup.visible = false;
-    this.scene.add(this.ceilingShaftGroup);
+    this.applyAtmosphericFogShader(concBeamMat);
+
+    const beamGeo = new THREE.BoxGeometry(1, 1, 1);
+
+    for (let slot = 0; slot < 3; slot++) {
+      const holesArr = Array.from({ length: MAX_CEILING_HOLES }, () => new THREE.Vector4(0, 0, 0, 0));
+      const holesUniform = { value: holesArr };
+      const desolMetaUniform = { value: new THREE.Vector4(0, 0, 1337, 1) };
+      const desolCeilTexUniform = { value: this.textures.desolationCeilingMap };
+
+      const ceilingMat = new THREE.MeshStandardMaterial({
+        map: this.textures.ceilingMap,
+        normalMap: this.textures.ceilingNormal,
+        normalScale: new THREE.Vector2(1.25, 1.25),
+        roughness: 0.88,
+        metalness: 0.04,
+        side: THREE.FrontSide,
+      });
+
+      ceilingMat.onBeforeCompile = (shader) => {
+        shader.uniforms.uCeilingHoles = holesUniform;
+        shader.uniforms.uDesolCeilMap = desolCeilTexUniform;
+        shader.uniforms.uDesolMeta = desolMetaUniform;
+        shader.uniforms.uFogNearColor = this.fogUniforms.uFogNearColor;
+        shader.uniforms.uFogHorizonColor = this.fogUniforms.uFogHorizonColor;
+        shader.uniforms.uFogDensity = this.fogUniforms.uFogDensity;
+        shader.uniforms.uCameraPos = this.fogUniforms.uCameraPos;
+
+        shader.vertexShader = shader.vertexShader
+          .replace('#include <common>', `#include <common>\nvarying vec3 vWorldPosCeil;\nvarying vec2 vCeilWUV;`)
+          .replace(
+            '#include <worldpos_vertex>',
+            `#include <worldpos_vertex>
+             vec4 wpCeil = modelMatrix * vec4(transformed, 1.0);
+             vWorldPosCeil = wpCeil.xyz;
+             vec2 ceilWorldUV = wpCeil.xz * 0.185185;
+             vCeilWUV = ceilWorldUV;
+             #ifdef USE_MAP
+               vMapUv = ceilWorldUV;
+             #endif
+             #ifdef USE_NORMALMAP
+               vNormalMapUv = ceilWorldUV;
+             #endif`
+          );
+
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+             uniform vec4 uCeilingHoles[${MAX_CEILING_HOLES}];
+             uniform sampler2D uDesolCeilMap;
+             uniform vec4 uDesolMeta;
+             uniform vec3 uFogNearColor;
+             uniform vec3 uFogHorizonColor;
+             uniform float uFogDensity;
+             uniform vec3 uCameraPos;
+             varying vec3 vWorldPosCeil;
+             varying vec2 vCeilWUV;
+
+             float h21Ceil(vec2 p) {
+               vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+               p3 += dot(p3, p3.yzx + 33.33);
+               return fract((p3.x + p3.y) * p3.z);
+             }
+             float vNoiseCeil(vec2 p) {
+               vec2 i = floor(p);
+               vec2 f = fract(p);
+               vec2 u = f * f * (3.0 - 2.0 * f);
+               return mix(
+                 mix(h21Ceil(i), h21Ceil(i + vec2(1.0, 0.0)), u.x),
+                 mix(h21Ceil(i + vec2(0.0, 1.0)), h21Ceil(i + vec2(1.0, 1.0)), u.x),
+                 u.y
+               );
+             }`
+          )
+          .replace(
+            '#include <map_fragment>',
+            `for (int hi = 0; hi < ${MAX_CEILING_HOLES}; hi++) {
+               vec4 hole = uCeilingHoles[hi];
+               if (hole.w > 0.5) {
+                 float ragX = sin(vWorldPosCeil.z * 1.15 + hole.x * 0.37) * 0.42 + cos(vWorldPosCeil.z * 2.7) * 0.16;
+                 float ragZ = cos(vWorldPosCeil.x * 1.25 - hole.y * 0.29) * 0.42 + sin(vWorldPosCeil.x * 2.5) * 0.16;
+                 if (abs(vWorldPosCeil.x - hole.x) < hole.z + ragX &&
+                     abs(vWorldPosCeil.z - hole.y) < hole.z + ragZ) {
+                   discard;
+                 }
+               }
+             }
+             #include <map_fragment>
+             vec2 sgCeil = vWorldPosCeil.xz / 2.10 + uDesolMeta.xy;
+             float nCeil = vNoiseCeil(sgCeil * 0.018 + vec2(uDesolMeta.z * 0.0013, -uDesolMeta.z * 0.0009));
+             float entMaskC = uDesolMeta.w > 0.5 ? smoothstep(32.0, 58.0, length(vWorldPosCeil.xz)) : 1.0;
+             float pocketC = uDesolMeta.w > 0.5
+               ? (1.0 - smoothstep(28.0, 68.0, length(vWorldPosCeil.xz + vec2(54.6, 58.8)))) * 0.65
+               : 0.0;
+             float desolCeilMix = clamp((smoothstep(0.45, 0.68, nCeil + pocketC * 0.35)) * entMaskC, 0.0, 1.0);
+             if (desolCeilMix > 0.01) {
+               vec4 concTexel = texture2D(uDesolCeilMap, vCeilWUV);
+               diffuseColor.rgb = mix(diffuseColor.rgb, concTexel.rgb, desolCeilMix);
+             }`
+          )
+          .replace(
+            '#include <fog_fragment>',
+            `float distC = length(vWorldPosCeil - uCameraPos);
+             float fogF = clamp(
+               max(
+                 1.0 - exp(-pow(distC * uFogDensity * 0.96, 1.38)),
+                 smoothstep(74.0, 106.0, distC)
+               ),
+               0.0,
+               1.0
+             );
+             vec3 fogCol = mix(uFogNearColor, uFogHorizonColor, smoothstep(12.0, 96.0, distC));
+             gl_FragColor.rgb = mix(gl_FragColor.rgb, fogCol, fogF);`
+          );
+      };
+
+      const geo = new THREE.PlaneGeometry(480, 480, 64, 64);
+      geo.rotateX(Math.PI / 2);
+      const mesh = new THREE.Mesh(geo, ceilingMat);
+      mesh.frustumCulled = false;
+      this.scene.add(mesh);
+
+      const woodBeamsInst = new THREE.InstancedMesh(beamGeo, woodBeamMat, 220);
+      woodBeamsInst.frustumCulled = false;
+      this.scene.add(woodBeamsInst);
+
+      const concBeamsInst = new THREE.InstancedMesh(beamGeo, concBeamMat, 220);
+      concBeamsInst.frustumCulled = false;
+      this.scene.add(concBeamsInst);
+
+      this.ceilingUnits.push({
+        tier: slot - 1,
+        mesh,
+        woodBeamsInst,
+        concBeamsInst,
+        holesUniform,
+        desolMetaUniform,
+        lastSnapX: 999999,
+        lastSnapZ: 999999,
+      });
+    }
   }
 
-  private refreshCeilingBeams(playerX: number, playerZ: number): void {
-    const spacing = 5.4; // Matches ceilingMap 0.185185 repeat!
+  private refreshCeilingsAroundPlayer(playerX: number, centerTier: number, playerZ: number, force = false): void {
+    const spacing = 5.4;
     const snapX = Math.round(playerX / spacing) * spacing;
     const snapZ = Math.round(playerZ / spacing) * spacing;
-    if (snapX === this.lastBeamSnapX && snapZ === this.lastBeamSnapZ) return;
-    this.lastBeamSnapX = snapX;
-    this.lastBeamSnapZ = snapZ;
-
     const dummy = new THREE.Object3D();
-    let idx = 0;
-    const span = 92;
-    const holeActive = this.ceilingHoleUniform.value.w > 0.5;
-    const holeX = this.ceilingHoleUniform.value.x;
-    const holeZ = this.ceilingHoleUniform.value.y;
 
-    for (let i = -8; i <= 8; i++) {
-      const x = snapX + i * spacing;
-      if (!holeActive || Math.abs(x - holeX) > 4.2) {
-        dummy.position.set(x, CEILING_Y - 0.14, snapZ);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(0.28, 0.28, span);
-        dummy.updateMatrix();
-        this.ceilingBeamsInst.setMatrixAt(idx++, dummy.matrix);
+    for (let slot = 0; slot < 3; slot++) {
+      const tier = centerTier + (slot - 1);
+      const unit = this.ceilingUnits[slot];
+      const ceilY = getTierCeilingY(tier);
+
+      unit.mesh.position.set(playerX, ceilY, playerZ);
+      const [offX, offZ] = this.getTierSectorOffsets(tier);
+      unit.desolMetaUniform.value.set(
+        offX,
+        offZ,
+        this.getTierSeed(tier),
+        tier === 0 && !this.isAlternateAbyssRealm ? 1.0 : 0.0
+      );
+
+      if (!force && unit.tier === tier && unit.lastSnapX === snapX && unit.lastSnapZ === snapZ) {
+        continue;
+      }
+      unit.tier = tier;
+      unit.lastSnapX = snapX;
+      unit.lastSnapZ = snapZ;
+
+      const centerGX = Math.round(playerX / GRID_PITCH);
+      const centerGZ = Math.round(playerZ / GRID_PITCH);
+      const baseMX = Math.round(centerGX / WELL_BLOCK);
+      const baseMZ = Math.round(centerGZ / WELL_BLOCK);
+
+      const activeHoles: Array<[number, number]> = [];
+      for (let dmx = -2; dmx <= 2; dmx++) {
+        for (let dmz = -2; dmz <= 2; dmz++) {
+          const w = this.getSpiralWellForBlock(baseMX + dmx, baseMZ + dmz, tier);
+          if (w && activeHoles.length < MAX_CEILING_HOLES) {
+            activeHoles.push([w[0] * GRID_PITCH, w[1] * GRID_PITCH]);
+          }
+        }
       }
 
-      const z = snapZ + i * spacing;
-      if (!holeActive || Math.abs(z - holeZ) > 4.2) {
-        dummy.position.set(snapX, CEILING_Y - 0.14, z);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(span, 0.28, 0.28);
-        dummy.updateMatrix();
-        this.ceilingBeamsInst.setMatrixAt(idx++, dummy.matrix);
+      for (let hi = 0; hi < MAX_CEILING_HOLES; hi++) {
+        if (hi < activeHoles.length) {
+          unit.holesUniform.value[hi].set(
+            activeHoles[hi][0],
+            activeHoles[hi][1],
+            BREACH_HALF_WORLD,
+            1.0
+          );
+        } else {
+          unit.holesUniform.value[hi].set(0, 0, 0, 0);
+        }
       }
+
+      let wIdx = 0;
+      let cIdx = 0;
+      const span = 96;
+      const tierSeed = this.getTierSeed(tier);
+
+      for (let i = -8; i <= 8; i++) {
+        const bx = snapX + i * spacing;
+        const crossesX = activeHoles.some(
+          ([hx, hz]) => Math.abs(bx - hx) < BREACH_HALF_WORLD + 0.3 && Math.abs(snapZ - hz) < span * 0.5
+        );
+        if (!crossesX) {
+          const dFactor = this.computeDesolationFactor(
+            Math.round(bx / GRID_PITCH) + offX,
+            Math.round(snapZ / GRID_PITCH) + offZ,
+            Math.round(bx / GRID_PITCH),
+            Math.round(snapZ / GRID_PITCH),
+            tierSeed,
+            tier === 0
+          );
+          dummy.position.set(bx, ceilY - 0.16, snapZ);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(dFactor > 0.5 ? 0.38 : 0.30, 0.34, span);
+          dummy.updateMatrix();
+          if (dFactor > 0.5 && cIdx < unit.concBeamsInst.instanceMatrix.count) {
+            unit.concBeamsInst.setMatrixAt(cIdx++, dummy.matrix);
+          } else if (wIdx < unit.woodBeamsInst.instanceMatrix.count) {
+            unit.woodBeamsInst.setMatrixAt(wIdx++, dummy.matrix);
+          }
+        }
+
+        const bz = snapZ + i * spacing;
+        const crossesZ = activeHoles.some(
+          ([hx, hz]) => Math.abs(bz - hz) < BREACH_HALF_WORLD + 0.3 && Math.abs(snapX - hx) < span * 0.5
+        );
+        if (!crossesZ) {
+          const dFactor = this.computeDesolationFactor(
+            Math.round(snapX / GRID_PITCH) + offX,
+            Math.round(bz / GRID_PITCH) + offZ,
+            Math.round(snapX / GRID_PITCH),
+            Math.round(bz / GRID_PITCH),
+            tierSeed,
+            tier === 0
+          );
+          dummy.position.set(snapX, ceilY - 0.16, bz);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(span, 0.34, dFactor > 0.5 ? 0.38 : 0.30);
+          dummy.updateMatrix();
+          if (dFactor > 0.5 && cIdx < unit.concBeamsInst.instanceMatrix.count) {
+            unit.concBeamsInst.setMatrixAt(cIdx++, dummy.matrix);
+          } else if (wIdx < unit.woodBeamsInst.instanceMatrix.count) {
+            unit.woodBeamsInst.setMatrixAt(wIdx++, dummy.matrix);
+          }
+        }
+      }
+      unit.woodBeamsInst.count = wIdx;
+      unit.woodBeamsInst.instanceMatrix.needsUpdate = true;
+      unit.concBeamsInst.count = cIdx;
+      unit.concBeamsInst.instanceMatrix.needsUpdate = true;
     }
-
-    this.ceilingBeamsInst.count = idx;
-    this.ceilingBeamsInst.instanceMatrix.needsUpdate = true;
   }
 
-  /**
-   * Builds the weathered dark slate/travertine entrance balcony with chiseled stone curb,
-   * corner plinths, scattered pages, and sealed dark archive portal behind the player.
-   */
   private buildEntranceBalcony(): void {
     this.entranceColliders = [];
 
@@ -439,14 +912,13 @@ export class WorldGenerator {
 
     const balcW = 11.30;
     const balcD = 7.15;
-    const balcH = ABYSS_DEPTH;
+    const balcH = -TIER_BOTTOM_OFFSET;
     const balcZCenter = (-1.55 + 5.60) * 0.5;
 
     const balcMesh = new THREE.Mesh(new THREE.BoxGeometry(balcW, balcH, balcD), marbleMat);
     balcMesh.position.set(0, -balcH * 0.5, balcZCenter);
     this.entranceGroup.add(balcMesh);
 
-    // Chiseled weathered stone precipice curb & under-cornice along Z = -1.55
     const curbMat = new THREE.MeshStandardMaterial({
       map: this.textures.marbleMap,
       normalMap: this.textures.marbleNormal,
@@ -463,7 +935,6 @@ export class WorldGenerator {
     underMolding.position.set(0, -0.14, -1.52);
     this.entranceGroup.add(underMolding);
 
-    // Flanking low weathered stone bollards/plinths on far left & right corners of balcony
     [-4.85, 4.85].forEach((px) => {
       const plinth = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.85, 0.75), curbMat);
       plinth.position.set(px, 0.42, -1.12);
@@ -479,12 +950,11 @@ export class WorldGenerator {
       maxX: balcW * 0.5,
       minZ: -1.55,
       maxZ: 5.60,
-      minY: -ABYSS_DEPTH,
+      minY: TIER_BOTTOM_OFFSET,
       topY: 0.0,
       surface: 'stone',
     });
 
-    // Sealed dark oak archive doorway behind player (Z = +5.50)
     const woodTrimMat = new THREE.MeshStandardMaterial({
       map: this.textures.woodMap,
       normalMap: this.textures.woodNormal,
@@ -509,7 +979,6 @@ export class WorldGenerator {
     doorPanel.position.set(0, 2.1, 5.48);
     this.entranceGroup.add(doorPanel);
 
-    // Balanced warm wall sconce behind player softly illuminating the entrance stone ledge
     const entranceSconce = new THREE.PointLight('#ddb27d', 2.1, 18.0, 1.75);
     entranceSconce.position.set(0, 4.2, 4.2);
     this.entranceGroup.add(entranceSconce);
@@ -519,7 +988,7 @@ export class WorldGenerator {
       maxX: 8.0,
       minZ: 5.35,
       maxZ: 7.5,
-      minY: -10,
+      minY: TIER_BOTTOM_OFFSET,
       topY: CEILING_Y,
       surface: 'wood',
     });
@@ -527,25 +996,8 @@ export class WorldGenerator {
     this.scene.add(this.entranceGroup);
   }
 
-  private buildInstancedPools(): void {
-    const MAX_SHELVES = 6800;
-    const MAX_PILASTERS = 14000;
-    const MAX_LAMPS = 450;
-    const MAX_FOLIOS = 1100;
-    const MAX_PAGES = 900;
-    const MAX_PLAQUES = 260;
-
-    // 1. World-space Normal-Mapped Bookshelf Body
-    const shelfMat = new THREE.MeshStandardMaterial({
-      map: this.textures.shelfMap,
-      normalMap: this.textures.shelfNormal,
-      normalScale: new THREE.Vector2(1.45, 1.45),
-      roughnessMap: this.textures.shelfRoughness,
-      roughness: 0.88,
-      metalness: 0.03,
-    });
-
-    shelfMat.onBeforeCompile = (shader) => {
+  private configureShelfMaterialShader(mat: THREE.MeshStandardMaterial, capRgb: string): void {
+    mat.onBeforeCompile = (shader) => {
       shader.uniforms.uFogNearColor = this.fogUniforms.uFogNearColor;
       shader.uniforms.uFogHorizonColor = this.fogUniforms.uFogHorizonColor;
       shader.uniforms.uFogAbyssColor = this.fogUniforms.uFogAbyssColor;
@@ -558,7 +1010,8 @@ export class WorldGenerator {
           `#include <common>
            attribute vec4 aInstanceMeta;
            varying vec3 vWorldPosShelf;
-           varying vec4 vInstanceMeta;`
+           varying vec4 vInstanceMeta;
+           varying float vIsCapFace;`
         )
         .replace(
           '#include <worldpos_vertex>',
@@ -570,13 +1023,15 @@ export class WorldGenerator {
            wpShelf = modelMatrix * wpShelf;
            vWorldPosShelf = wpShelf.xyz;
            vInstanceMeta = aInstanceMeta;
+           vIsCapFace = abs(normal.y) > 0.5 ? 1.0 : 0.0;
 
-           // Exact world-scale UV anchored to each shelf's topY (2.88m per 8-shelf repeat = 0.36m/shelf!)
            float horizC = abs(normal.x) > 0.5 ? wpShelf.z : wpShelf.x;
-           vec2 sUV = vec2(
-             horizC * 0.303 + aInstanceMeta.y,
-             (aInstanceMeta.x - wpShelf.y) * 0.3472
-           );
+           vec2 sUV = abs(normal.y) > 0.5
+             ? wpShelf.xz * 0.35
+             : vec2(
+                 horizC * 0.303 + aInstanceMeta.y,
+                 (aInstanceMeta.x - wpShelf.y) * 0.3472
+               );
            #ifdef USE_MAP
              vMapUv = sUV;
            #endif
@@ -598,150 +1053,367 @@ export class WorldGenerator {
            uniform float uFogDensity;
            uniform vec3 uCameraPos;
            varying vec3 vWorldPosShelf;
-           varying vec4 vInstanceMeta;`
+           varying vec4 vInstanceMeta;
+           varying float vIsCapFace;`
         )
         .replace(
           '#include <map_fragment>',
           `#include <map_fragment>
+           if (vIsCapFace > 0.5) {
+             diffuseColor.rgb = vec3(${capRgb});
+           }
            diffuseColor.rgb *= vInstanceMeta.z;
-           // Analytical chasm & depth ambient occlusion!
-           float nearTopAO = smoothstep(0.0, 0.35, vInstanceMeta.x - vWorldPosShelf.y) * 0.18 + 0.82;
-           float chasmDepthAO = clamp(1.0 - max(0.0, -vWorldPosShelf.y - 2.0) * 0.024, 0.08, 1.0);
+           float localDepth = max(0.0, vInstanceMeta.x - vWorldPosShelf.y);
+           float nearTopAO = smoothstep(0.0, 0.35, localDepth) * 0.14 + 0.86;
+           float chasmDepthAO = clamp(1.0 - max(0.0, localDepth - 3.5) * 0.015, 0.42, 1.0);
            diffuseColor.rgb *= nearTopAO * chasmDepthAO;`
         )
         .replace(
           '#include <fog_fragment>',
           `float distS = length(vWorldPosShelf - uCameraPos);
-           float distFog = 1.0 - exp(-pow(distS * uFogDensity, 1.35));
-           float abyssT = smoothstep(-3.0, -40.0, vWorldPosShelf.y);
-           vec3 upperFog = mix(uFogNearColor, uFogHorizonColor, smoothstep(12.0, 110.0, distS));
-           vec3 targetFog = mix(upperFog, uFogAbyssColor, abyssT * 0.94);
-           float totalFog = clamp(max(distFog, abyssT * 0.86), 0.0, 0.99);
+           float distFog = max(
+             1.0 - exp(-pow(distS * uFogDensity, 1.32)),
+             smoothstep(74.0, 106.0, distS)
+           );
+           float relDrop = uCameraPos.y - vWorldPosShelf.y;
+           float abyssT = smoothstep(38.0, 68.0, relDrop);
+           vec3 upperFog = mix(uFogNearColor, uFogHorizonColor, smoothstep(12.0, 96.0, distS));
+           vec3 targetFog = mix(upperFog, uFogAbyssColor, abyssT * 0.85);
+           float totalFog = clamp(max(distFog, abyssT * 0.84), 0.0, 1.0);
            gl_FragColor.rgb = mix(gl_FragColor.rgb, targetFog, totalFog);`
         );
     };
+  }
+
+  private buildInstancedPools(): void {
+    const MAX_SHELVES = 56000;
+    const MAX_PILASTERS = 72000;
+    const MAX_DESOL_SHELVES = 34000;
+    const MAX_DESOL_PILASTERS = 46000;
+    const MAX_TENDRILS = 6400;
+    const MAX_SAND_DRIFTS = 9000;
+    const MAX_SAND_STREAMS = 1800;
+    const MAX_LAMPS = 2600;
+    const MAX_FOLIOS = 4800;
+    const MAX_PAGES = 3200;
+    const MAX_PLAQUES = 760;
 
     const unitBox = new THREE.BoxGeometry(1, 1, 1);
-    this.shelfInstanceMetaAttr = new THREE.InstancedBufferAttribute(
-      new Float32Array(MAX_SHELVES * 4),
-      4
-    );
-    unitBox.setAttribute('aInstanceMeta', this.shelfInstanceMetaAttr);
+
+    // -------------------------------------------------------------------------
+    // 1. Wooden Archive Shelves
+    // -------------------------------------------------------------------------
+    const shelfMat = new THREE.MeshStandardMaterial({
+      map: this.textures.shelfMap,
+      normalMap: this.textures.shelfNormal,
+      normalScale: new THREE.Vector2(1.45, 1.45),
+      roughnessMap: this.textures.shelfRoughness,
+      roughness: 0.88,
+      metalness: 0.03,
+    });
+    this.configureShelfMaterialShader(shelfMat, '0.085, 0.058, 0.038');
 
     this.shelfBodyInst = new THREE.InstancedMesh(unitBox, shelfMat, MAX_SHELVES);
     this.shelfBodyInst.frustumCulled = false;
     this.shelfBodyInst.count = 0;
+    this.shelfInstanceMetaAttr = new THREE.InstancedBufferAttribute(
+      new Float32Array(MAX_SHELVES * 4),
+      4
+    );
+    this.shelfBodyInst.geometry.setAttribute('aInstanceMeta', this.shelfInstanceMetaAttr);
     this.scene.add(this.shelfBodyInst);
 
-    // 2. Walkable Weathered Dark Oak Roof Cap, 3D Crown Cornice & 3D Vertical Pilasters!
-    const oakMat = new THREE.MeshStandardMaterial({
+    const topWoodMat = new THREE.MeshStandardMaterial({
       map: this.textures.woodMap,
       normalMap: this.textures.woodNormal,
       normalScale: new THREE.Vector2(0.85, 0.85),
       roughnessMap: this.textures.woodRoughness,
-      roughness: 0.68,
+      roughness: 0.72,
       metalness: 0.04,
-      color: new THREE.Color('#96775a'),
+      color: new THREE.Color('#a68767'),
     });
-    this.applyWorldWoodShader(oakMat);
+    this.applyWorldPlanarShader(topWoodMat, 0.55);
 
-    this.shelfTopCapInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), oakMat, MAX_SHELVES);
+    this.shelfTopCapInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), topWoodMat, MAX_SHELVES);
     this.shelfTopCapInst.frustumCulled = false;
+    this.shelfTopCapInst.count = 0;
     this.scene.add(this.shelfTopCapInst);
 
-    const corniceMat = oakMat.clone();
-    corniceMat.color = new THREE.Color('#806348');
-    this.applyWorldWoodShader(corniceMat);
+    const corniceMat = new THREE.MeshStandardMaterial({
+      map: this.textures.woodMap,
+      normalMap: this.textures.woodNormal,
+      normalScale: new THREE.Vector2(0.65, 0.65),
+      roughness: 0.78,
+      metalness: 0.05,
+      color: new THREE.Color('#7c5e41'),
+    });
+    this.applyWorldPlanarShader(corniceMat, 0.55);
 
     this.shelfCorniceInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), corniceMat, MAX_SHELVES);
     this.shelfCorniceInst.frustumCulled = false;
+    this.shelfCorniceInst.count = 0;
     this.scene.add(this.shelfCorniceInst);
 
     this.shelfPilasterInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), corniceMat, MAX_PILASTERS);
     this.shelfPilasterInst.frustumCulled = false;
+    this.shelfPilasterInst.count = 0;
     this.scene.add(this.shelfPilasterInst);
 
-    // 3. Detailed 3D Antique Banker/Archive Lamps (restrained, moody, realistic!)
-    const darkBronzeMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#382b19'),
-      roughness: 0.45,
-      metalness: 0.72,
+    // -------------------------------------------------------------------------
+    // 2. Concrete Desolation Shelves (Cracked Brutalist Concrete + Rotting Sand-Books!)
+    // -------------------------------------------------------------------------
+    const desolBodyGeo = new THREE.BoxGeometry(1, 1, 1);
+    const desolShelfMat = new THREE.MeshStandardMaterial({
+      map: this.textures.desolationShelfMap,
+      normalMap: this.textures.desolationShelfNormal,
+      normalScale: new THREE.Vector2(1.65, 1.65),
+      roughnessMap: this.textures.desolationShelfRoughness,
+      roughness: 0.93,
+      metalness: 0.02,
     });
-    this.applyAtmosphericFogShader(darkBronzeMat);
+    this.configureShelfMaterialShader(desolShelfMat, '0.16, 0.16, 0.15');
 
-    // Base + stem merged via cylinder
-    const baseGeo = new THREE.CylinderGeometry(0.035, 0.13, 0.24, 10);
-    this.lampBaseInst = new THREE.InstancedMesh(baseGeo, darkBronzeMat, MAX_LAMPS);
-    this.lampBaseInst.frustumCulled = false;
-    this.scene.add(this.lampBaseInst);
+    this.desolShelfBodyInst = new THREE.InstancedMesh(desolBodyGeo, desolShelfMat, MAX_DESOL_SHELVES);
+    this.desolShelfBodyInst.frustumCulled = false;
+    this.desolShelfBodyInst.count = 0;
+    this.desolInstanceMetaAttr = new THREE.InstancedBufferAttribute(
+      new Float32Array(MAX_DESOL_SHELVES * 4),
+      4
+    );
+    desolBodyGeo.setAttribute('aInstanceMeta', this.desolInstanceMetaAttr);
+    this.scene.add(this.desolShelfBodyInst);
 
-    // Amber-opal hooded shade
-    const shadeMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#d9ab6c'),
-      emissive: new THREE.Color('#b87b35'),
-      emissiveIntensity: 0.95,
-      roughness: 0.35,
+    const concreteTopMat = new THREE.MeshStandardMaterial({
+      map: this.textures.concreteMap,
+      normalMap: this.textures.concreteNormal,
+      normalScale: new THREE.Vector2(1.15, 1.15),
+      roughnessMap: this.textures.concreteRoughness,
+      roughness: 0.89,
+      metalness: 0.03,
+      color: new THREE.Color('#9e9c96'),
     });
-    const shadeGeo = new THREE.SphereGeometry(0.115, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.62);
-    this.lampShadeInst = new THREE.InstancedMesh(shadeGeo, shadeMat, MAX_LAMPS);
-    this.lampShadeInst.frustumCulled = false;
-    this.scene.add(this.lampShadeInst);
+    this.applyWorldPlanarShader(concreteTopMat, 0.36);
 
-    // Tiny warm tungsten bulb core inside shade
-    const bulbMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color('#ffe2ad'),
+    this.desolTopCapInst = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      concreteTopMat,
+      MAX_DESOL_SHELVES
+    );
+    this.desolTopCapInst.frustumCulled = false;
+    this.desolTopCapInst.count = 0;
+    this.scene.add(this.desolTopCapInst);
+
+    const concreteTrimMat = new THREE.MeshStandardMaterial({
+      map: this.textures.concreteMap,
+      normalMap: this.textures.concreteNormal,
+      normalScale: new THREE.Vector2(1.25, 1.25),
+      roughness: 0.92,
+      metalness: 0.03,
+      color: new THREE.Color('#7f7e78'),
     });
-    const bulbGeo = new THREE.SphereGeometry(0.048, 8, 8);
-    this.lampBulbInst = new THREE.InstancedMesh(bulbGeo, bulbMat, MAX_LAMPS);
-    this.lampBulbInst.frustumCulled = false;
-    this.scene.add(this.lampBulbInst);
+    this.applyWorldPlanarShader(concreteTrimMat, 0.34);
 
-    // Delicate, subtle atmospheric dust halo (0.52m, low opacity — NO giant orbs!)
-    const haloMat = new THREE.MeshBasicMaterial({
-      map: this.textures.glowMap,
+    this.desolCorniceInst = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      concreteTrimMat,
+      MAX_DESOL_SHELVES
+    );
+    this.desolCorniceInst.frustumCulled = false;
+    this.desolCorniceInst.count = 0;
+    this.scene.add(this.desolCorniceInst);
+
+    this.desolPilasterInst = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      concreteTrimMat,
+      MAX_DESOL_PILASTERS
+    );
+    this.desolPilasterInst.frustumCulled = false;
+    this.desolPilasterInst.count = 0;
+    this.scene.add(this.desolPilasterInst);
+
+    // -------------------------------------------------------------------------
+    // 3. Intertwined Petrified Root-Tendrils & Sand Drifts + Cascading Sand Streams!
+    // -------------------------------------------------------------------------
+    const tendrilMat = new THREE.MeshStandardMaterial({
+      map: this.textures.woodMap,
+      normalMap: this.textures.woodNormal,
+      normalScale: new THREE.Vector2(1.3, 1.3),
+      roughness: 0.88,
+      color: new THREE.Color('#4a3c2f'),
+    });
+    this.applyAtmosphericFogShader(tendrilMat);
+    const tendrilGeo = new THREE.CylinderGeometry(0.42, 0.58, 1.0, 7);
+    tendrilGeo.rotateZ(Math.PI / 2); // Aligned along X before rotation
+    this.rootTendrilInst = new THREE.InstancedMesh(tendrilGeo, tendrilMat, MAX_TENDRILS);
+    this.rootTendrilInst.frustumCulled = false;
+    this.rootTendrilInst.count = 0;
+    this.scene.add(this.rootTendrilInst);
+
+    const sandDriftMat = new THREE.MeshStandardMaterial({
+      map: this.textures.sandMap,
+      normalMap: this.textures.sandNormal,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughness: 0.96,
+      metalness: 0.0,
+      color: new THREE.Color('#a89d88'),
+    });
+    this.applyWorldPlanarShader(sandDriftMat, 0.65);
+    // Low organic dune cone/mound geometry
+    const driftGeo = new THREE.ConeGeometry(0.68, 1.0, 9);
+    driftGeo.translate(0, 0.5, 0);
+    this.sandDriftInst = new THREE.InstancedMesh(driftGeo, sandDriftMat, MAX_SAND_DRIFTS);
+    this.sandDriftInst.frustumCulled = false;
+    this.sandDriftInst.count = 0;
+    this.scene.add(this.sandDriftInst);
+
+    // Animated vertical cascading sand curtains pouring from ceiling/shelf cracks!
+    const sandStreamMat = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      opacity: 0.22,
+      side: THREE.DoubleSide,
+      uniforms: {
+        uTime: this.sandStreamTimeUniform,
+        uFogNearColor: this.fogUniforms.uFogNearColor,
+        uFogHorizonColor: this.fogUniforms.uFogHorizonColor,
+        uFogDensity: this.fogUniforms.uFogDensity,
+        uCameraPos: this.fogUniforms.uCameraPos,
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        varying vec3 vWP;
+        void main() {
+          vUv = uv;
+          vec4 wp = vec4(position, 1.0);
+          #ifdef USE_INSTANCING
+            wp = instanceMatrix * wp;
+          #endif
+          wp = modelMatrix * wp;
+          vWP = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform vec3 uFogNearColor;
+        uniform vec3 uFogHorizonColor;
+        uniform float uFogDensity;
+        uniform vec3 uCameraPos;
+        varying vec2 vUv;
+        varying vec3 vWP;
+
+        float h12(vec2 p) {
+          vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+          p3 += dot(p3, p3.yzx + 33.33);
+          return fract((p3.x + p3.y) * p3.z);
+        }
+
+        void main() {
+          float edgeFade = sin(vUv.x * 3.14159265);
+          float vertFade = smoothstep(0.0, 0.14, vUv.y) * smoothstep(1.0, 0.78, vUv.y);
+          float streak1 = h12(vec2(floor(vUv.x * 26.0), floor(vUv.y * 18.0 + uTime * 7.5)));
+          float streak2 = 0.5 + 0.5 * sin(vUv.x * 42.0 + sin(vUv.y * 8.0 + uTime * 4.2));
+          float alpha = edgeFade * edgeFade * vertFade * (0.09 + streak1 * 0.14) * streak2;
+          if (alpha < 0.01) discard;
+
+          float dist = length(vWP - uCameraPos);
+          float fogF = clamp(
+            max(1.0 - exp(-pow(dist * uFogDensity, 1.32)), smoothstep(74.0, 106.0, dist)),
+            0.0,
+            1.0
+          );
+          vec3 sandCol = vec3(0.64, 0.60, 0.52);
+          vec3 fogCol = mix(uFogNearColor, uFogHorizonColor, smoothstep(12.0, 96.0, dist));
+          gl_FragColor = vec4(mix(sandCol, fogCol, fogF), alpha * (1.0 - fogF * 0.85));
+        }
+      `,
     });
-    const haloGeo = new THREE.PlaneGeometry(0.58, 0.58);
-    this.lampHaloInst = new THREE.InstancedMesh(haloGeo, haloMat, MAX_LAMPS);
+    const streamGeo = new THREE.PlaneGeometry(1, 1);
+    this.sandStreamInst = new THREE.InstancedMesh(streamGeo, sandStreamMat, MAX_SAND_STREAMS);
+    this.sandStreamInst.frustumCulled = false;
+    this.sandStreamInst.count = 0;
+    this.scene.add(this.sandStreamInst);
+
+    // -------------------------------------------------------------------------
+    // 4. Lamps, Folios, Scattered Pages & Plaques
+    // -------------------------------------------------------------------------
+    const brassMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#8c6b32'),
+      roughness: 0.34,
+      metalness: 0.78,
+    });
+    this.applyAtmosphericFogShader(brassMat);
+
+    const baseGeo = new THREE.CylinderGeometry(0.08, 0.11, 0.24, 10);
+    this.lampBaseInst = new THREE.InstancedMesh(baseGeo, brassMat, MAX_LAMPS);
+    this.lampBaseInst.frustumCulled = false;
+    this.lampBaseInst.count = 0;
+    this.scene.add(this.lampBaseInst);
+
+    const emeraldShadeMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#ffffff'),
+      emissive: new THREE.Color('#224532'),
+      emissiveIntensity: 0.45,
+      roughness: 0.28,
+      metalness: 0.1,
+    });
+    const shadeGeo = new THREE.CylinderGeometry(0.09, 0.17, 0.12, 12, 1, false);
+    this.lampShadeInst = new THREE.InstancedMesh(shadeGeo, emeraldShadeMat, MAX_LAMPS);
+    this.lampShadeInst.frustumCulled = false;
+    this.lampShadeInst.count = 0;
+    this.scene.add(this.lampShadeInst);
+
+    const bulbMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color('#ffe0a6'),
+    });
+    this.lampBulbInst = new THREE.InstancedMesh(new THREE.SphereGeometry(0.048, 8, 8), bulbMat, MAX_LAMPS);
+    this.lampBulbInst.frustumCulled = false;
+    this.lampBulbInst.count = 0;
+    this.scene.add(this.lampBulbInst);
+
+    const haloMat = new THREE.MeshBasicMaterial({
+      map: this.textures.glowMap,
+      color: new THREE.Color('#e8b872'),
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.lampHaloInst = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.95, 0.95), haloMat, MAX_LAMPS);
     this.lampHaloInst.frustumCulled = false;
+    this.lampHaloInst.count = 0;
     this.scene.add(this.lampHaloInst);
 
-    // 4. Forgotten Stacks of Leather Folios + Scattered Fallen Pages!
     const folioMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#ffffff'),
-      normalMap: this.textures.woodNormal,
-      normalScale: new THREE.Vector2(0.4, 0.4),
-      roughness: 0.82,
-      metalness: 0.03,
+      roughness: 0.86,
+      metalness: 0.04,
     });
     this.applyAtmosphericFogShader(folioMat);
-    const folioGeo = new THREE.BoxGeometry(0.40, 0.075, 0.28);
-    this.folioInst = new THREE.InstancedMesh(folioGeo, folioMat, MAX_FOLIOS);
+    this.folioInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.28, 0.072, 0.21), folioMat, MAX_FOLIOS);
     this.folioInst.frustumCulled = false;
+    this.folioInst.count = 0;
     this.scene.add(this.folioInst);
 
     const pageMat = new THREE.MeshStandardMaterial({
       map: this.textures.pageMap,
       roughness: 0.92,
+      metalness: 0.0,
       side: THREE.DoubleSide,
     });
     this.applyAtmosphericFogShader(pageMat);
-    const pageGeo = new THREE.PlaneGeometry(0.24, 0.31);
+    const pageGeo = new THREE.PlaneGeometry(0.22, 0.29);
     pageGeo.rotateX(-Math.PI / 2);
     this.pageInst = new THREE.InstancedMesh(pageGeo, pageMat, MAX_PAGES);
     this.pageInst.frustumCulled = false;
+    this.pageInst.count = 0;
     this.scene.add(this.pageInst);
 
-    // 5. Corroded Section Plaques
-    const standGeo = new THREE.CylinderGeometry(0.016, 0.048, 0.42, 8);
-    this.plaqueStandInst = new THREE.InstancedMesh(standGeo, darkBronzeMat, MAX_PLAQUES);
+    const standGeo = new THREE.CylinderGeometry(0.02, 0.07, 0.42, 8);
+    this.plaqueStandInst = new THREE.InstancedMesh(standGeo, brassMat, MAX_PLAQUES);
     this.plaqueStandInst.frustumCulled = false;
+    this.plaqueStandInst.count = 0;
     this.scene.add(this.plaqueStandInst);
 
-    const plateGeo = new THREE.BoxGeometry(0.36, 0.19, 0.022);
+    const plateGeo = new THREE.BoxGeometry(0.38, 0.2, 0.022);
     this.plaquePlateMeshes = this.textures.plaqueMaps.map((pTex) => {
       const pm = new THREE.MeshStandardMaterial({
         map: pTex,
@@ -757,7 +1429,8 @@ export class WorldGenerator {
     });
   }
 
-  private applyWorldWoodShader(mat: THREE.MeshStandardMaterial): void {
+  private applyWorldPlanarShader(mat: THREE.MeshStandardMaterial, uvScale: number): void {
+    const scaleStr = uvScale.toFixed(3);
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uFogNearColor = this.fogUniforms.uFogNearColor;
       shader.uniforms.uFogHorizonColor = this.fogUniforms.uFogHorizonColor;
@@ -776,7 +1449,9 @@ export class WorldGenerator {
            #endif
            wpW = modelMatrix * wpW;
            vWPWood = wpW.xyz;
-           vec2 wUV = abs(normal.y) > 0.5 ? wpW.xz * 0.55 : vec2((wpW.x + wpW.z) * 0.55, wpW.y * 0.55);
+           vec2 wUV = abs(normal.y) > 0.5
+             ? wpW.xz * ${scaleStr}
+             : vec2((wpW.x + wpW.z) * ${scaleStr}, wpW.y * ${scaleStr});
            #ifdef USE_MAP
              vMapUv = wUV;
            #endif
@@ -800,19 +1475,16 @@ export class WorldGenerator {
            varying vec3 vWPWood;`
         )
         .replace(
-          '#include <map_fragment>',
-          `#include <map_fragment>
-           float wDepthAO = clamp(1.0 - max(0.0, -vWPWood.y - 2.0) * 0.024, 0.08, 1.0);
-           diffuseColor.rgb *= wDepthAO;`
-        )
-        .replace(
           '#include <fog_fragment>',
           `float distW = length(vWPWood - uCameraPos);
-           float fW = 1.0 - exp(-pow(distW * uFogDensity, 1.35));
-           float abW = smoothstep(-3.0, -40.0, vWPWood.y);
-           vec3 uFogW = mix(uFogNearColor, uFogHorizonColor, smoothstep(12.0, 110.0, distW));
-           vec3 tFogW = mix(uFogW, uFogAbyssColor, abW * 0.94);
-           gl_FragColor.rgb = mix(gl_FragColor.rgb, tFogW, clamp(max(fW, abW * 0.86), 0.0, 0.99));`
+           float fW = max(
+             1.0 - exp(-pow(distW * uFogDensity, 1.32)),
+             smoothstep(74.0, 106.0, distW)
+           );
+           float abW = smoothstep(38.0, 68.0, uCameraPos.y - vWPWood.y);
+           vec3 uFogW = mix(uFogNearColor, uFogHorizonColor, smoothstep(12.0, 96.0, distW));
+           vec3 tFogW = mix(uFogW, uFogAbyssColor, abW * 0.85);
+           gl_FragColor.rgb = mix(gl_FragColor.rgb, tFogW, clamp(max(fW, abW * 0.84), 0.0, 1.0));`
         );
     };
   }
@@ -852,268 +1524,57 @@ export class WorldGenerator {
         .replace(
           '#include <fog_fragment>',
           `float distP = length(vWorldPosCustom - uCameraPos);
-           float distFogP = 1.0 - exp(-pow(distP * uFogDensity, 1.35));
-           float abyssTP = smoothstep(-3.0, -40.0, vWorldPosCustom.y);
-           vec3 upperFogP = mix(uFogNearColor, uFogHorizonColor, smoothstep(12.0, 110.0, distP));
-           vec3 targetFogP = mix(upperFogP, uFogAbyssColor, abyssTP * 0.94);
-           gl_FragColor.rgb = mix(gl_FragColor.rgb, targetFogP, clamp(max(distFogP, abyssTP * 0.86), 0.0, 0.99));`
+           float distFogP = max(
+             1.0 - exp(-pow(distP * uFogDensity, 1.32)),
+             smoothstep(74.0, 106.0, distP)
+           );
+           float abyssTP = smoothstep(38.0, 68.0, uCameraPos.y - vWorldPosCustom.y);
+           vec3 upperFogP = mix(uFogNearColor, uFogHorizonColor, smoothstep(12.0, 96.0, distP));
+           vec3 targetFogP = mix(upperFogP, uFogAbyssColor, abyssTP * 0.85);
+           gl_FragColor.rgb = mix(gl_FragColor.rgb, targetFogP, clamp(max(distFogP, abyssTP * 0.84), 0.0, 1.0));`
         );
     };
-  }
-
-  /**
-   * Builds the visible Lower Library Hall directly beneath the upper-tier chasms
-   * (spanning Y = -47.5m .. -84m) so peering down or falling into any abyss
-   * IMMEDIATELY reveals the next vast illuminated library hall below!
-   */
-  private buildLowerLibraryHall(): void {
-    const COUNT = 1156; // 34 x 34 grid covering ~108m x 108m directly beneath the player
-    const lowerBookGeo = new THREE.BoxGeometry(1, 1, 1);
-    this.lowerMetaAttr = new THREE.InstancedBufferAttribute(new Float32Array(COUNT * 4), 4);
-    lowerBookGeo.setAttribute('aInstanceMeta', this.lowerMetaAttr);
-
-    // Reuse the normal-mapped book-shelf material + warm oak roof cap material!
-    this.lowerShelfInst = new THREE.InstancedMesh(
-      lowerBookGeo,
-      this.shelfBodyInst.material,
-      COUNT
-    );
-    this.lowerShelfInst.frustumCulled = false;
-    this.scene.add(this.lowerShelfInst);
-
-    this.lowerCapInst = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(1, 1, 1),
-      this.shelfTopCapInst.material,
-      COUNT
-    );
-    this.lowerCapInst.frustumCulled = false;
-    this.scene.add(this.lowerCapInst);
-
-    const lowerBulbMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color('#ffdca0'),
-    });
-    this.lowerLampBulbInst = new THREE.InstancedMesh(
-      new THREE.SphereGeometry(0.14, 8, 8),
-      lowerBulbMat,
-      320
-    );
-    this.lowerLampBulbInst.frustumCulled = false;
-    this.scene.add(this.lowerLampBulbInst);
-  }
-
-  private refreshLowerLibraryHall(centerX: number, centerZ: number): void {
-    this.lowerHallAnchor.set(centerX, centerZ);
-    const step = GRID_PITCH * 1.5; // 3.15m grid in the lower vault
-    const baseGX = Math.round(centerX / step);
-    const baseGZ = Math.round(centerZ / step);
-
-    const dummy = new THREE.Object3D();
-    const meta = this.lowerMetaAttr.array as Float32Array;
-    let idx = 0;
-    let lampIdx = 0;
-    const maxCount = this.lowerShelfInst.instanceMatrix.count;
-    const maxLamps = this.lowerLampBulbInst.instanceMatrix.count;
-
-    for (let dx = -16; dx <= 17; dx++) {
-      for (let dz = -16; dz <= 17; dz++) {
-        if (idx >= maxCount) break;
-        const lgx = baseGX + dx;
-        const lgz = baseGZ + dz;
-        const h = hash2i(lgx + this.sectorOffsetX, lgz + this.sectorOffsetZ, this.worldSeed + 6203);
-        // Leave narrow intersecting aisles in the lower hall too so it reads unmistakably as a library!
-        if (h < 0.14 && (dx * dx + dz * dz) > 4) continue;
-
-        const wx = lgx * step;
-        const wz = lgz * step;
-        const topY = this.getLowerHallImpactY(wx, wz);
-        const sy = 30.0;
-        const alongZ = hash2i(Math.floor(lgx / 3), Math.floor(lgz / 3), this.worldSeed + 6211) > 0.5;
-        const sx = alongZ ? 1.55 : 2.95;
-        const sz = alongZ ? 2.95 : 1.55;
-
-        dummy.position.set(wx, topY - sy * 0.5 - 0.05, wz);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(sx, sy, sz);
-        dummy.updateMatrix();
-        this.lowerShelfInst.setMatrixAt(idx, dummy.matrix);
-
-        meta[idx * 4 + 0] = topY;
-        meta[idx * 4 + 1] = h * 4.0;
-        meta[idx * 4 + 2] = 0.88 + (h * 0.24);
-        meta[idx * 4 + 3] = 0;
-
-        dummy.position.set(wx, topY - 0.05, wz);
-        dummy.scale.set(sx + 0.08, 0.10, sz + 0.08);
-        dummy.updateMatrix();
-        this.lowerCapInst.setMatrixAt(idx, dummy.matrix);
-
-        if (lampIdx < maxLamps && h > 0.78) {
-          dummy.position.set(wx, topY + 0.26, wz);
-          dummy.scale.set(1, 1, 1);
-          dummy.updateMatrix();
-          this.lowerLampBulbInst.setMatrixAt(lampIdx, dummy.matrix);
-          lampIdx++;
-        }
-
-        idx++;
-      }
-    }
-
-    this.lowerShelfInst.count = idx;
-    this.lowerShelfInst.instanceMatrix.needsUpdate = true;
-    this.lowerMetaAttr.needsUpdate = true;
-
-    this.lowerCapInst.count = idx;
-    this.lowerCapInst.instanceMatrix.needsUpdate = true;
-
-    this.lowerLampBulbInst.count = lampIdx;
-    this.lowerLampBulbInst.instanceMatrix.needsUpdate = true;
-  }
-
-  /**
-   * Distant brooding megastructure silhouettes & subtle dim horizon glints
-   * (strictly setDrawRange so ZERO uninitialized points ever sit at origin!).
-   */
-  private buildHorizonSkyline(): void {
-    const COUNT = 480;
-    const mat = new THREE.MeshLambertMaterial({
-      color: new THREE.Color('#140f0b'),
-    });
-    mat.onBeforeCompile = (shader) => {
-      shader.uniforms.uFogNearColor = this.fogUniforms.uFogNearColor;
-      shader.uniforms.uFogHorizonColor = this.fogUniforms.uFogHorizonColor;
-      shader.uniforms.uFogAbyssColor = this.fogUniforms.uFogAbyssColor;
-      shader.uniforms.uFogDensity = this.fogUniforms.uFogDensity;
-      shader.uniforms.uCameraPos = this.fogUniforms.uCameraPos;
-
-      shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', `#include <common>\nvarying vec3 vWPHoriz;`)
-        .replace(
-          '#include <worldpos_vertex>',
-          `#include <worldpos_vertex>
-           vec4 wpH = modelMatrix * instanceMatrix * vec4(transformed, 1.0);
-           vWPHoriz = wpH.xyz;`
-        );
-      shader.fragmentShader = shader.fragmentShader
-        .replace(
-          '#include <common>',
-          `#include <common>
-           uniform vec3 uFogNearColor;
-           uniform vec3 uFogHorizonColor;
-           uniform vec3 uFogAbyssColor;
-           uniform float uFogDensity;
-           uniform vec3 uCameraPos;
-           varying vec3 vWPHoriz;`
-        )
-        .replace(
-          '#include <fog_fragment>',
-          `float dH = length(vWPHoriz - uCameraPos);
-           float fH = 1.0 - exp(-pow(dH * uFogDensity, 1.30));
-           float abH = smoothstep(-3.0, -40.0, vWPHoriz.y);
-           vec3 uCol = mix(uFogNearColor, uFogHorizonColor, smoothstep(14.0, 120.0, dH));
-           vec3 tCol = mix(uCol, uFogAbyssColor, abH * 0.94);
-           gl_FragColor.rgb = mix(gl_FragColor.rgb, tCol, clamp(fH, 0.0, 0.97));`
-        );
-    };
-
-    this.horizonInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), mat, COUNT);
-    this.horizonInst.frustumCulled = false;
-    this.scene.add(this.horizonInst);
-
-    const MAX_BEACONS = 180;
-    const beaconGeo = new THREE.BufferGeometry();
-    const positions = new Float32Array(MAX_BEACONS * 3);
-    beaconGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    beaconGeo.setDrawRange(0, 0);
-
-    const beaconMat = new THREE.PointsMaterial({
-      map: this.textures.glowMap,
-      size: 0.75,
-      sizeAttenuation: true,
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      color: new THREE.Color('#9c784c'),
-      opacity: 0.28,
-    });
-    this.horizonBeacons = new THREE.Points(beaconGeo, beaconMat);
-    this.horizonBeacons.frustumCulled = false;
-    this.scene.add(this.horizonBeacons);
-  }
-
-  private refreshHorizonSkyline(centerX: number, centerZ: number): void {
-    this.horizonAnchor.set(centerX, centerZ);
-    const dummy = new THREE.Object3D();
-    const snapX = Math.floor(centerX / 24) * 24;
-    const snapZ = Math.floor(centerZ / 24) * 24;
-
-    let idx = 0;
-    const maxCount = this.horizonInst.instanceMatrix.count;
-    const posAttr = this.horizonBeacons.geometry.getAttribute('position') as THREE.BufferAttribute;
-    const beaconPos = posAttr.array as Float32Array;
-    const maxBeacons = beaconPos.length / 3;
-    let bIdx = 0;
-
-    for (let ring = 0; ring < maxCount; ring++) {
-      const h1 = hash2i(ring + Math.floor(snapX), this.worldSeed, 511);
-      const h2 = hash2i(ring + Math.floor(snapZ), this.worldSeed, 977);
-      const angle = (ring / maxCount) * Math.PI * 2 + (h1 - 0.5) * 0.08;
-      const radius = 88 + h2 * 125;
-
-      const wx = snapX + Math.cos(angle) * radius;
-      const wz = snapZ + Math.sin(angle) * radius;
-
-      const tall =
-        h1 > 0.72
-          ? CEILING_Y
-          : -12 + Math.pow(hash2i(Math.floor(wx), Math.floor(wz), this.worldSeed), 1.35) * 21.5;
-      const sy = tall + ABYSS_DEPTH;
-      const alongZ = h1 > 0.5;
-      const sx = alongZ ? 1.8 : 6.5 + h2 * 9.5;
-      const sz = alongZ ? 6.5 + h2 * 9.5 : 1.8;
-
-      dummy.position.set(wx, tall - sy * 0.5, wz);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(sx, sy, sz);
-      dummy.updateMatrix();
-      this.horizonInst.setMatrixAt(idx++, dummy.matrix);
-
-      if (bIdx < maxBeacons && ring % 3 === 0) {
-        beaconPos[bIdx * 3 + 0] = wx;
-        beaconPos[bIdx * 3 + 1] = ring % 9 === 0 ? -16 - h1 * 28 : Math.min(CEILING_Y - 1.4, tall + 0.25);
-        beaconPos[bIdx * 3 + 2] = wz;
-        bIdx++;
-      }
-    }
-
-    this.horizonInst.count = idx;
-    this.horizonInst.instanceMatrix.needsUpdate = true;
-
-    this.horizonBeacons.geometry.setDrawRange(0, bIdx);
-    posAttr.needsUpdate = true;
   }
 
   private buildLampLightPool(count: number): void {
     for (let i = 0; i < count; i++) {
-      const pl = new THREE.PointLight('#e8b878', 0, 15.5, 1.7);
+      const pl = new THREE.PointLight('#e8b878', 0, 16.5, 1.7);
       this.scene.add(pl);
       this.lampLights.push(pl);
     }
   }
 
   /**
-   * Core procedural cell blueprint across all 5 Liminal Library Sectors!
+   * Computes procedural cell info at `(gx, gz)` on ANY vertical `tier ∈ ℤ`, including:
+   *  - Hidden Inter-Tier Rifts (`tier <-> tier + 1`) with just slightly more staggered ledges (`~2.2m..2.45m` climbable jumps!)
+   *  - Intertwined Frontier & Concrete Desolation Zone (`Зона опустения`)!
    */
-  private sampleCellRaw(gx: number, gz: number): CellInfo {
-    const sgx = gx + this.sectorOffsetX;
-    const sgz = gz + this.sectorOffsetZ;
-    const sector = this.classifySector(sgx, sgz, gx, gz);
+  private sampleCellRaw(gx: number, gz: number, tier = 0): CellInfo {
+    const tierSeed = this.getTierSeed(tier);
+    const yBaseOffset = getTierBaseY(tier);
+    const tierCeilY = getTierCeilingY(tier);
+    const [offX, offZ] = this.getTierSectorOffsets(tier);
+    const sgx = gx + offX;
+    const sgz = gz + offZ;
+    const desolationFactor = this.computeDesolationFactor(sgx, sgz, gx, gz, tierSeed, tier === 0);
+    const sector = this.classifySectorWithSeed(sgx, sgz, gx, gz, tierSeed, tier === 0);
+
+    // Intertwined dithering: in the border zone (0.22..0.78), wooden & concrete stacks interweave organically!
+    const interweaveRoll = hash2i(sgx * 3 + 7, sgz * 3 - 11, tierSeed + 4721);
+    const isConcrete =
+      desolationFactor >= 0.78 ||
+      (desolationFactor >= 0.22 && desolationFactor > 0.22 + interweaveRoll * 0.54);
 
     const empty: CellInfo = {
       exists: false,
-      topY: -999,
+      topY: -999999,
       axis: 'Z',
       sector,
+      isConcrete,
+      desolationFactor,
+      hasSandCap: false,
+      hasSandStream: false,
+      hasIntertwinedTendril: false,
       tiltX: 0,
       tiltZ: 0,
       connectPosZ: false,
@@ -1121,104 +1582,400 @@ export class WorldGenerator {
       reachesCeiling: false,
       hasLamp: false,
       lampUnstable: false,
-      hasAbyssLamp: false,
-      abyssLampY: -24,
       hasBookStack: false,
       scatteredPages: 0,
       plaqueVariant: -1,
     };
 
     // -------------------------------------------------------------------------
-    // SECTOR 1: ENTRANCE THRESHOLD CASCADE ("threshold")
+    // A. HIDDEN INTER-TIER RIFT: ASYMMETRIC PARKOUR CHIMNEY (`tier` -> `tier + 1`)
+    //    Rare, concealed behind monolith stacks, with JUST enough extra ledges
+    //    (~2.2m .. 2.45m vertical spacing from surrounding floor) to be reliably climbable!
     // -------------------------------------------------------------------------
-    if (!this.isAlternateAbyssRealm) {
+    const upWell = this.findNearbyWellCenter(gx, gz, tier);
+    if (upWell) {
+      const [ux, uz] = this.orientRiftDelta(
+        gx - upWell[0],
+        gz - upWell[1],
+        upWell[0],
+        upWell[1],
+        tier
+      );
+      const hTilt = hash2i(gx, gz, tierSeed + 613) - 0.5;
+
+      // Towering floor-to-ceiling monoliths on 3 sides conceal the rift & provide wallrun walls!
+      if (
+        (ux === -2 && uz >= -1 && uz <= 1) ||
+        (ux === 2 && (uz === 0 || uz === -1)) ||
+        (uz === -2 && (ux === -1 || ux === 1))
+      ) {
+        return {
+          ...empty,
+          exists: true,
+          topY: tierCeilY,
+          axis: Math.abs(ux) === 2 ? 'Z' : 'X',
+          reachesCeiling: true,
+        };
+      }
+
+      // Open vertical rift core (drop shaft / parkour jump space)
+      if ((ux === 0 && (uz === 0 || uz === -1)) || (ux === -1 && uz === 2)) {
+        return empty;
+      }
+
+      // Subtle staggered ledges starting right from surrounding sunken floor (-4.2m) up to +19.4m!
+      // Every step is +2.1m .. +2.45m vertically (no staircase look, 100% climbable via jump + mantle / wallrun!)
+      let riftRelY: number | null = null;
+      let axis: 'X' | 'Z' = 'Z';
+      let hasDimLamp = false;
+
+      if (ux === 2 && uz === 3) {
+        riftRelY = -4.2;
+        axis = 'Z';
+      } else if (ux === 1 && uz === 3) {
+        riftRelY = -1.8;
+        axis = 'X';
+      } else if (ux === 0 && uz === 3) {
+        riftRelY = 0.6;
+        axis = 'X';
+      } else if (ux === -1 && uz === 3) {
+        riftRelY = 3.0;
+        axis = 'Z';
+      } else if (ux === 0 && uz === 2) {
+        riftRelY = 5.4;
+        axis = 'X';
+      } else if (ux === 1 && uz === 2) {
+        riftRelY = 7.7;
+        axis = 'Z';
+        hasDimLamp = true;
+      } else if (ux === 1 && uz === 1) {
+        riftRelY = 10.1;
+        axis = 'Z';
+      } else if (ux === 0 && uz === 1) {
+        riftRelY = 12.4;
+        axis = 'X';
+      } else if (ux === -1 && uz === 1) {
+        riftRelY = 14.7;
+        axis = 'X';
+      } else if (ux === -1 && uz === 0) {
+        riftRelY = 17.0;
+        axis = 'Z';
+        hasDimLamp = true;
+      } else if (ux === 1 && uz === 0) {
+        riftRelY = 19.3; // Emerges cleanly into upper tier's sunken fault (= nextTierBase - 10.7m -> -8.4m -> -6.0m)!
+        axis = 'Z';
+      }
+
+      if (riftRelY !== null) {
+        return {
+          ...empty,
+          exists: true,
+          topY: yBaseOffset + riftRelY,
+          axis,
+          tiltX: hTilt * 0.016,
+          tiltZ: -hTilt * 0.014,
+          hasLamp: hasDimLamp,
+          lampUnstable: true,
+          hasSandCap: isConcrete && hash2i(gx, gz, tierSeed + 619) > 0.45,
+          scatteredPages: !isConcrete && ux === 1 && uz === 2 ? 2 : 0,
+        };
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // B. SUNKEN FAULT EMERGENCE FROM `tier - 1` INTO `tier`
+    // -------------------------------------------------------------------------
+    const downWell = this.findNearbyWellCenter(gx, gz, tier - 1);
+    if (downWell) {
+      const [ux, uz] = this.orientRiftDelta(
+        gx - downWell[0],
+        gz - downWell[1],
+        downWell[0],
+        downWell[1],
+        tier - 1
+      );
+      const hTilt = hash2i(gx, gz, tierSeed + 877) - 0.5;
+
+      if (Math.abs(ux) <= 1 && Math.abs(uz) <= 1) {
+        return empty;
+      }
+
+      if (ux === 1 && uz === -2) {
+        return {
+          ...empty,
+          exists: true,
+          topY: yBaseOffset - 8.5,
+          axis: 'Z',
+          tiltX: hTilt * 0.018,
+          tiltZ: hTilt * 0.014,
+          hasSandCap: isConcrete,
+          scatteredPages: isConcrete ? 0 : 1,
+        };
+      }
+      if ((ux === 2 && uz === -1) || (ux === 0 && uz === -2)) {
+        return {
+          ...empty,
+          exists: true,
+          topY: yBaseOffset - 6.2,
+          axis: 'X',
+          tiltX: -hTilt * 0.015,
+          hasLamp: ux === 2 && uz === -1,
+          lampUnstable: true,
+        };
+      }
+      if (ux === -1 && uz === -2) {
+        return {
+          ...empty,
+          exists: true,
+          topY: yBaseOffset - 4.0,
+          axis: 'X',
+        };
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // C. SEED-MUTATING DREAM ENTRANCE ("threshold")
+    // -------------------------------------------------------------------------
+    if (tier === 0 && !this.isAlternateAbyssRealm) {
       if (Math.abs(gx) <= 2 && gz >= 0 && gz <= 2) {
-        return empty; // Occupied by Stone Balcony
+        return empty; // Stone Balcony
       }
 
       if (Math.abs(gx) <= 5 && gz === 3) {
-        return { ...empty, exists: true, topY: CEILING_Y, axis: 'X', reachesCeiling: true };
+        return { ...empty, exists: true, isConcrete: false, topY: tierCeilY, axis: 'X', reachesCeiling: true };
       }
 
-      if ((Math.abs(gx) === 3 || Math.abs(gx) === 4) && gz >= -1 && gz <= 2) {
-        return { ...empty, exists: true, topY: CEILING_Y, axis: 'Z', reachesCeiling: true };
+      if ((Math.abs(gx) === 3 || Math.abs(gx) === 4) && gz >= 0 && gz <= 2) {
+        return { ...empty, exists: true, isConcrete: false, topY: tierCeilY, axis: 'Z', reachesCeiling: true };
       }
 
-      if (Math.abs(gx) <= 6 && gz <= -1 && gz >= -14) {
+      if (Math.abs(gx) <= 4 && gz <= -1 && gz >= -10) {
+        const archetype = this.getDreamArchetype();
         const distForward = -gz;
         const absX = Math.abs(gx);
+        const hCell = hash2i(gx, gz, tierSeed + 71);
+        const hAlt = hash2i(gx + 19, gz - 13, tierSeed + 193);
 
-        if (gx === 0 && distForward >= 9 && distForward <= 11) return empty;
-        if (absX === 2 && (distForward === 7 || distForward === 8)) return empty;
-
-        const isForkRow = distForward === 5 || distForward === 10 || distForward === 14;
-        const axis: 'Z' | 'X' = isForkRow && absX >= 1 ? 'X' : 'Z';
-
-        let topY: number;
-        if (absX <= 1) {
-          topY = -0.22 - (distForward - 1) * 0.56 - (absX === 0 ? 0.14 : 0.0);
-        } else {
-          const flankBase = Math.min(CEILING_Y - 0.5, (absX - 1) * 2.25 + 3.4);
-          topY = flankBase - distForward * 0.80;
+        if (archetype === 0) {
+          if (gx === 0 && distForward >= 7 && distForward <= 9) return empty;
+          if (absX === 2 && distForward === 6) return empty;
+          const axis: 'Z' | 'X' = distForward === 5 || distForward === 10 ? 'X' : 'Z';
+          let topY =
+            absX <= 1
+              ? -0.22 - (distForward - 1) * 0.44 - (absX === 0 ? 0.14 : 0)
+              : Math.min(CEILING_Y - 5.2, (absX - 1) * 2.1 + 2.8) - distForward * 0.68;
+          topY = Math.round(topY / 0.36) * 0.36;
+          return {
+            ...empty,
+            exists: true,
+            isConcrete: false,
+            topY,
+            axis,
+            hasLamp: (gx === -3 && gz === -3) || (gx === 2 && gz === -5) || (gx === -1 && gz === -7),
+            lampUnstable: gx === 2 && gz === -5,
+            hasBookStack: absX <= 2 && hCell > 0.82,
+            scatteredPages: distForward <= 4 && absX <= 2 ? 2 : 0,
+            plaqueVariant: gx === 1 && gz === -4 ? 0 : -1,
+          };
         }
-        topY = Math.round(topY / 0.36) * 0.36;
 
-        const hasScenicLamp =
-          (gx === -3 && gz === -3) ||
-          (gx === 3 && gz === -5) ||
-          (gx === -1 && gz === -6) ||
-          (gx === 2 && gz === -9) ||
-          (gx === -4 && gz === -11) ||
-          (gx === 0 && gz === -13);
+        if (archetype === 1) {
+          if (absX <= 1 && distForward >= 2 && distForward <= 8) return empty;
+          if (gx === 0 && distForward === 1) return empty;
+          if (absX === 3 && distForward % 3 === 0) {
+            return { ...empty, exists: true, isConcrete: false, topY: tierCeilY, axis: 'Z', reachesCeiling: true };
+          }
+          const axis: 'Z' | 'X' = distForward === 9 ? 'X' : 'Z';
+          const wave = (hCell - 0.5) * 1.4;
+          const topY =
+            distForward === 1
+              ? -0.36 + (gx > 0 ? 0.36 : 0)
+              : Math.round((-0.5 - distForward * 0.25 + wave) / 0.36) * 0.36;
+          return {
+            ...empty,
+            exists: true,
+            isConcrete: false,
+            topY,
+            axis,
+            hasLamp: absX === 2 && (distForward === 2 || distForward === 6 || distForward === 9),
+            lampUnstable: hAlt > 0.7,
+            hasBookStack: hCell > 0.78,
+            plaqueVariant: absX === 2 && distForward === 4 ? Math.abs(tierSeed) % 4 : -1,
+          };
+        }
 
-        const hProp = hash2i(gx, gz, this.worldSeed + 71);
+        if (archetype === 2) {
+          if (distForward >= 3 && hCell < 0.22 && absX !== 1) return empty;
+          const axis: 'Z' | 'X' = distForward % 2 === 0 ? 'X' : 'Z';
+          const climbY =
+            distForward === 1
+              ? 0.36 + (absX === 0 ? 0.36 : 0)
+              : Math.min(CEILING_Y - 5.4, 0.4 + distForward * 0.82 + (hAlt - 0.4) * 1.2 - absX * 0.35);
+          const topY = Math.round(climbY / 0.36) * 0.36;
+          return {
+            ...empty,
+            exists: true,
+            isConcrete: false,
+            topY,
+            axis,
+            hasLamp: hCell > 0.82,
+            lampUnstable: false,
+            hasBookStack: hAlt > 0.80,
+            scatteredPages: hCell < 0.35 ? 1 : 0,
+            plaqueVariant: gx === 0 && distForward === 3 ? (Math.abs(tierSeed) + 1) % 4 : -1,
+          };
+        }
+
+        if (archetype === 3) {
+          if (distForward === 1 && absX <= 1) {
+            return {
+              ...empty,
+              exists: true,
+              isConcrete: false,
+              topY: gx === 0 ? 0.0 : -0.36,
+              axis: 'X',
+              hasLamp: gx === -1,
+            };
+          }
+          if (
+            (distForward === 3 && (gx === -1 || gx === 2)) ||
+            (distForward === 5 && (gx === 0 || gx === -3)) ||
+            (distForward === 7 && (gx === 1 || gx === -2)) ||
+            (distForward === 9 && absX === 2)
+          ) {
+            return { ...empty, exists: true, isConcrete: false, topY: tierCeilY, axis: 'Z', reachesCeiling: true };
+          }
+          if (hCell < 0.28) return empty;
+          const topY = Math.round((-1.1 + hAlt * 3.4 - distForward * 0.28) / 0.36) * 0.36;
+          return {
+            ...empty,
+            exists: true,
+            isConcrete: false,
+            topY,
+            axis: hCell > 0.5 ? 'Z' : 'X',
+            hasLamp: hCell > 0.84,
+            lampUnstable: hAlt > 0.8,
+            hasBookStack: hCell > 0.72 && hCell <= 0.84,
+          };
+        }
+
+        if (distForward === 1) {
+          if (gx === -1 || gx === 1) {
+            return {
+              ...empty,
+              exists: true,
+              isConcrete: false,
+              topY: gx < 0 ? -0.72 : 0.0,
+              axis: 'Z',
+              tiltX: (hCell - 0.5) * 0.02,
+              tiltZ: (hAlt - 0.5) * 0.02,
+              scatteredPages: 2,
+            };
+          }
+          return empty;
+        }
+        if (hCell < 0.36) return empty;
+        const ruinY = Math.round((-1.8 - distForward * 0.42 + (hAlt - 0.35) * 3.6) / 0.36) * 0.36;
         return {
           ...empty,
           exists: true,
-          topY,
-          axis,
-          reachesCeiling: topY >= CEILING_Y - 0.25,
-          hasLamp: hasScenicLamp,
-          lampUnstable: gx === 2 && gz === -9,
-          hasAbyssLamp: absX === 2 && distForward === 9,
-          abyssLampY: -20,
-          hasBookStack: !hasScenicLamp && absX <= 2 && (distForward === 3 || distForward === 8 || hProp > 0.85),
-          scatteredPages: absX <= 2 && distForward <= 4 ? 2 : 0,
-          plaqueVariant: gx === 1 && gz === -4 ? 0 : gx === -1 && gz === -10 ? 1 : gx === 2 && gz === -6 ? 2 : -1,
-        };
-      }
-    }
-
-    // Ceiling breach shaft clearance during recursive fall
-    if (this.isAlternateAbyssRealm) {
-      const wx = gx * GRID_PITCH;
-      const wz = gz * GRID_PITCH;
-      const dx = Math.abs(wx - this.ceilingHoleUniform.value.x);
-      const dz = Math.abs(wz - this.ceilingHoleUniform.value.y);
-      if (dx < 2.4 && dz < 2.4) {
-        return {
-          ...empty,
-          exists: true,
-          topY: -9.36,
-          axis: 'Z',
-          hasLamp: dx < 1.1 && dz > 1.0,
+          isConcrete: false,
+          topY: ruinY,
+          axis: hAlt > 0.5 ? 'X' : 'Z',
+          tiltX: (hCell - 0.5) * 0.022,
+          tiltZ: (hAlt - 0.5) * 0.022,
+          hasLamp: hCell > 0.83,
+          lampUnstable: true,
+          hasBookStack: hAlt > 0.76,
+          scatteredPages: hCell > 0.65 ? 2 : 0,
+          plaqueVariant: distForward === 4 && absX <= 2 && hCell > 0.75 ? (Math.abs(tierSeed) + 2) % 4 : -1,
         };
       }
     }
 
     // -------------------------------------------------------------------------
-    // MULTI-BIOME ENDLESS 90°-INTERSECTING ARCHIVE ("dense_stacks" | "abyssal_well" | "sunken_ruin" | "ceiling_gallery")
+    // D. CONCRETE DESOLATION ZONE («ЗОНА ОПУСТЕНИЯ») & INTERTWINED FRONTIER!
     // -------------------------------------------------------------------------
     const macroX = Math.floor(sgx / 6);
     const macroZ = Math.floor(sgz / 6);
-    const macroHash = hash2i(macroX, macroZ, this.worldSeed + 101);
-    const cellHash = hash2i(sgx, sgz, this.worldSeed + 303);
+    const macroHash = hash2i(macroX, macroZ, tierSeed + 101);
+    const cellHash = hash2i(sgx, sgz, tierSeed + 303);
 
     const localX = ((sgx % 6) + 6) % 6;
     const localZ = ((sgz % 6) + 6) % 6;
     const isArteryBorder = localX === 0 || localZ === 0;
 
-    // SECTOR 3: ABYSSAL WELL ("abyssal_well") — Vast sunken vertical shaft with concentric stepped rings!
+    if (sector === 'desolation_zone' || (sector === 'intertwined_rift' && isConcrete)) {
+      // Brutalist wide fractured canyons & monolithic cracked concrete book-walls!
+      const localX8 = ((sgx % 8) + 8) % 8;
+      const localZ8 = ((sgz % 8) + 8) % 8;
+      const isBrutalistSpine = localX8 === 0 || localZ8 === 0;
+
+      // Open sand-swept chasms inside 8x8 concrete courtyards so towering brutalist walls stand out starkly!
+      if (!isBrutalistSpine && macroHash > 0.58 && localX8 >= 3 && localX8 <= 5 && localZ8 >= 3 && localZ8 <= 5) {
+        return empty;
+      }
+      if (!isBrutalistSpine && cellHash < 0.19) {
+        return empty;
+      }
+
+      const axis: 'Z' | 'X' =
+        localZ8 === 0 ? 'X' : localX8 === 0 ? 'Z' : macroHash < 0.5 ? 'Z' : 'X';
+
+      const slabWave = fbm2D(sgx * 0.036, sgz * 0.036, tierSeed + 1505, 3);
+      const stepJitter = fbm2D(sgx * 0.11, sgz * 0.11, tierSeed + 1707, 2);
+
+      let rawY = -6.2 + slabWave * 10.4 + (stepJitter - 0.5) * 4.2;
+      let reachesCeiling = false;
+
+      // Stark brutalist concrete buttress walls reaching the cracked concrete ceiling!
+      if (!isBrutalistSpine && (localX8 === 2 || localZ8 === 6) && cellHash > 0.72) {
+        rawY = CEILING_Y;
+        reachesCeiling = true;
+      } else {
+        rawY = Math.round(rawY / 0.72) * 0.72;
+        rawY = Math.max(-10.8, Math.min(CEILING_Y - 5.4, rawY));
+      }
+
+      const tiltMag = sector === 'intertwined_rift' ? 0.024 : 0.018;
+      const tiltX = reachesCeiling ? 0 : (hash2i(sgx, sgz, 2451) - 0.5) * tiltMag;
+      const tiltZ = reachesCeiling ? 0 : (hash2i(sgx, sgz, 2783) - 0.5) * tiltMag;
+
+      const hasLamp = !reachesCeiling && cellHash > 0.915;
+      const hasSandCap = !reachesCeiling && hash2i(sgx, sgz, tierSeed + 3391) > 0.36;
+      const hasSandStream = !reachesCeiling && desolationFactor > 0.55 && hash2i(sgx, sgz, tierSeed + 3911) > 0.945;
+      const hasIntertwinedTendril =
+        !reachesCeiling &&
+        desolationFactor >= 0.20 &&
+        desolationFactor <= 0.84 &&
+        hash2i(sgx, sgz, tierSeed + 4111) > 0.62;
+
+      return {
+        exists: true,
+        topY: yBaseOffset + rawY,
+        axis,
+        sector,
+        isConcrete: true,
+        desolationFactor,
+        hasSandCap,
+        hasSandStream,
+        hasIntertwinedTendril,
+        tiltX,
+        tiltZ,
+        connectPosZ: false,
+        connectPosX: false,
+        reachesCeiling,
+        hasLamp,
+        lampUnstable: true,
+        hasBookStack: !reachesCeiling && !hasLamp && cellHash > 0.78 && cellHash <= 0.91,
+        scatteredPages: 0,
+        plaqueVariant: -1,
+      };
+    }
+
+    // -------------------------------------------------------------------------
+    // E. ENDLESS WOODEN ARCHIVE HALLS (with gnarled root tendrils near the border!)
+    // -------------------------------------------------------------------------
     if (sector === 'abyssal_well') {
       const wellCellX = Math.round(sgx / 22) * 22;
       const wellCellZ = Math.round(sgz / 22) * 22;
@@ -1226,35 +1983,35 @@ export class WorldGenerator {
       const dzW = sgz - wellCellZ;
       const distW = Math.hypot(dxW, dzW);
 
-      // Solitary ceiling-high monolith pillar right in the eye of the abyssal shaft!
-      if (distW < 1.2) {
-        return { ...empty, exists: true, topY: CEILING_Y, axis: 'Z', reachesCeiling: true };
-      }
-      // Open bottomless void ring around the central monolith!
       if (distW < 4.2) {
         return empty;
       }
 
-      // Concentric stepped shelf-terraces descending toward the lip of the well
       const axis: 'Z' | 'X' = Math.abs(dxW) > Math.abs(dzW) ? 'Z' : 'X';
-      const ringHeight = -10.8 + (distW - 4.2) * 1.95;
-      const topY = Math.round(ringHeight / 0.72) * 0.72;
+      const ringHeight = -9.6 + (distW - 4.2) * 1.85;
+      const localTopY = Math.max(-10.8, Math.min(5.04, Math.round(ringHeight / 0.72) * 0.72));
       return {
         ...empty,
         exists: true,
-        topY: Math.max(-12.24, Math.min(4.32, topY)),
+        isConcrete: false,
+        topY: yBaseOffset + localTopY,
         axis,
-        hasLamp: cellHash > 0.87,
+        hasLamp: cellHash > 0.85,
         lampUnstable: cellHash > 0.95,
-        hasAbyssLamp: distW < 5.3 && cellHash > 0.72,
-        abyssLampY: -16 - hash2i(sgx, sgz, 881) * 26,
-        hasBookStack: cellHash > 0.78 && cellHash <= 0.87,
+        hasBookStack: cellHash > 0.78 && cellHash <= 0.85,
         plaqueVariant: distW >= 5.0 && distW < 6.0 && cellHash > 0.92 ? 3 : -1,
       };
     }
 
-    // Courtyard voids & 1-cell parkour gaps
-    if (!isArteryBorder && sector !== 'dense_stacks' && macroHash > 0.72 && localX >= 2 && localX <= 4 && localZ >= 2 && localZ <= 4) {
+    if (
+      !isArteryBorder &&
+      sector !== 'dense_stacks' &&
+      macroHash > 0.72 &&
+      localX >= 2 &&
+      localX <= 4 &&
+      localZ >= 2 &&
+      localZ <= 4
+    ) {
       return empty;
     }
     const gapChance = sector === 'sunken_ruin' ? 0.17 : sector === 'dense_stacks' ? 0.08 : 0.12;
@@ -1265,69 +2022,76 @@ export class WorldGenerator {
     const axis: 'Z' | 'X' =
       localZ === 0 ? 'X' : localX === 0 ? 'Z' : macroHash < 0.5 ? 'Z' : 'X';
 
-    // Continuous smooth base height + biome elevation bias so transitions between biomes stay jumpable!
-    const basinWave = fbm2D(sgx * 0.042, sgz * 0.042, this.worldSeed + 505, 3);
-    const detailStep = fbm2D(sgx * 0.12, sgz * 0.12, this.worldSeed + 707, 2);
+    const basinWave = fbm2D(sgx * 0.042, sgz * 0.042, tierSeed + 505, 3);
+    const detailStep = fbm2D(sgx * 0.12, sgz * 0.12, tierSeed + 707, 2);
 
     let biomeBias = 0;
     if (sector === 'ceiling_gallery') {
-      biomeBias = 5.4; // High shelves right beneath the hanging ceiling books!
+      biomeBias = 5.8;
     } else if (sector === 'dense_stacks') {
-      biomeBias = 2.6; // Tall claustrophobic canyons, with high non-arterial walls!
+      biomeBias = 2.6;
     } else if (sector === 'sunken_ruin') {
-      biomeBias = -2.4; // Settled, sunken decaying archive rows
+      biomeBias = -2.2;
     }
 
-    // Smoothly blend biome bias using continuous noise so edges don't cliff-jump
-    const smoothBiasWeight = fbm2D(sgx * 0.032 + 11.3, sgz * 0.032 - 7.1, this.worldSeed + 401, 2);
-    let rawY = -6.8 + basinWave * 9.2 + (detailStep - 0.5) * 3.8 + biomeBias * (0.55 + smoothBiasWeight * 0.65);
+    const smoothBiasWeight = fbm2D(sgx * 0.032 + 11.3, sgz * 0.032 - 7.1, tierSeed + 401, 2);
+    let rawY =
+      -5.8 + basinWave * 9.6 + (detailStep - 0.5) * 3.8 + biomeBias * (0.55 + smoothBiasWeight * 0.65);
 
     let reachesCeiling = false;
-    // In 'dense_stacks', interior blocks often soar straight up to the ceiling like towering walls!
-    if (!isArteryBorder && sector === 'dense_stacks' && localX >= 2 && localX <= 4 && cellHash > 0.52) {
+    if (!isArteryBorder && sector === 'dense_stacks' && localX === 3 && cellHash > 0.68) {
       rawY = CEILING_Y;
       reachesCeiling = true;
-    } else if (!isArteryBorder && localX === 3 && localZ === 3 && macroHash < 0.16 && cellHash > 0.62) {
+    } else if (!isArteryBorder && localX === 3 && localZ === 3 && macroHash < 0.16 && cellHash > 0.65) {
       rawY = CEILING_Y;
       reachesCeiling = true;
     } else {
       rawY = Math.round(rawY / 0.72) * 0.72;
-      // Leave at least 2.25m headroom beneath the 11.2m ceiling on walkable shelves!
-      rawY = Math.max(-13.68, Math.min(CEILING_Y - 2.32, rawY));
+      rawY = Math.max(-10.8, Math.min(CEILING_Y - 5.8, rawY));
     }
 
-    // Very subtle architectural settle angle in 'sunken_ruin' (strictly top-pivoted so books NEVER shift sideways!)
     let tiltX = 0;
     let tiltZ = 0;
-    if (sector === 'sunken_ruin' && !reachesCeiling) {
-      tiltX = (hash2i(sgx, sgz, 1451) - 0.5) * 0.014;
-      tiltZ = (hash2i(sgx, sgz, 1783) - 0.5) * 0.014;
+    if ((sector === 'sunken_ruin' || sector === 'intertwined_rift') && !reachesCeiling) {
+      tiltX = (hash2i(sgx, sgz, 1451) - 0.5) * 0.016;
+      tiltZ = (hash2i(sgx, sgz, 1783) - 0.5) * 0.016;
     }
 
-    const hasLamp = !reachesCeiling && cellHash > 0.92;
-    const lampUnstable = sector === 'sunken_ruin' || cellHash > 0.965;
-    const hasAbyssLamp = !hasLamp && cellHash > 0.895 && cellHash <= 0.92;
+    const lampThresh = 0.905;
+    const hasLamp = !reachesCeiling && cellHash > lampThresh;
+    const lampUnstable = sector === 'sunken_ruin' || sector === 'intertwined_rift' || cellHash > 0.965;
     const hasBookStack =
       !reachesCeiling &&
       !hasLamp &&
-      cellHash > (sector === 'sunken_ruin' ? 0.70 : 0.80) &&
-      cellHash <= 0.895;
+      cellHash > (sector === 'sunken_ruin' ? 0.72 : 0.81) &&
+      cellHash <= lampThresh;
     const scatteredPages =
-      !reachesCeiling && sector === 'sunken_ruin' && cellHash > 0.62
-        ? 1 + Math.floor(hash2i(sgx, sgz, 2027) * 3)
-        : !reachesCeiling && cellHash > 0.88
+      !reachesCeiling && sector === 'sunken_ruin' && cellHash > 0.66
+        ? 1 + Math.floor(hash2i(sgx, sgz, 2027) * 2)
+        : !reachesCeiling && cellHash > 0.89
         ? 1
         : 0;
     const plaqueVariant =
-      !reachesCeiling && !hasLamp && cellHash > 0.735 && cellHash <= 0.798
-        ? Math.floor(hash2i(sgx, sgz, this.worldSeed + 999) * 4)
+      !reachesCeiling && !hasLamp && cellHash > 0.745 && cellHash <= 0.805
+        ? Math.floor(hash2i(sgx, sgz, tierSeed + 999) * 4)
         : -1;
+
+    const hasIntertwinedTendril =
+      !reachesCeiling &&
+      desolationFactor >= 0.18 &&
+      desolationFactor <= 0.82 &&
+      hash2i(sgx, sgz, tierSeed + 4111) > 0.64;
 
     return {
       exists: true,
-      topY: rawY,
+      topY: yBaseOffset + rawY,
       axis,
       sector,
+      isConcrete: false,
+      desolationFactor,
+      hasSandCap: desolationFactor > 0.35 && !reachesCeiling && hash2i(sgx, sgz, tierSeed + 4177) > 0.65,
+      hasSandStream: false,
+      hasIntertwinedTendril,
       tiltX,
       tiltZ,
       connectPosZ: false,
@@ -1335,29 +2099,40 @@ export class WorldGenerator {
       reachesCeiling,
       hasLamp,
       lampUnstable,
-      hasAbyssLamp,
-      abyssLampY: -16 - hash2i(sgx, sgz, this.worldSeed + 419) * 26,
       hasBookStack,
       scatteredPages,
       plaqueVariant,
     };
   }
 
-  private getCellWithConnections(gx: number, gz: number): CellInfo {
-    const c = this.sampleCellRaw(gx, gz);
+  private getCellWithConnections(gx: number, gz: number, tier = 0): CellInfo {
+    const c = this.sampleCellRaw(gx, gz, tier);
     if (!c.exists) return c;
 
+    // Keep rift ledges isolated so rifts never turn into staircases!
+    const upWell = this.findNearbyWellCenter(gx, gz, tier);
+    if (upWell && Math.abs(gx - upWell[0]) <= 3 && Math.abs(gz - upWell[1]) <= 3) {
+      return c;
+    }
+    const downWell = this.findNearbyWellCenter(gx, gz, tier - 1);
+    if (downWell && Math.abs(gx - downWell[0]) <= 2 && Math.abs(gz - downWell[1]) <= 2) {
+      return c;
+    }
+
+    const tierSeed = this.getTierSeed(tier);
+    const [offX, offZ] = this.getTierSectorOffsets(tier);
+
     if (c.axis === 'Z') {
-      const nz = this.sampleCellRaw(gx, gz + 1);
-      const breakHash = hash2i(gx + this.sectorOffsetX, gz + this.sectorOffsetZ, this.worldSeed + 1231);
+      const nz = this.sampleCellRaw(gx, gz + 1, tier);
+      const breakHash = hash2i(gx + offX, gz + offZ, tierSeed + 1231);
       if (nz.exists && nz.axis === 'Z' && Math.abs(c.topY - nz.topY) <= 1.85 && breakHash > 0.25) {
         c.connectPosZ = true;
       }
     }
 
     if (c.axis === 'X') {
-      const nx = this.sampleCellRaw(gx + 1, gz);
-      const breakHash = hash2i(gx + this.sectorOffsetX, gz + this.sectorOffsetZ, this.worldSeed + 1619);
+      const nx = this.sampleCellRaw(gx + 1, gz, tier);
+      const breakHash = hash2i(gx + offX, gz + offZ, tierSeed + 1619);
       if (nx.exists && nx.axis === 'X' && Math.abs(c.topY - nx.topY) <= 1.85 && breakHash > 0.25) {
         c.connectPosX = true;
       }
@@ -1366,14 +2141,274 @@ export class WorldGenerator {
     return c;
   }
 
-  private generateChunk(cx: number, cz: number): ChunkData {
-    const key = `${cx},${cz}`;
+  private appendTierCellToChunk(chunk: ChunkData, gx: number, gz: number, tier: number): void {
+    const cell = this.getCellWithConnections(gx, gz, tier);
+    if (!cell.exists) return;
+
+    const wx = gx * GRID_PITCH;
+    const wz = gz * GRID_PITCH;
+    const tierBottomY = getTierBaseY(tier) + TIER_BOTTOM_OFFSET;
+    const tierCeilingY = getTierCeilingY(tier);
+    const tierSeed = this.getTierSeed(tier);
+    const sy = Math.max(6.0, cell.topY - tierBottomY);
+
+    const seedU = hash2i(gx, gz, tierSeed + 41) * 5.0;
+    const tint = cell.isConcrete
+      ? 0.82 + hash2i(gx, gz, tierSeed + 83) * 0.28
+      : 0.80 + hash2i(gx, gz, tierSeed + 83) * 0.34;
+
+    const surfaceMat: SurfaceMaterial = cell.hasSandCap
+      ? 'sand'
+      : cell.isConcrete
+      ? 'concrete'
+      : 'wood';
+
+    chunk.shelfBoxes.push({
+      x: wx,
+      y: cell.topY - sy * 0.5,
+      z: wz,
+      sx: SHELF_WIDTH,
+      sy,
+      sz: SHELF_WIDTH,
+      topY: cell.topY,
+      tiltX: cell.tiltX,
+      tiltZ: cell.tiltZ,
+      seedU,
+      tint,
+      hasCornice: !cell.reachesCeiling,
+      isConcrete: cell.isConcrete,
+    });
+
+    chunk.colliders.push({
+      minX: wx - SHELF_WIDTH * 0.5,
+      maxX: wx + SHELF_WIDTH * 0.5,
+      minZ: wz - SHELF_WIDTH * 0.5,
+      maxZ: wz + SHELF_WIDTH * 0.5,
+      minY: tierBottomY,
+      topY: cell.topY,
+      surface: surfaceMat,
+    });
+
+    if (cell.connectPosZ) {
+      const nz = this.sampleCellRaw(gx, gz + 1, tier);
+      const spanTopY =
+        Math.abs(cell.topY - nz.topY) > 0.45
+          ? (cell.topY + nz.topY) * 0.5
+          : Math.min(cell.topY, nz.topY);
+      const spanSy = Math.max(6.0, spanTopY - tierBottomY);
+      const spanZ = wz + GRID_PITCH * 0.5;
+      const spanConcrete = cell.isConcrete || nz.isConcrete;
+      chunk.shelfBoxes.push({
+        x: wx,
+        y: spanTopY - spanSy * 0.5,
+        z: spanZ,
+        sx: SHELF_WIDTH,
+        sy: spanSy,
+        sz: GAP_WIDTH + 0.02,
+        topY: spanTopY,
+        tiltX: cell.tiltX * 0.5,
+        tiltZ: cell.tiltZ * 0.5,
+        seedU: seedU + 0.33,
+        tint,
+        hasCornice: spanTopY < tierCeilingY - 0.25,
+        isConcrete: spanConcrete,
+      });
+
+      chunk.colliders.push({
+        minX: wx - SHELF_WIDTH * 0.5,
+        maxX: wx + SHELF_WIDTH * 0.5,
+        minZ: spanZ - GAP_WIDTH * 0.5,
+        maxZ: spanZ + GAP_WIDTH * 0.5,
+        minY: tierBottomY,
+        topY: spanTopY,
+        surface: spanConcrete ? (cell.hasSandCap ? 'sand' : 'concrete') : 'wood',
+      });
+    }
+
+    if (cell.connectPosX || cell.bridgePosXTargetY !== undefined) {
+      const nxCell = this.sampleCellRaw(gx + 1, gz, tier);
+      const targetY =
+        cell.bridgePosXTargetY !== undefined ? cell.bridgePosXTargetY : nxCell.topY;
+      const spanTopY =
+        Math.abs(cell.topY - targetY) > 0.45
+          ? (cell.topY + targetY) * 0.5
+          : Math.min(cell.topY, targetY);
+      const spanSy = Math.max(6.0, spanTopY - tierBottomY);
+      const spanX = wx + GRID_PITCH * 0.5;
+      const spanConcrete = cell.isConcrete || nxCell.isConcrete;
+      chunk.shelfBoxes.push({
+        x: spanX,
+        y: spanTopY - spanSy * 0.5,
+        z: wz,
+        sx: GAP_WIDTH + 0.02,
+        sy: spanSy,
+        sz: SHELF_WIDTH,
+        topY: spanTopY,
+        tiltX: cell.tiltX * 0.5,
+        tiltZ: cell.tiltZ * 0.5,
+        seedU: seedU + 0.33,
+        tint,
+        hasCornice: spanTopY < tierCeilingY - 0.25,
+        isConcrete: spanConcrete,
+      });
+
+      chunk.colliders.push({
+        minX: spanX - GAP_WIDTH * 0.5,
+        maxX: spanX + GAP_WIDTH * 0.5,
+        minZ: wz - SHELF_WIDTH * 0.5,
+        maxZ: wz + SHELF_WIDTH * 0.5,
+        minY: tierBottomY,
+        topY: spanTopY,
+        surface: spanConcrete ? (cell.hasSandCap ? 'sand' : 'concrete') : 'wood',
+      });
+    }
+
+    // 3D Wind-Rippled Sand Drifts piled atop concrete/border shelves!
+    if (cell.hasSandCap) {
+      const driftCount = 1 + Math.floor(hash2i(gx, gz, tierSeed + 5101) * 2);
+      for (let d = 0; d < driftCount; d++) {
+        const dx = (hash3i(gx, d, gz, 5113) - 0.5) * 0.46;
+        const dz = (hash3i(gx, d, gz, 5147) - 0.5) * 0.46;
+        chunk.sandDrifts.push({
+          x: wx + dx,
+          y: cell.topY - 0.015,
+          z: wz + dz,
+          sx: 0.48 + hash3i(gx, d, gz, 5171) * 0.42,
+          sy: 0.08 + hash3i(gx, d, gz, 5189) * 0.14,
+          sz: 0.46 + hash3i(gx, d, gz, 5209) * 0.44,
+          rotY: hash3i(gx, d, gz, 5231) * Math.PI * 2,
+        });
+      }
+    }
+
+    // Vertical Cascading Sand Streams pouring from ceiling fractures onto concrete stacks!
+    if (cell.hasSandStream) {
+      const streamH = Math.max(4.5, tierCeilingY - cell.topY);
+      chunk.sandStreams.push({
+        x: wx + (hash2i(gx, gz, 5303) - 0.5) * 0.35,
+        y: cell.topY + streamH * 0.5,
+        z: wz + (hash2i(gx, gz, 5323) - 0.5) * 0.35,
+        width: 0.38 + hash2i(gx, gz, 5347) * 0.34,
+        height: streamH,
+        rotY: hash2i(gx, gz, 5381) * Math.PI,
+        phase: hash2i(gx, gz, 5399) * 10.0,
+      });
+      // Always form a taller sand cone right where the sand cascade lands!
+      chunk.sandDrifts.push({
+        x: wx,
+        y: cell.topY - 0.02,
+        z: wz,
+        sx: 0.84,
+        sy: 0.26,
+        sz: 0.84,
+        rotY: 0,
+      });
+    }
+
+    // Intertwined Gnarled Root-Tendril Arches bridging wood & cracked concrete at the frontier!
+    if (cell.hasIntertwinedTendril) {
+      const alongX = hash2i(gx, gz, tierSeed + 5417) > 0.5;
+      const nx = alongX ? gx + 1 : gx;
+      const nz = alongX ? gz : gz + 1;
+      const neighbor = this.sampleCellRaw(nx, nz, tier);
+      if (neighbor.exists && !neighbor.reachesCeiling && Math.abs(neighbor.topY - cell.topY) < 4.5) {
+        const midX = (wx + nx * GRID_PITCH) * 0.5;
+        const midZ = (wz + nz * GRID_PITCH) * 0.5;
+        const midY = (cell.topY + neighbor.topY) * 0.5 - 0.18;
+        const dy = neighbor.topY - cell.topY;
+        const pitchAng = Math.atan2(dy, GRID_PITCH);
+        const strands = 2 + Math.floor(hash2i(gx, gz, tierSeed + 5441) * 2);
+
+        for (let st = 0; st < strands; st++) {
+          const lateral = (st - (strands - 1) * 0.5) * 0.24;
+          const sag = -0.10 - hash3i(gx, st, gz, 5471) * 0.28;
+          chunk.rootTendrils.push({
+            x: midX + (alongX ? 0 : lateral),
+            y: midY + sag,
+            z: midZ + (alongX ? lateral : 0),
+            len: Math.hypot(GRID_PITCH, dy) + 0.35,
+            thick: 0.08 + hash3i(gx, st, gz, 5483) * 0.075,
+            rotX: (hash3i(gx, st, gz, 5501) - 0.5) * 0.22,
+            rotY: (alongX ? 0 : Math.PI / 2) + (hash3i(gx, st, gz, 5519) - 0.5) * 0.18,
+            rotZ: pitchAng + (hash3i(gx, st, gz, 5531) - 0.5) * 0.14,
+          });
+        }
+      }
+    }
+
+    if (cell.hasLamp) {
+      const offX = (hash2i(gx, gz, tierSeed + 17) - 0.5) * 0.36;
+      const offZ = (hash2i(gx, gz, tierSeed + 29) - 0.5) * 0.36;
+      chunk.lamps.push({
+        x: wx + offX,
+        y: cell.topY,
+        z: wz + offZ,
+        intensity: cell.isConcrete ? 2.35 : 2.75,
+        unstable: cell.lampUnstable,
+        phase: hash2i(gx, gz, tierSeed + 91) * 20.0,
+        coldConcrete: cell.isConcrete,
+      });
+    }
+
+    if (cell.hasBookStack) {
+      const stackCount = 2 + Math.floor(hash2i(gx, gz, tierSeed + 61) * 4);
+      const baseX = wx + (hash2i(gx, gz, tierSeed + 67) - 0.5) * 0.44;
+      const baseZ = wz + (hash2i(gx, gz, tierSeed + 73) - 0.5) * 0.44;
+      const toppled =
+        cell.isConcrete ||
+        (cell.sector === 'sunken_ruin' && hash2i(gx, gz, tierSeed + 79) > 0.55);
+
+      for (let s = 0; s < stackCount; s++) {
+        chunk.bookStacks.push({
+          x: baseX + (hash3i(gx, s, gz, 11) - 0.5) * (toppled ? 0.30 : 0.06),
+          y: toppled ? cell.topY + 0.042 : cell.topY + 0.038 + s * 0.076,
+          z: baseZ + (hash3i(gx, s, gz, 19) - 0.5) * (toppled ? 0.30 : 0.06),
+          rotY: hash3i(gx, s, gz, 23) * Math.PI,
+          rotZ: toppled && s >= stackCount - 2 ? 0.32 : 0,
+          scale: 0.85 + hash3i(gx, s, gz, 31) * 0.32,
+          colorIdx: cell.isConcrete ? 6 + (s % 2) : Math.floor(hash3i(gx, s, gz, 37) * 6),
+        });
+      }
+    }
+
+    for (let p = 0; p < cell.scatteredPages; p++) {
+      chunk.pages.push({
+        x: wx + (hash3i(gx, p, gz, 311) - 0.5) * 0.68,
+        y: cell.topY + 0.008 + p * 0.003,
+        z: wz + (hash3i(gx, p, gz, 317) - 0.5) * 0.68,
+        rotY: hash3i(gx, p, gz, 331) * Math.PI * 2,
+      });
+    }
+
+    if (cell.plaqueVariant >= 0) {
+      const totalLore = PLAQUE_INSCRIPTIONS.length;
+      const loreIdx =
+        Math.floor(hash2i(gx + tier * 31, gz - tier * 19, tierSeed + 4241) * totalLore) % totalLore;
+      const [codeText, subText] = PLAQUE_INSCRIPTIONS[loreIdx];
+      const texVariant = loreIdx % this.textures.plaqueMaps.length;
+      chunk.plaques.push({
+        x: wx,
+        y: cell.topY,
+        z: wz,
+        rotY: Math.floor(hash2i(gx, gz, 515) * 4) * (Math.PI / 2),
+        variant: texVariant,
+        codeText,
+        subText,
+      });
+    }
+  }
+
+  private generateChunk(cx: number, cz: number, tier: number): ChunkData {
     const chunk: ChunkData = {
       cx,
       cz,
-      key,
+      tier,
+      key: `${cx},${cz},${tier}`,
       colliders: [],
       shelfBoxes: [],
+      sandDrifts: [],
+      sandStreams: [],
+      rootTendrils: [],
       lamps: [],
       bookStacks: [],
       pages: [],
@@ -1385,214 +2420,58 @@ export class WorldGenerator {
 
     for (let lx = 0; lx < CHUNK_CELLS; lx++) {
       for (let lz = 0; lz < CHUNK_CELLS; lz++) {
-        const gx = startGX + lx;
-        const gz = startGZ + lz;
-        const cell = this.getCellWithConnections(gx, gz);
-        if (!cell.exists) continue;
-
-        const wx = gx * GRID_PITCH;
-        const wz = gz * GRID_PITCH;
-        const sy = Math.max(8.0, cell.topY - UPPER_TIER_BOTTOM_Y);
-
-        const seedU = hash2i(gx, gz, this.worldSeed + 41) * 5.0;
-        const tint = 0.78 + hash2i(gx, gz, this.worldSeed + 83) * 0.34;
-
-        chunk.shelfBoxes.push({
-          x: wx,
-          y: cell.topY - sy * 0.5,
-          z: wz,
-          sx: SHELF_WIDTH,
-          sy,
-          sz: SHELF_WIDTH,
-          topY: cell.topY,
-          tiltX: cell.tiltX,
-          tiltZ: cell.tiltZ,
-          seedU,
-          tint,
-          hasCornice: !cell.reachesCeiling,
-        });
-
-        chunk.colliders.push({
-          minX: wx - SHELF_WIDTH * 0.5,
-          maxX: wx + SHELF_WIDTH * 0.5,
-          minZ: wz - SHELF_WIDTH * 0.5,
-          maxZ: wz + SHELF_WIDTH * 0.5,
-          minY: UPPER_TIER_BOTTOM_Y,
-          topY: cell.topY,
-          surface: 'wood',
-        });
-
-        if (cell.connectPosZ) {
-          const nz = this.sampleCellRaw(gx, gz + 1);
-          const spanTopY = Math.min(cell.topY, nz.topY);
-          const spanSy = Math.max(8.0, spanTopY - UPPER_TIER_BOTTOM_Y);
-          const spanZ = wz + GRID_PITCH * 0.5;
-          chunk.shelfBoxes.push({
-            x: wx,
-            y: spanTopY - spanSy * 0.5,
-            z: spanZ,
-            sx: SHELF_WIDTH,
-            sy: spanSy,
-            sz: GAP_WIDTH + 0.02,
-            topY: spanTopY,
-            tiltX: cell.tiltX * 0.5,
-            tiltZ: cell.tiltZ * 0.5,
-            seedU: seedU + 0.33,
-            tint,
-            hasCornice: spanTopY < CEILING_Y - 0.25,
-          });
-
-          chunk.colliders.push({
-            minX: wx - SHELF_WIDTH * 0.5,
-            maxX: wx + SHELF_WIDTH * 0.5,
-            minZ: spanZ - GAP_WIDTH * 0.5,
-            maxZ: spanZ + GAP_WIDTH * 0.5,
-            minY: UPPER_TIER_BOTTOM_Y,
-            topY: spanTopY,
-            surface: 'wood',
-          });
-        }
-
-        if (cell.connectPosX) {
-          const nx = this.sampleCellRaw(gx + 1, gz);
-          const spanTopY = Math.min(cell.topY, nx.topY);
-          const spanSy = Math.max(8.0, spanTopY - UPPER_TIER_BOTTOM_Y);
-          const spanX = wx + GRID_PITCH * 0.5;
-          chunk.shelfBoxes.push({
-            x: spanX,
-            y: spanTopY - spanSy * 0.5,
-            z: wz,
-            sx: GAP_WIDTH + 0.02,
-            sy: spanSy,
-            sz: SHELF_WIDTH,
-            topY: spanTopY,
-            tiltX: cell.tiltX * 0.5,
-            tiltZ: cell.tiltZ * 0.5,
-            seedU: seedU + 0.33,
-            tint,
-            hasCornice: spanTopY < CEILING_Y - 0.25,
-          });
-
-          chunk.colliders.push({
-            minX: spanX - GAP_WIDTH * 0.5,
-            maxX: spanX + GAP_WIDTH * 0.5,
-            minZ: wz - SHELF_WIDTH * 0.5,
-            maxZ: wz + SHELF_WIDTH * 0.5,
-            minY: UPPER_TIER_BOTTOM_Y,
-            topY: spanTopY,
-            surface: 'wood',
-          });
-        }
-
-        if (cell.hasLamp) {
-          const offX = (hash2i(gx, gz, 17) - 0.5) * 0.36;
-          const offZ = (hash2i(gx, gz, 29) - 0.5) * 0.36;
-          chunk.lamps.push({
-            x: wx + offX,
-            y: cell.topY,
-            z: wz + offZ,
-            intensity: 2.65,
-            unstable: cell.lampUnstable,
-            phase: hash2i(gx, gz, 91) * 20.0,
-          });
-        }
-
-        if (cell.hasAbyssLamp) {
-          chunk.lamps.push({
-            x: wx + (cell.axis === 'Z' ? 0.60 : 0),
-            y: cell.abyssLampY,
-            z: wz + (cell.axis === 'X' ? 0.60 : 0),
-            intensity: 1.15,
-            unstable: true,
-            phase: hash2i(gx, gz, 97) * 20.0,
-          });
-        }
-
-        if (cell.hasBookStack) {
-          const stackCount = 2 + Math.floor(hash2i(gx, gz, 61) * 4);
-          const baseX = wx + (hash2i(gx, gz, 67) - 0.5) * 0.44;
-          const baseZ = wz + (hash2i(gx, gz, 73) - 0.5) * 0.44;
-          const toppled = cell.sector === 'sunken_ruin' && hash2i(gx, gz, 79) > 0.55;
-
-          for (let s = 0; s < stackCount; s++) {
-            chunk.bookStacks.push({
-              x: baseX + (hash3i(gx, s, gz, 11) - 0.5) * (toppled ? 0.26 : 0.06),
-              y: toppled ? cell.topY + 0.045 : cell.topY + 0.038 + s * 0.076,
-              z: baseZ + (hash3i(gx, s, gz, 19) - 0.5) * (toppled ? 0.26 : 0.06),
-              rotY: hash3i(gx, s, gz, 23) * Math.PI,
-              rotZ: toppled && s === stackCount - 1 ? 0.28 : 0,
-              scale: 0.85 + hash3i(gx, s, gz, 31) * 0.32,
-              colorIdx: Math.floor(hash3i(gx, s, gz, 37) * 6),
-            });
-          }
-        }
-
-        for (let p = 0; p < cell.scatteredPages; p++) {
-          chunk.pages.push({
-            x: wx + (hash3i(gx, p, gz, 311) - 0.5) * 0.68,
-            y: cell.topY + 0.008 + p * 0.003,
-            z: wz + (hash3i(gx, p, gz, 317) - 0.5) * 0.68,
-            rotY: hash3i(gx, p, gz, 331) * Math.PI * 2,
-          });
-        }
-
-        if (cell.plaqueVariant >= 0) {
-          const sgxP = gx + this.sectorOffsetX;
-          const sgzP = gz + this.sectorOffsetZ;
-          // Wide prime spatial hash across all 168 unique lore plaques!
-          const rawMix = Math.abs(
-            Math.imul(sgxP, 73856093) ^
-              Math.imul(sgzP, 19349663) ^
-              Math.imul(this.worldSeed & 0xffff, 83492791)
-          );
-          const inscrIdx = rawMix % PLAQUE_INSCRIPTIONS.length;
-          const [codeText, subText] = PLAQUE_INSCRIPTIONS[inscrIdx];
-          chunk.plaques.push({
-            x: wx + (cell.axis === 'Z' ? 0.35 : 0.0),
-            y: cell.topY,
-            z: wz + (cell.axis === 'X' ? 0.35 : 0.0),
-            rotY: hash2i(gx, gz, 613) * Math.PI * 2,
-            variant: inscrIdx % this.plaquePlateMeshes.length,
-            codeText,
-            subText,
-          });
-        }
+        this.appendTierCellToChunk(chunk, startGX + lx, startGZ + lz, tier);
       }
     }
 
     return chunk;
   }
 
-  public updateAroundPlayer(playerX: number, playerZ: number, force = false): void {
-    this.ceilingMesh.position.x = playerX;
-    this.ceilingMesh.position.z = playerZ;
-    this.refreshCeilingBeams(playerX, playerZ);
+  public updateAroundPlayer(playerX: number, playerYOrZ: number, maybeZ?: number | boolean, maybeForce = false): void {
+    let playerY = 0;
+    let playerZ: number;
+    let force = false;
+    if (typeof maybeZ === 'number') {
+      playerY = playerYOrZ;
+      playerZ = maybeZ;
+      force = maybeForce;
+    } else {
+      playerZ = playerYOrZ;
+      force = Boolean(maybeZ);
+    }
 
-    if (this.horizonAnchor.distanceTo(new THREE.Vector2(playerX, playerZ)) > 32 || force) {
-      this.refreshHorizonSkyline(playerX, playerZ);
-    }
-    if (this.lowerHallAnchor.distanceTo(new THREE.Vector2(playerX, playerZ)) > 18 || force) {
-      this.refreshLowerLibraryHall(playerX, playerZ);
-    }
+    const centerTier = getTierIndexAtY(playerY);
+    this.entranceGroup.visible = !this.isAlternateAbyssRealm && Math.abs(centerTier) <= 1;
+
+    this.refreshCeilingsAroundPlayer(playerX, centerTier, playerZ, force);
 
     const cx = Math.floor(playerX / (CHUNK_CELLS * GRID_PITCH));
     const cz = Math.floor(playerZ / (CHUNK_CELLS * GRID_PITCH));
 
-    if (!force && cx === this.lastCenterChunkX && cz === this.lastCenterChunkZ) {
+    if (
+      !force &&
+      cx === this.lastCenterChunkX &&
+      cz === this.lastCenterChunkZ &&
+      centerTier === this.lastCenterTier
+    ) {
       return;
     }
     this.lastCenterChunkX = cx;
     this.lastCenterChunkZ = cz;
+    this.lastCenterTier = centerTier;
 
     const neededKeys = new Set<string>();
-    for (let dx = -ACTIVE_RADIUS; dx <= ACTIVE_RADIUS; dx++) {
-      for (let dz = -ACTIVE_RADIUS; dz <= ACTIVE_RADIUS; dz++) {
-        const ncx = cx + dx;
-        const ncz = cz + dz;
-        const key = `${ncx},${ncz}`;
-        neededKeys.add(key);
-        if (!this.chunks.has(key)) {
-          this.chunks.set(key, this.generateChunk(ncx, ncz));
+    for (let dt = -1; dt <= 1; dt++) {
+      const t = centerTier + dt;
+      for (let dx = -ACTIVE_RADIUS; dx <= ACTIVE_RADIUS; dx++) {
+        for (let dz = -ACTIVE_RADIUS; dz <= ACTIVE_RADIUS; dz++) {
+          const ncx = cx + dx;
+          const ncz = cz + dz;
+          const key = `${ncx},${ncz},${t}`;
+          neededKeys.add(key);
+          if (!this.chunks.has(key)) {
+            this.chunks.set(key, this.generateChunk(ncx, ncz, t));
+          }
         }
       }
     }
@@ -1615,12 +2494,25 @@ export class WorldGenerator {
       new THREE.Color('#232e20'),
       new THREE.Color('#4f3e29'),
       new THREE.Color('#291f24'),
+      new THREE.Color('#6b665b'), // Rotting ash-grey Desolation tome
+      new THREE.Color('#807868'), // Sand-crusted decayed volume
     ];
+    const emeraldShadeColor = new THREE.Color('#194d30');
+    const concreteShadeColor = new THREE.Color('#5a625e');
 
     let shelfIdx = 0;
     let capIdx = 0;
     let corniceIdx = 0;
     let pilasterIdx = 0;
+
+    let dShelfIdx = 0;
+    let dCapIdx = 0;
+    let dCorniceIdx = 0;
+    let dPilasterIdx = 0;
+
+    let tendrilIdx = 0;
+    let driftIdx = 0;
+    let streamIdx = 0;
     let lampIdx = 0;
     let folioIdx = 0;
     let pageIdx = 0;
@@ -1629,73 +2521,152 @@ export class WorldGenerator {
 
     const maxShelves = this.shelfBodyInst.instanceMatrix.count;
     const maxPilasters = this.shelfPilasterInst.instanceMatrix.count;
+    const maxDesolShelves = this.desolShelfBodyInst.instanceMatrix.count;
+    const maxDesolPilasters = this.desolPilasterInst.instanceMatrix.count;
+    const maxTendrils = this.rootTendrilInst.instanceMatrix.count;
+    const maxDrifts = this.sandDriftInst.instanceMatrix.count;
+    const maxStreams = this.sandStreamInst.instanceMatrix.count;
     const maxLamps = this.lampBaseInst.instanceMatrix.count;
     const maxFolios = this.folioInst.instanceMatrix.count;
     const maxPages = this.pageInst.instanceMatrix.count;
     const maxPlaques = this.plaqueStandInst.instanceMatrix.count;
+
     const metaArray = this.shelfInstanceMetaAttr.array as Float32Array;
+    const dMetaArray = this.desolInstanceMetaAttr.array as Float32Array;
 
     this.activeLamps = [];
     this.activePlaques = [];
 
     for (const chunk of this.chunks.values()) {
       for (const sb of chunk.shelfBoxes) {
-        if (shelfIdx >= maxShelves) break;
-
-        // Top-pivoted transform so shelfBodyInst, shelfTopCapInst, shelfCorniceInst & pilasters NEVER drift sideways!
         const bodyHalfDrop = sb.sy * 0.5 + 0.04;
         const bodyPivotX = sb.x + Math.sin(sb.tiltZ) * bodyHalfDrop;
         const bodyPivotZ = sb.z - Math.sin(sb.tiltX) * bodyHalfDrop;
 
-        dummy.position.set(bodyPivotX, sb.topY - bodyHalfDrop, bodyPivotZ);
-        dummy.rotation.set(sb.tiltX, 0, sb.tiltZ);
-        dummy.scale.set(sb.sx - 0.05, sb.sy, sb.sz - 0.05);
+        if (sb.isConcrete) {
+          if (dShelfIdx >= maxDesolShelves) continue;
+
+          dummy.position.set(bodyPivotX, sb.topY - bodyHalfDrop, bodyPivotZ);
+          dummy.rotation.set(sb.tiltX, 0, sb.tiltZ);
+          dummy.scale.set(sb.sx - 0.04, sb.sy, sb.sz - 0.04);
+          dummy.updateMatrix();
+          this.desolShelfBodyInst.setMatrixAt(dShelfIdx, dummy.matrix);
+
+          dMetaArray[dShelfIdx * 4 + 0] = sb.topY;
+          dMetaArray[dShelfIdx * 4 + 1] = sb.seedU;
+          dMetaArray[dShelfIdx * 4 + 2] = sb.tint;
+          dMetaArray[dShelfIdx * 4 + 3] = 1;
+          dShelfIdx++;
+
+          if (dCapIdx < maxDesolShelves) {
+            dummy.position.set(sb.x, sb.topY - 0.045, sb.z);
+            dummy.rotation.set(sb.tiltX, 0, sb.tiltZ);
+            dummy.scale.set(sb.sx + 0.04, 0.09, sb.sz + 0.04);
+            dummy.updateMatrix();
+            this.desolTopCapInst.setMatrixAt(dCapIdx++, dummy.matrix);
+          }
+
+          if (sb.hasCornice && dCorniceIdx < maxDesolShelves) {
+            dummy.position.set(sb.x, sb.topY - 0.14, sb.z);
+            dummy.rotation.set(sb.tiltX, 0, sb.tiltZ);
+            dummy.scale.set(sb.sx + 0.13, 0.16, sb.sz + 0.13);
+            dummy.updateMatrix();
+            this.desolCorniceInst.setMatrixAt(dCorniceIdx++, dummy.matrix);
+          }
+
+          if (dPilasterIdx + 2 <= maxDesolPilasters && sb.sx >= 1.05 && sb.sz >= 1.05) {
+            const pilH = Math.min(sb.sy - 0.2, 28.0);
+            const pilHalfDrop = pilH * 0.5 + 0.15;
+            const pilPivotX = sb.x + Math.sin(sb.tiltZ) * pilHalfDrop;
+            const pilPivotZ = sb.z - Math.sin(sb.tiltX) * pilHalfDrop;
+
+            dummy.rotation.set(sb.tiltX, 0, sb.tiltZ);
+            dummy.position.set(pilPivotX, sb.topY - pilHalfDrop, pilPivotZ - sb.sz * 0.5 + 0.04);
+            dummy.scale.set(sb.sx + 0.06, pilH, 0.13);
+            dummy.updateMatrix();
+            this.desolPilasterInst.setMatrixAt(dPilasterIdx++, dummy.matrix);
+
+            dummy.position.set(pilPivotX, sb.topY - pilHalfDrop, pilPivotZ + sb.sz * 0.5 - 0.04);
+            dummy.scale.set(sb.sx + 0.06, pilH, 0.13);
+            dummy.updateMatrix();
+            this.desolPilasterInst.setMatrixAt(dPilasterIdx++, dummy.matrix);
+          }
+        } else {
+          if (shelfIdx >= maxShelves) continue;
+
+          dummy.position.set(bodyPivotX, sb.topY - bodyHalfDrop, bodyPivotZ);
+          dummy.rotation.set(sb.tiltX, 0, sb.tiltZ);
+          dummy.scale.set(sb.sx - 0.05, sb.sy, sb.sz - 0.05);
+          dummy.updateMatrix();
+          this.shelfBodyInst.setMatrixAt(shelfIdx, dummy.matrix);
+
+          metaArray[shelfIdx * 4 + 0] = sb.topY;
+          metaArray[shelfIdx * 4 + 1] = sb.seedU;
+          metaArray[shelfIdx * 4 + 2] = sb.tint;
+          metaArray[shelfIdx * 4 + 3] = 0;
+          shelfIdx++;
+
+          if (capIdx < maxShelves) {
+            dummy.position.set(sb.x, sb.topY - 0.035, sb.z);
+            dummy.rotation.set(sb.tiltX, 0, sb.tiltZ);
+            dummy.scale.set(sb.sx + 0.02, 0.07, sb.sz + 0.02);
+            dummy.updateMatrix();
+            this.shelfTopCapInst.setMatrixAt(capIdx++, dummy.matrix);
+          }
+
+          if (sb.hasCornice && corniceIdx < maxShelves) {
+            dummy.position.set(sb.x, sb.topY - 0.12, sb.z);
+            dummy.rotation.set(sb.tiltX, 0, sb.tiltZ);
+            dummy.scale.set(sb.sx + 0.11, 0.14, sb.sz + 0.11);
+            dummy.updateMatrix();
+            this.shelfCorniceInst.setMatrixAt(corniceIdx++, dummy.matrix);
+          }
+
+          if (pilasterIdx + 2 <= maxPilasters && sb.sx >= 1.05 && sb.sz >= 1.05) {
+            const pilH = Math.min(sb.sy - 0.2, 28.0);
+            const pilHalfDrop = pilH * 0.5 + 0.15;
+            const pilPivotX = sb.x + Math.sin(sb.tiltZ) * pilHalfDrop;
+            const pilPivotZ = sb.z - Math.sin(sb.tiltX) * pilHalfDrop;
+
+            dummy.rotation.set(sb.tiltX, 0, sb.tiltZ);
+            dummy.position.set(pilPivotX, sb.topY - pilHalfDrop, pilPivotZ - sb.sz * 0.5 + 0.04);
+            dummy.scale.set(sb.sx + 0.04, pilH, 0.11);
+            dummy.updateMatrix();
+            this.shelfPilasterInst.setMatrixAt(pilasterIdx++, dummy.matrix);
+
+            dummy.position.set(pilPivotX, sb.topY - pilHalfDrop, pilPivotZ + sb.sz * 0.5 - 0.04);
+            dummy.scale.set(sb.sx + 0.04, pilH, 0.11);
+            dummy.updateMatrix();
+            this.shelfPilasterInst.setMatrixAt(pilasterIdx++, dummy.matrix);
+          }
+        }
+      }
+
+      for (const td of chunk.rootTendrils) {
+        if (tendrilIdx >= maxTendrils) break;
+        dummy.position.set(td.x, td.y, td.z);
+        dummy.rotation.set(td.rotX, td.rotY, td.rotZ);
+        dummy.scale.set(td.len, td.thick, td.thick);
         dummy.updateMatrix();
-        this.shelfBodyInst.setMatrixAt(shelfIdx, dummy.matrix);
+        this.rootTendrilInst.setMatrixAt(tendrilIdx++, dummy.matrix);
+      }
 
-        metaArray[shelfIdx * 4 + 0] = sb.topY;
-        metaArray[shelfIdx * 4 + 1] = sb.seedU;
-        metaArray[shelfIdx * 4 + 2] = sb.tint;
-        metaArray[shelfIdx * 4 + 3] = 0;
-        shelfIdx++;
+      for (const sd of chunk.sandDrifts) {
+        if (driftIdx >= maxDrifts) break;
+        dummy.position.set(sd.x, sd.y, sd.z);
+        dummy.rotation.set(0, sd.rotY, 0);
+        dummy.scale.set(sd.sx, sd.sy, sd.sz);
+        dummy.updateMatrix();
+        this.sandDriftInst.setMatrixAt(driftIdx++, dummy.matrix);
+      }
 
-        // Solid weathered oak top plank cap
-        if (capIdx < maxShelves) {
-          dummy.position.set(sb.x, sb.topY - 0.035, sb.z);
-          dummy.rotation.set(sb.tiltX, 0, sb.tiltZ);
-          dummy.scale.set(sb.sx + 0.02, 0.07, sb.sz + 0.02);
-          dummy.updateMatrix();
-          this.shelfTopCapInst.setMatrixAt(capIdx++, dummy.matrix);
-        }
-
-        // Protruding 3D molded crown cornice
-        if (sb.hasCornice && corniceIdx < maxShelves) {
-          dummy.position.set(sb.x, sb.topY - 0.12, sb.z);
-          dummy.rotation.set(sb.tiltX, 0, sb.tiltZ);
-          dummy.scale.set(sb.sx + 0.11, 0.14, sb.sz + 0.11);
-          dummy.updateMatrix();
-          this.shelfCorniceInst.setMatrixAt(corniceIdx++, dummy.matrix);
-        }
-
-        // 3D Vertical Corner Pilaster Strips (top-pivoted cleanly with the shelf!)
-        if (pilasterIdx + 2 <= maxPilasters && sb.sx >= 1.05 && sb.sz >= 1.05) {
-          const pilH = Math.min(sb.sy - 0.2, 26.0);
-          const pilHalfDrop = pilH * 0.5 + 0.15;
-          const pilPivotX = sb.x + Math.sin(sb.tiltZ) * pilHalfDrop;
-          const pilPivotZ = sb.z - Math.sin(sb.tiltX) * pilHalfDrop;
-
-          dummy.rotation.set(sb.tiltX, 0, sb.tiltZ);
-
-          dummy.position.set(pilPivotX, sb.topY - pilHalfDrop, pilPivotZ - sb.sz * 0.5 + 0.04);
-          dummy.scale.set(sb.sx + 0.04, pilH, 0.11);
-          dummy.updateMatrix();
-          this.shelfPilasterInst.setMatrixAt(pilasterIdx++, dummy.matrix);
-
-          dummy.position.set(pilPivotX, sb.topY - pilHalfDrop, pilPivotZ + sb.sz * 0.5 - 0.04);
-          dummy.scale.set(sb.sx + 0.04, pilH, 0.11);
-          dummy.updateMatrix();
-          this.shelfPilasterInst.setMatrixAt(pilasterIdx++, dummy.matrix);
-        }
+      for (const ss of chunk.sandStreams) {
+        if (streamIdx >= maxStreams) break;
+        dummy.position.set(ss.x, ss.y, ss.z);
+        dummy.rotation.set(0, ss.rotY, 0);
+        dummy.scale.set(ss.width, ss.height, 1);
+        dummy.updateMatrix();
+        this.sandStreamInst.setMatrixAt(streamIdx++, dummy.matrix);
       }
 
       for (const lp of chunk.lamps) {
@@ -1712,6 +2683,10 @@ export class WorldGenerator {
         dummy.position.set(lp.x, lp.y + 0.25, lp.z);
         dummy.updateMatrix();
         this.lampShadeInst.setMatrixAt(lampIdx, dummy.matrix);
+        this.lampShadeInst.setColorAt(
+          lampIdx,
+          lp.coldConcrete ? concreteShadeColor : emeraldShadeColor
+        );
 
         dummy.position.set(lp.x, lp.y + 0.21, lp.z);
         dummy.updateMatrix();
@@ -1770,12 +2745,30 @@ export class WorldGenerator {
 
     this.shelfTopCapInst.count = capIdx;
     this.shelfTopCapInst.instanceMatrix.needsUpdate = true;
-
     this.shelfCorniceInst.count = corniceIdx;
     this.shelfCorniceInst.instanceMatrix.needsUpdate = true;
-
     this.shelfPilasterInst.count = pilasterIdx;
     this.shelfPilasterInst.instanceMatrix.needsUpdate = true;
+
+    this.desolShelfBodyInst.count = dShelfIdx;
+    this.desolShelfBodyInst.instanceMatrix.needsUpdate = true;
+    this.desolInstanceMetaAttr.needsUpdate = true;
+
+    this.desolTopCapInst.count = dCapIdx;
+    this.desolTopCapInst.instanceMatrix.needsUpdate = true;
+    this.desolCorniceInst.count = dCorniceIdx;
+    this.desolCorniceInst.instanceMatrix.needsUpdate = true;
+    this.desolPilasterInst.count = dPilasterIdx;
+    this.desolPilasterInst.instanceMatrix.needsUpdate = true;
+
+    this.rootTendrilInst.count = tendrilIdx;
+    this.rootTendrilInst.instanceMatrix.needsUpdate = true;
+
+    this.sandDriftInst.count = driftIdx;
+    this.sandDriftInst.instanceMatrix.needsUpdate = true;
+
+    this.sandStreamInst.count = streamIdx;
+    this.sandStreamInst.instanceMatrix.needsUpdate = true;
 
     this.lampBaseInst.count = lampIdx;
     this.lampShadeInst.count = lampIdx;
@@ -1783,6 +2776,7 @@ export class WorldGenerator {
     this.lampHaloInst.count = lampIdx;
     this.lampBaseInst.instanceMatrix.needsUpdate = true;
     this.lampShadeInst.instanceMatrix.needsUpdate = true;
+    if (this.lampShadeInst.instanceColor) this.lampShadeInst.instanceColor.needsUpdate = true;
     this.lampBulbInst.instanceMatrix.needsUpdate = true;
     this.lampHaloInst.instanceMatrix.needsUpdate = true;
 
@@ -1801,9 +2795,23 @@ export class WorldGenerator {
     });
   }
 
-  public updatePerFrame(camera: THREE.Camera, time: number): number {
+  public updatePerFrame(camera: THREE.Camera, time: number, dt = 0.016): number {
     const camPos = camera.position;
     this.fogUniforms.uCameraPos.value.copy(camPos);
+    this.sandStreamTimeUniform.value = time;
+
+    // Smoothly blend fog colors between warm sepia Archive & dusty ash Concrete Desolation!
+    const desolBlend = this.getDesolationFactorAtWorldPos(camPos.x, camPos.y, camPos.z);
+    this.fogUniforms.uFogNearColor.value.lerpColors(this.warmFogNear, this.coldFogNear, desolBlend);
+    this.fogUniforms.uFogHorizonColor.value.lerpColors(this.warmFogHorizon, this.coldFogHorizon, desolBlend);
+    this.fogUniforms.uFogAbyssColor.value.lerpColors(this.warmFogAbyss, this.coldFogAbyss, desolBlend);
+
+    if (this.disturbedLampTimer > 0) {
+      this.disturbedLampTimer = Math.max(0, this.disturbedLampTimer - dt);
+      if (this.disturbedLampTimer <= 0) {
+        this.disturbedLampIndex = -1;
+      }
+    }
 
     const dummy = new THREE.Object3D();
     for (let i = 0; i < this.activeLamps.length; i++) {
@@ -1812,7 +2820,10 @@ export class WorldGenerator {
       dummy.quaternion.copy(camera.quaternion);
 
       let flicker = 0.95 + Math.sin(time * 3.2 + lp.phase) * 0.05;
-      if (lp.unstable) {
+      if (i === this.disturbedLampIndex && this.disturbedLampTimer > 0) {
+        const sputter = Math.sin(time * 47.0) * Math.cos(time * 19.0);
+        flicker = sputter > 0.35 ? 0.35 : 0.06;
+      } else if (lp.unstable) {
         const glitch = Math.sin(time * 23.0 + lp.phase * 3.1) * Math.sin(time * 7.3 + lp.phase);
         if (glitch > 0.72) flicker = 0.22;
       }
@@ -1824,22 +2835,26 @@ export class WorldGenerator {
       this.lampHaloInst.instanceMatrix.needsUpdate = true;
     }
 
-    const scored = this.activeLamps.map((lp) => {
+    const scored = this.activeLamps.map((lp, idx) => {
       const dx = lp.x - camPos.x;
       const dy = lp.y - camPos.y;
       const dz = lp.z - camPos.z;
-      return { lp, d2: dx * dx + dy * dy + dz * dz };
+      return { lp, idx, d2: dx * dx + dy * dy + dz * dz };
     });
     scored.sort((a, b) => a.d2 - b.d2);
 
     for (let i = 0; i < this.lampLights.length; i++) {
       const light = this.lampLights[i];
-      if (i < scored.length && scored[i].d2 < 32 * 32) {
-        const { lp, d2 } = scored[i];
+      if (i < scored.length && scored[i].d2 < 34 * 34) {
+        const { lp, idx, d2 } = scored[i];
         light.position.set(lp.x, lp.y + 0.34, lp.z);
-        const fade = 1.0 - Math.min(1.0, Math.sqrt(d2) / 32.0);
+        light.color.setHex(lp.coldConcrete ? 0xd2d8d2 : 0xe8b878);
+        const fade = 1.0 - Math.min(1.0, Math.sqrt(d2) / 34.0);
         let flicker = 0.96 + 0.04 * Math.sin(time * 5.1 + lp.phase);
-        if (lp.unstable) {
+        if (idx === this.disturbedLampIndex && this.disturbedLampTimer > 0) {
+          const sputter = Math.sin(time * 47.0) * Math.cos(time * 19.0);
+          flicker = sputter > 0.35 ? 0.3 : 0.04;
+        } else if (lp.unstable) {
           const g = Math.sin(time * 23.0 + lp.phase * 3.1) * Math.sin(time * 7.3 + lp.phase);
           if (g > 0.72) flicker = 0.15;
         }
@@ -1852,29 +2867,44 @@ export class WorldGenerator {
     return scored.length > 0 ? Math.sqrt(scored[0].d2) : 999;
   }
 
-  public queryNearbyColliders(x: number, z: number, out: AABBCollider[]): void {
+  public queryNearbyColliders(x: number, z: number, out: AABBCollider[], radius = 2.8): void {
     out.length = 0;
 
     if (!this.isAlternateAbyssRealm) {
       for (let i = 0; i < this.entranceColliders.length; i++) {
         const c = this.entranceColliders[i];
-        if (x + 3.5 >= c.minX && x - 3.5 <= c.maxX && z + 3.5 >= c.minZ && z - 3.5 <= c.maxZ) {
+        if (
+          x + radius + 0.7 >= c.minX &&
+          x - radius - 0.7 <= c.maxX &&
+          z + radius + 0.7 >= c.minZ &&
+          z - radius - 0.7 <= c.maxZ
+        ) {
           out.push(c);
         }
       }
     }
 
-    const cx = Math.floor(x / (CHUNK_CELLS * GRID_PITCH));
-    const cz = Math.floor(z / (CHUNK_CELLS * GRID_PITCH));
+    const chunkSpan = CHUNK_CELLS * GRID_PITCH;
+    const minCX = Math.floor((x - radius) / chunkSpan);
+    const maxCX = Math.floor((x + radius) / chunkSpan);
+    const minCZ = Math.floor((z - radius) / chunkSpan);
+    const maxCZ = Math.floor((z + radius) / chunkSpan);
 
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dz = -1; dz <= 1; dz++) {
-        const chunk = this.chunks.get(`${cx + dx},${cz + dz}`);
-        if (!chunk) continue;
-        for (let i = 0; i < chunk.colliders.length; i++) {
-          const c = chunk.colliders[i];
-          if (x + 2.8 >= c.minX && x - 2.8 <= c.maxX && z + 2.8 >= c.minZ && z - 2.8 <= c.maxZ) {
-            out.push(c);
+    for (let t = this.lastCenterTier - 1; t <= this.lastCenterTier + 1; t++) {
+      for (let cx = minCX; cx <= maxCX; cx++) {
+        for (let cz = minCZ; cz <= maxCZ; cz++) {
+          const chunk = this.chunks.get(`${cx},${cz},${t}`);
+          if (!chunk) continue;
+          for (let i = 0; i < chunk.colliders.length; i++) {
+            const c = chunk.colliders[i];
+            if (
+              x + radius >= c.minX &&
+              x - radius <= c.maxX &&
+              z + radius >= c.minZ &&
+              z - radius <= c.maxZ
+            ) {
+              out.push(c);
+            }
           }
         }
       }

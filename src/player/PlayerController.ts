@@ -1,11 +1,10 @@
 import * as THREE from 'three';
 import {
   AABBCollider,
-  CEILING_Y,
-  UPPER_TIER_BOTTOM_Y,
+  getTierIndexAtY,
   WorldGenerator,
 } from '../world/WorldGenerator';
-import { AudioEngine, SurfaceMaterial } from '../audio/AudioEngine';
+import { AudioEngine, RemotePlayerSoundKind, SurfaceMaterial } from '../audio/AudioEngine';
 
 export type DreamPhase =
   | 'normal'
@@ -14,6 +13,18 @@ export type DreamPhase =
   | 'mantling'
   | 'falling_chasm'
   | 'dead_blackout';
+
+export type PlayerAnimState =
+  | 'idle'
+  | 'walk'
+  | 'sprint'
+  | 'crouch'
+  | 'slide'
+  | 'jump'
+  | 'fall'
+  | 'wallrun_horiz'
+  | 'wallrun_vert'
+  | 'mantle';
 
 const STAND_EYE_HEIGHT = 1.70;
 const CROUCH_EYE_HEIGHT = 1.04;
@@ -29,11 +40,12 @@ const SPRINT_SPEED = 6.85;
 const GRAVITY = 20.5;
 const JUMP_VELOCITY = 7.35;
 
-// Automatic landing shock-absorption squat thresholds (NO roll on narrow shelves!)
+// Automatic landing shock-absorption squat thresholds & Fatal Fall Height!
 const MIN_SQUAT_DROP = 1.75; // meters — drops below this only have tiny normal foot settle
-const MAX_SQUAT_DROP = 7.80; // meters — drops at or above this clamp to max squat!
+const MAX_SQUAT_DROP = 11.5; // meters — drops approaching fatal height compress knees deeply!
 const MIN_SQUAT_DIP = 0.26;  // minimum knee-bend camera compression (m)
-const MAX_SQUAT_DIP = 0.72;  // maximum knee-bend camera compression (m)
+const MAX_SQUAT_DIP = 0.78;  // maximum knee-bend camera compression (m)
+export const FATAL_FALL_HEIGHT = 13.8; // meters — falls from >= 13.8m are fatal!
 
 interface WallCandidate {
   collider: AABBCollider;
@@ -57,7 +69,7 @@ export class PlayerController {
   public maxDistanceMeters = 0;
   public cycleCount = 1;
 
-  private camera: THREE.PerspectiveCamera;
+  public readonly camera: THREE.PerspectiveCamera;
   private world: WorldGenerator;
   private audio: AudioEngine;
 
@@ -117,13 +129,13 @@ export class PlayerController {
   private mantleStart = new THREE.Vector3();
   private mantleEnd = new THREE.Vector3();
 
-  // Continuous visible Lower-Hall Abyss Fall state
-  private targetImpactY = -52.0;
-  private passedUpperVault = false;
+  // High-fall / fatal impact state
+  private lastWhooshTier = 0;
   public blackoutProgress = 0; // 0..1
   public impactFlash = 0;      // 0..1
   public veilMistPulse = 0;    // 0..1
   private deathTimer = 0;
+  private presenceLightMult = 1.0;
 
   // Centered, high-brightness tactical flashlight
   private flashlightGroup = new THREE.Group();
@@ -134,8 +146,19 @@ export class PlayerController {
 
   private nearbyColliders: AABBCollider[] = [];
 
-  public onDeathOverlayUpdate?: (visible: boolean, distMeters: number, cycle: number) => void;
+  public onDeathOverlayUpdate?: (
+    visible: boolean,
+    distMeters: number,
+    cycle: number,
+    fallMeters?: number
+  ) => void;
   public onFlashlightChanged?: (on: boolean) => void;
+  public onLocalActionSfx?: (kind: RemotePlayerSoundKind, surface: SurfaceMaterial) => void;
+  public onWorldResetByLocal?: (seed: number, cycle: number, isAbyss: boolean) => void;
+
+  // Co-op shared world flags
+  public coopSharedWorldMode = false;
+  public coopSpawnSlot = 0;
 
   constructor(
     camera: THREE.PerspectiveCamera,
@@ -153,15 +176,20 @@ export class PlayerController {
   }
 
   private setupFlashlight(scene: THREE.Scene): void {
-    // Centered, significantly brighter beam with crisp hotspot + wide soft spill!
-    this.spotMain = new THREE.SpotLight('#f3e6cf', 0, 82, 0.43, 0.54, 1.16);
-    this.spotSpill = new THREE.SpotLight('#d8c4a6', 0, 30, 0.96, 0.92, 1.42);
+    // IMPORTANT: Three.js SpotLight defaults to position (0, +1, 0)!
+    // Reset both SpotLights to exact local (0, 0, 0) so the beam origin & axis
+    // match the camera optical center (50%, 50% reticle) pixel-for-pixel at all distances!
+    this.spotMain = new THREE.SpotLight('#f3e6cf', 0, 84, 0.42, 0.52, 1.15);
+    this.spotMain.position.set(0, 0, 0);
+
+    this.spotSpill = new THREE.SpotLight('#d8c4a6', 0, 32, 0.94, 0.92, 1.42);
+    this.spotSpill.position.set(0, 0, 0);
+
+    this.spotTarget.position.set(0, 0, -25);
 
     this.flashlightGroup.add(this.spotMain);
     this.flashlightGroup.add(this.spotSpill);
     this.flashlightGroup.add(this.spotTarget);
-    // Aim dead-center along the camera reticle!
-    this.spotTarget.position.set(0, 0, -32);
 
     this.spotMain.target = this.spotTarget;
     this.spotSpill.target = this.spotTarget;
@@ -171,10 +199,95 @@ export class PlayerController {
 
   public toggleFlashlight(forceState?: boolean): void {
     this.flashlightOn = forceState !== undefined ? forceState : !this.flashlightOn;
-    this.spotMain.intensity = this.flashlightOn ? 44.0 : 0;
-    this.spotSpill.intensity = this.flashlightOn ? 10.5 : 0;
+    this.applyFlashlightIntensities();
     this.audio.playFlashlightToggle(this.flashlightOn);
     this.onFlashlightChanged?.(this.flashlightOn);
+    this.onLocalActionSfx?.('flashlight', this.currentSurface);
+  }
+
+  public getAnimState(): PlayerAnimState {
+    if (this.phase === 'mantling') return 'mantle';
+    if (this.phase === 'wallrun_horiz') return 'wallrun_horiz';
+    if (this.phase === 'wallrun_vert') return 'wallrun_vert';
+    if (this.isSliding) return 'slide';
+    if (!this.grounded) {
+      return this.velocity.y > 0.65 ? 'jump' : 'fall';
+    }
+    if (this.isCrouching) return 'crouch';
+    const horizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+    if (horizSpeed > 5.05) return 'sprint';
+    if (horizSpeed > 0.42) return 'walk';
+    return 'idle';
+  }
+
+  public getWallOnRight(): boolean {
+    return this.wallOnRight;
+  }
+
+  public getCurrentSurface(): SurfaceMaterial {
+    return this.currentSurface;
+  }
+
+  public setBaseFov(fov: number): void {
+    this.baseFov = THREE.MathUtils.clamp(fov, 60, 115);
+    this.camera.fov = this.baseFov;
+    this.camera.updateProjectionMatrix();
+  }
+
+  public applySharedWorldState(
+    seed: number,
+    cycle: number,
+    isAbyss: boolean,
+    slotIndex: number,
+    resetPosition = true
+  ): void {
+    this.coopSpawnSlot = Math.max(0, Math.min(3, slotIndex));
+    this.cycleCount = Math.max(1, cycle);
+    const spawnOffsets = [-1.25, -0.42, 0.42, 1.25];
+    const spawnX = spawnOffsets[this.coopSpawnSlot] ?? 0;
+
+    if (this.world.getSeed() !== seed || this.world.getIsAlternateAbyssRealm() !== isAbyss) {
+      this.world.switchRealm(isAbyss, seed, spawnX, 2.35);
+    }
+
+    if (resetPosition) {
+      this.position.set(spawnX, 0.0, 2.35);
+      this.velocity.set(0, 0, 0);
+      this.yaw = 0;
+      this.pitch = -0.05;
+      this.grounded = true;
+      this.hasJumpedInAir = false;
+      this.hasVertWallranInAir = false;
+      this.isCrouching = false;
+      this.isSliding = false;
+      this.currentEyeHeight = STAND_EYE_HEIGHT;
+      this.fallPeakY = 0;
+      this.landingDip = 0;
+      this.squatTimer = 0;
+      this.squatDuration = 0;
+      this.squatAmplitude = 0;
+      this.cameraRoll = 0;
+      this.targetCameraRoll = 0;
+      this.lateralEyeOffset = 0;
+      this.phase = 'normal';
+      this.blackoutProgress = 0;
+      this.impactFlash = 0;
+      this.veilMistPulse = 0;
+      this.onDeathOverlayUpdate?.(false, 0, this.cycleCount);
+      this.syncCamera(0.016);
+    }
+  }
+
+  public setPresenceLightMultiplier(mult: number): void {
+    this.presenceLightMult = THREE.MathUtils.clamp(mult, 0.35, 1.0);
+    if (this.flashlightOn) {
+      this.applyFlashlightIntensities();
+    }
+  }
+
+  private applyFlashlightIntensities(): void {
+    this.spotMain.intensity = this.flashlightOn ? 44.0 * this.presenceLightMult : 0;
+    this.spotSpill.intensity = this.flashlightOn ? 10.5 * this.presenceLightMult : 0;
   }
 
   private isCrouchKeyHeld(): boolean {
@@ -269,6 +382,7 @@ export class PlayerController {
       this.velocity.x = this.slideDirX * this.slideSpeed;
       this.velocity.z = this.slideDirZ * this.slideSpeed;
       this.audio.playSlide(this.currentSurface);
+      this.onLocalActionSfx?.('slide', this.currentSurface);
     } else {
       this.isCrouching = true;
     }
@@ -276,7 +390,12 @@ export class PlayerController {
 
   private canStandUp(): boolean {
     this.world.queryNearbyColliders(this.position.x, this.position.z, this.nearbyColliders);
-    if (this.position.y + STAND_PLAYER_HEIGHT > CEILING_Y - 0.08) {
+    const ceilLimit = this.world.getOverheadCeilingLimitY(
+      this.position.x,
+      this.position.y,
+      this.position.z
+    );
+    if (this.position.y + STAND_PLAYER_HEIGHT > ceilLimit - 0.08) {
       return false;
     }
     for (let i = 0; i < this.nearbyColliders.length; i++) {
@@ -287,7 +406,7 @@ export class PlayerController {
         this.position.z + PLAYER_RADIUS * 0.85 > c.minZ &&
         this.position.z - PLAYER_RADIUS * 0.85 < c.maxZ
       ) {
-        if (c.minY > this.position.y + 0.5 && c.minY < this.position.y + STAND_PLAYER_HEIGHT) {
+        if (c.topY > this.position.y + 0.5 && c.minY < this.position.y + STAND_PLAYER_HEIGHT) {
           return false;
         }
       }
@@ -296,13 +415,19 @@ export class PlayerController {
   }
 
   public respawnOnBalcony(incrementCycle: boolean): void {
-    if (incrementCycle) {
-      this.cycleCount++;
-    }
-    const nextSeed = 1337 + (this.cycleCount - 1) * 7919;
-    this.world.switchRealm(false, nextSeed, 0, 2.35);
+    const spawnOffsets = [-1.25, -0.42, 0.42, 1.25];
+    const spawnX = this.coopSharedWorldMode ? (spawnOffsets[this.coopSpawnSlot] ?? 0) : 0;
 
-    this.position.set(0, 0.0, 2.35);
+    if (!this.coopSharedWorldMode) {
+      if (incrementCycle) {
+        this.cycleCount++;
+      }
+      const nextSeed = 1337 + (this.cycleCount - 1) * 7919;
+      this.world.switchRealm(false, nextSeed, spawnX, 2.35);
+      this.onWorldResetByLocal?.(nextSeed, this.cycleCount, false);
+    }
+
+    this.position.set(spawnX, 0.0, 2.35);
     this.velocity.set(0, 0, 0);
     this.yaw = 0;
     this.pitch = -0.05;
@@ -323,7 +448,7 @@ export class PlayerController {
     this.lastWallNormalX = 0;
     this.lastWallNormalZ = 0;
     this.sameWallLockTimer = 0;
-    this.passedUpperVault = false;
+    this.lastWhooshTier = 0;
     this.currentSurface = 'stone';
     this.phase = 'normal';
     this.blackoutProgress = 0;
@@ -347,7 +472,8 @@ export class PlayerController {
   }
 
   private isShelfTopClear(targetX: number, targetZ: number, shelfTopY: number, ignore: AABBCollider): boolean {
-    if (shelfTopY > CEILING_Y - STAND_PLAYER_HEIGHT - 0.15) return false;
+    const ceilLimit = this.world.getOverheadCeilingLimitY(targetX, shelfTopY, targetZ);
+    if (shelfTopY > ceilLimit - STAND_PLAYER_HEIGHT - 0.15) return false;
     for (let j = 0; j < this.nearbyColliders.length; j++) {
       const other = this.nearbyColliders[j];
       if (other === ignore) continue;
@@ -356,7 +482,8 @@ export class PlayerController {
         targetX - 0.18 < other.maxX &&
         targetZ + 0.18 > other.minZ &&
         targetZ - 0.18 < other.maxZ &&
-        other.topY > shelfTopY + 0.35
+        other.topY > shelfTopY + 0.35 &&
+        other.minY < shelfTopY + STAND_PLAYER_HEIGHT
       ) {
         return false;
       }
@@ -365,7 +492,7 @@ export class PlayerController {
   }
 
   private findMantleTarget(): THREE.Vector3 | null {
-    if (this.velocity.y < -15.0) return null;
+    if (this.velocity.y < -15.5) return null;
 
     this.world.queryNearbyColliders(this.position.x, this.position.z, this.nearbyColliders);
 
@@ -380,20 +507,22 @@ export class PlayerController {
       const c = this.nearbyColliders[i];
       const deltaTop = c.topY - feetY;
 
-      // Shelf roof must be above feet (+0.32m .. +2.10m) and clear overhead
-      if (deltaTop < 0.32 || deltaTop > 2.10) continue;
+      // Shelf roof must be above feet (+0.26m .. +2.15m), belong to this vertical span, and be clear overhead
+      if (deltaTop < 0.26 || deltaTop > 2.15) continue;
+      if (c.minY > feetY + STAND_PLAYER_HEIGHT) continue;
+      if (this.fallPeakY - c.topY >= FATAL_FALL_HEIGHT) continue;
 
-      const clampedX = Math.max(c.minX + 0.22, Math.min(c.maxX - 0.22, this.position.x));
-      const clampedZ = Math.max(c.minZ + 0.22, Math.min(c.maxZ - 0.22, this.position.z));
+      const clampedX = Math.max(c.minX + 0.20, Math.min(c.maxX - 0.20, this.position.x));
+      const clampedZ = Math.max(c.minZ + 0.20, Math.min(c.maxZ - 0.20, this.position.z));
 
       const dx = clampedX - this.position.x;
       const dz = clampedZ - this.position.z;
       const horizDist = Math.hypot(dx, dz);
 
-      if (horizDist > PLAYER_RADIUS + 0.44 || horizDist < 0.02) continue;
+      if (horizDist > PLAYER_RADIUS + 0.54 || horizDist < 0.01) continue;
 
       const dot = (dx * forwardX + dz * forwardZ) / horizDist;
-      if (dot < 0.22) continue;
+      if (dot < 0.18) continue;
 
       if (!this.isShelfTopClear(clampedX, clampedZ, c.topY, c)) continue;
 
@@ -416,6 +545,7 @@ export class PlayerController {
     this.targetCameraRoll = 0;
     this.lateralEyeOffset = 0;
     this.audio.playMantle();
+    this.onLocalActionSfx?.('mantle', this.currentSurface);
   }
 
   /**
@@ -486,7 +616,7 @@ export class PlayerController {
    * Attempts Mirror's Edge 1 Vertical Wallrun or Curved Horizontal Wallrun when airborne.
    */
   private tryEnterWallrun(): boolean {
-    if (this.grounded || this.phase !== 'normal' || this.position.y < -17.0) return false;
+    if (this.grounded || this.phase !== 'normal') return false;
     if (this.velocity.y < -8.0) return false;
 
     const holdingForward = this.keys.has('KeyW') || this.keys.has('ArrowUp');
@@ -528,6 +658,7 @@ export class PlayerController {
       this.fallPeakY = Math.max(this.fallPeakY, this.position.y);
 
       this.audio.playWallStep(true);
+      this.onLocalActionSfx?.('wallrun', 'wood');
       return true;
     }
 
@@ -538,7 +669,13 @@ export class PlayerController {
       this.sameWallLockTimer > 0 &&
       cand.nx * this.lastWallNormalX + cand.nz * this.lastWallNormalZ > 0.85;
 
-    if (!sameAsLastWall && intoWallDot >= 0.12 && intoWallDot <= 0.73) {
+    if (
+      !sameAsLastWall &&
+      this.fallPeakY - this.position.y < FATAL_FALL_HEIGHT &&
+      this.velocity.y > -15.5 &&
+      intoWallDot >= 0.12 &&
+      intoWallDot <= 0.73
+    ) {
       // Compute wall tangent aligned with player's forward look/movement
       let tx = -cand.nz;
       let tz = cand.nx;
@@ -588,8 +725,10 @@ export class PlayerController {
         this.lastWallNormalX = cand.nx;
         this.lastWallNormalZ = cand.nz;
         this.sameWallLockTimer = 0.65;
+        this.fallPeakY = this.position.y;
 
         this.audio.playWallStep(false);
+        this.onLocalActionSfx?.('wallrun', 'wood');
         return true;
       }
     }
@@ -693,9 +832,14 @@ export class PlayerController {
       this.position.y += this.velocity.y * clampedDt;
       this.fallPeakY = Math.max(this.fallPeakY, this.position.y);
 
-      // Ceiling bonk safety
-      if (this.position.y + STAND_PLAYER_HEIGHT > CEILING_Y - 0.12) {
-        this.position.y = CEILING_Y - STAND_PLAYER_HEIGHT - 0.12;
+      // Ceiling bonk safety (respects open ceiling breaches into upper tiers!)
+      const ceilLimit = this.world.getOverheadCeilingLimitY(
+        this.position.x,
+        this.position.y,
+        this.position.z
+      );
+      if (this.position.y + STAND_PLAYER_HEIGHT > ceilLimit - 0.12) {
+        this.position.y = ceilLimit - STAND_PLAYER_HEIGHT - 0.12;
         this.velocity.y = Math.min(0, this.velocity.y);
       }
 
@@ -840,47 +984,7 @@ export class PlayerController {
     }
 
     // -------------------------------------------------------------------------
-    // STATE: CONTINUOUS ABYSS FALL INTO VISIBLE LOWER LIBRARY HALL!
-    // -------------------------------------------------------------------------
-    if (this.phase === 'falling_chasm') {
-      // Smooth terminal fall straight out the bottom of the upper shelves (-28m)
-      // into the vast visible Lower Library Hall (-52m) directly below!
-      this.velocity.y = Math.max(-25.5, this.velocity.y - GRAVITY * 0.78 * clampedDt);
-
-      // Gentle air steering while plummeting so player can look around the lower vault
-      if (this.position.y > UPPER_TIER_BOTTOM_Y) {
-        this.moveAndCollide(clampedDt);
-      } else {
-        if (!this.passedUpperVault) {
-          this.passedUpperVault = true;
-          this.targetImpactY = this.world.getLowerHallImpactY(this.position.x, this.position.z);
-          this.audio.playCeilingTransitionWhoosh();
-        }
-        this.position.x += this.velocity.x * 0.25 * clampedDt;
-        this.position.z += this.velocity.z * 0.25 * clampedDt;
-        this.position.y += this.velocity.y * clampedDt;
-        this.targetImpactY = this.world.getLowerHallImpactY(this.position.x, this.position.z);
-      }
-
-      // Fatal impact right onto the visible lower-hall shelf roof!
-      if (this.position.y <= this.targetImpactY + 0.22) {
-        this.position.y = this.targetImpactY + 0.22;
-        this.phase = 'dead_blackout';
-        this.deathTimer = 0;
-        this.impactFlash = 1.0;
-        this.blackoutProgress = 0.85;
-        this.audio.playFatalImpact();
-        this.onDeathOverlayUpdate?.(true, Math.round(this.maxDistanceMeters), this.cycleCount);
-      }
-
-      this.targetCameraRoll = 0;
-      this.cameraRoll = THREE.MathUtils.lerp(this.cameraRoll, 0, clampedDt * 8);
-      this.syncCamera(clampedDt, 0);
-      return;
-    }
-
-    // -------------------------------------------------------------------------
-    // STATE: NORMAL EXPLORATION / CROUCH / SPRINT SLIDE / PARKOUR
+    // STATE: NORMAL EXPLORATION / MULTI-TIER CLIMB & DESCENT / PARKOUR
     // -------------------------------------------------------------------------
     this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - clampedDt);
     if (this.grounded) {
@@ -981,17 +1085,25 @@ export class PlayerController {
       this.jumpBufferTimer = 0;
       this.fallPeakY = this.position.y;
       this.audio.playJump(this.currentSurface);
+      this.onLocalActionSfx?.('jump', this.currentSurface);
     }
 
     // Gravity
     this.velocity.y = Math.max(-26.5, this.velocity.y - GRAVITY * clampedDt);
 
-    // 1. Check Ledge Grab / Mantle while airborne
-    const wantsClimb =
-      (this.hasJumpedInAir && (forward > 0 || this.keys.has('Space'))) ||
-      this.keys.has('Space') ||
-      this.jumpBufferTimer > 0;
-    if (!this.grounded && this.phase === 'normal' && wantsClimb && this.position.y > -18.0) {
+    // 1. Auto Ledge Grab / Mantle while airborne (works across ALL infinite tiers!)
+    const lookFX = -sinY;
+    const lookFZ = -cosY;
+    const movingForwardSpeed = this.velocity.x * lookFX + this.velocity.z * lookFZ;
+    const wantsAutoClimb =
+      forward >= 0 &&
+      (forward > 0 ||
+        this.hasJumpedInAir ||
+        this.keys.has('Space') ||
+        this.jumpBufferTimer > 0 ||
+        movingForwardSpeed > 1.05);
+
+    if (!this.grounded && this.phase === 'normal' && wantsAutoClimb) {
       const mantleTarget = this.findMantleTarget();
       if (mantleTarget) {
         this.startMantle(mantleTarget);
@@ -1006,8 +1118,22 @@ export class PlayerController {
       return;
     }
 
-    // 3. Collide & slide against nearby bookshelves & stone balcony
+    // 3. Collide & slide against nearby bookshelves & stone balcony across all tiers
     this.moveAndCollide(clampedDt);
+    if ((this.phase as DreamPhase) === 'dead_blackout') {
+      this.syncCamera(clampedDt, 0);
+      return;
+    }
+
+    // Re-check Auto Ledge Grab right after horizontal collision brings hands onto a shelf cornice!
+    if (!this.grounded && this.phase === 'normal' && wantsAutoClimb) {
+      const postMoveMantle = this.findMantleTarget();
+      if (postMoveMantle) {
+        this.startMantle(postMoveMantle);
+        this.syncCamera(clampedDt, activeSquatOffset);
+        return;
+      }
+    }
 
     // Track furthest exploration distance from the entrance
     if (this.phase === 'normal') {
@@ -1017,11 +1143,17 @@ export class PlayerController {
       }
     }
 
-    // Detect entry into deep abyssal fall (`falling_chasm` — Lower Hall is immediately visible!)
-    if (this.phase === 'normal' && !this.grounded && this.position.y < -15.8 && this.velocity.y < -7.5) {
-      this.phase = 'falling_chasm';
-      this.passedUpperVault = false;
-      this.targetImpactY = this.world.getLowerHallImpactY(this.position.x, this.position.z);
+    // Subtle wind whoosh when crossing into another tier during freefall — NEVER kill in mid-air!
+    // The player continues falling across unlimited vertical tiers until an actual surface collision occurs.
+    if (!this.grounded) {
+      const activeDrop = this.fallPeakY - this.position.y;
+      const curTier = getTierIndexAtY(this.position.y);
+      if (activeDrop > 11.0 && curTier !== this.lastWhooshTier) {
+        this.lastWhooshTier = curTier;
+        this.audio.playCeilingTransitionWhoosh();
+      }
+    } else {
+      this.lastWhooshTier = getTierIndexAtY(this.position.y);
     }
 
     // Footstep cadence & headbob on ground
@@ -1033,7 +1165,9 @@ export class PlayerController {
       this.bobPhase += clampedDt * stepFreq * (horizSpeed / refSpeed);
       const nextSin = Math.sin(this.bobPhase);
       if (prevSin > -0.7 && nextSin <= -0.7) {
-        this.audio.playFootstep(this.currentSurface, sprinting && !this.isCrouching);
+        const isRun = sprinting && !this.isCrouching;
+        this.audio.playFootstep(this.currentSurface, isRun);
+        this.onLocalActionSfx?.(isRun ? 'step_sprint' : 'step_walk', this.currentSurface);
       }
       const targetBob = sprinting ? 0.066 : this.isCrouching ? 0.022 : 0.042;
       this.bobAmount = THREE.MathUtils.lerp(this.bobAmount, targetBob, clampedDt * 10);
@@ -1052,11 +1186,12 @@ export class PlayerController {
       : STAND_EYE_HEIGHT;
     this.currentEyeHeight = THREE.MathUtils.lerp(this.currentEyeHeight, desiredEye, clampedDt * 13.5);
 
-    // Dynamic FOV (sprint, power-slide, wallrun & freefall rush!)
+    // Dynamic FOV (sprint, power-slide & high freefall rush!)
+    const activeDrop = !this.grounded ? Math.max(0, this.fallPeakY - this.position.y) : 0;
     let targetFov = this.baseFov;
-    if (this.phase === 'falling_chasm') {
-      const fallT = Math.min(1, Math.max(0, (-this.velocity.y - 8) / 18));
-      targetFov = this.baseFov + fallT * 14.0;
+    if (activeDrop > 9.0 && this.velocity.y < -9.0) {
+      const fallT = Math.min(1, Math.max(0, (-this.velocity.y - 9) / 17));
+      targetFov = this.baseFov + fallT * 13.0;
     } else if (this.isSliding) {
       targetFov = this.baseFov + 5.5;
     } else if (sprinting && horizSpeed > 4.5) {
@@ -1070,7 +1205,20 @@ export class PlayerController {
     this.syncCamera(clampedDt, activeSquatOffset);
   }
 
-  private moveAndCollide(dt: number): void {
+  private moveAndCollide(dt: number, suppressNormalLandSfx = false): void {
+    const totalDisp = Math.hypot(this.velocity.x, this.velocity.y, this.velocity.z) * dt;
+    const subSteps = Math.min(4, Math.max(1, Math.ceil(totalDisp / 0.65)));
+    const subDt = dt / subSteps;
+
+    for (let s = 0; s < subSteps; s++) {
+      // Ensure chunks for the current vertical tier are always streamed in ahead of fast freefall
+      this.world.updateAroundPlayer(this.position.x, this.position.y, this.position.z);
+      this.moveAndCollideStep(subDt, suppressNormalLandSfx);
+      if (this.phase === 'dead_blackout') return;
+    }
+  }
+
+  private moveAndCollideStep(dt: number, suppressNormalLandSfx = false): void {
     this.world.queryNearbyColliders(this.position.x, this.position.z, this.nearbyColliders);
 
     const STEP_HEIGHT = 0.39;
@@ -1127,10 +1275,36 @@ export class PlayerController {
 
     this.position.y += this.velocity.y * dt;
 
-    // Ceiling bonk check
-    if (this.position.y + activeHeight > CEILING_Y - 0.1 && this.position.y < CEILING_Y + 0.5) {
-      this.position.y = CEILING_Y - activeHeight - 0.1;
+    // Ceiling bonk check (automatically open inside ceiling breach shafts so you can climb to upper tiers!)
+    const ceilLimit = this.world.getOverheadCeilingLimitY(
+      this.position.x,
+      prevY,
+      this.position.z
+    );
+    if (
+      Number.isFinite(ceilLimit) &&
+      this.position.y + activeHeight > ceilLimit - 0.1 &&
+      prevY + activeHeight <= ceilLimit + 0.45
+    ) {
+      this.position.y = ceilLimit - activeHeight - 0.1;
       if (this.velocity.y > 0) this.velocity.y = 0;
+    }
+
+    // Underside head-bonk against upper-tier shelves when jumping upward inside an open breach
+    if (this.velocity.y > 0) {
+      for (let i = 0; i < this.nearbyColliders.length; i++) {
+        const c = this.nearbyColliders[i];
+        const cx = Math.max(c.minX, Math.min(c.maxX, this.position.x));
+        const cz = Math.max(c.minZ, Math.min(c.maxZ, this.position.z));
+        if ((this.position.x - cx) ** 2 + (this.position.z - cz) ** 2 > 0.24 * 0.24) continue;
+        if (
+          prevY + activeHeight <= c.minY + 0.08 &&
+          this.position.y + activeHeight > c.minY
+        ) {
+          this.position.y = c.minY - activeHeight;
+          this.velocity.y = 0;
+        }
+      }
     }
 
     let landedCollider: AABBCollider | null = null;
@@ -1141,7 +1315,7 @@ export class PlayerController {
       const cx = Math.max(c.minX, Math.min(c.maxX, this.position.x));
       const cz = Math.max(c.minZ, Math.min(c.maxZ, this.position.z));
       const d2 = (this.position.x - cx) ** 2 + (this.position.z - cz) ** 2;
-      if (d2 > 0.14 * 0.14) continue;
+      if (d2 > 0.25 * 0.25) continue;
 
       const maxStep = wasGrounded ? STEP_HEIGHT : 0.02;
       if (
@@ -1166,8 +1340,16 @@ export class PlayerController {
         this.position.y = highestSupportY;
       }
 
-      if (!wasGrounded) {
+      if (!wasGrounded && !suppressNormalLandSfx) {
         const dropHeight = Math.max(0, this.fallPeakY - highestSupportY);
+
+        // Fatal impact ONLY when falling from an excessive height (>= FATAL_FALL_HEIGHT)!
+        if (dropHeight >= FATAL_FALL_HEIGHT) {
+          this.position.y = highestSupportY;
+          this.velocity.set(0, 0, 0);
+          this.triggerFatalFallDeath(dropHeight);
+          return;
+        }
 
         if (dropHeight >= MIN_SQUAT_DROP) {
           // Height-scaled shock-absorption knee squat with strict MIN & MAX thresholds (NO forward roll!)
@@ -1177,18 +1359,24 @@ export class PlayerController {
             1.0
           );
           this.squatAmplitude = THREE.MathUtils.lerp(MIN_SQUAT_DIP, MAX_SQUAT_DIP, squatT);
-          this.squatDuration = THREE.MathUtils.lerp(0.32, 0.64, squatT);
+          this.squatDuration = THREE.MathUtils.lerp(0.32, 0.66, squatT);
           this.squatTimer = 0;
 
+          if (dropHeight >= 8.5) {
+            this.veilMistPulse = Math.min(0.45, (dropHeight - 8.0) * 0.08);
+          }
+
           // Damp horizontal momentum slightly while knees absorb the vertical shock
-          const damp = THREE.MathUtils.lerp(0.84, 0.56, squatT);
+          const damp = THREE.MathUtils.lerp(0.84, 0.52, squatT);
           this.velocity.x *= damp;
           this.velocity.z *= damp;
 
           this.audio.playLand(landedCollider.surface, preLandFallSpeed, dropHeight);
+          this.onLocalActionSfx?.('land', landedCollider.surface);
         } else if (preLandFallSpeed > 2.6) {
           this.landingDip = Math.min(0.10, preLandFallSpeed * 0.012);
           this.audio.playLand(landedCollider.surface, preLandFallSpeed, dropHeight);
+          this.onLocalActionSfx?.('land', landedCollider.surface);
         }
 
         this.fallPeakY = highestSupportY;
@@ -1204,15 +1392,31 @@ export class PlayerController {
     }
   }
 
-  private syncCamera(dt: number, squatOffset = 0): void {
+  private triggerFatalFallDeath(dropMeters: number): void {
+    this.phase = 'dead_blackout';
+    this.deathTimer = 0;
+    this.impactFlash = 1.0;
+    this.blackoutProgress = 0.85;
+    this.targetCameraRoll = 0;
+    this.audio.playFatalImpact();
+    this.onDeathOverlayUpdate?.(
+      true,
+      Math.round(this.maxDistanceMeters),
+      this.cycleCount,
+      Math.round(dropMeters)
+    );
+  }
+
+  private syncCamera(_dt: number, squatOffset = 0): void {
     const bobY = Math.sin(this.bobPhase) * this.bobAmount;
     const bobX = Math.cos(this.bobPhase * 0.5) * this.bobAmount * 0.55 + this.lateralEyeOffset;
 
-    // Subtle aerodynamic buffet shake during high-speed abyssal fall!
+    // Subtle aerodynamic buffet shake during high-speed freefall!
     let shakeX = 0;
     let shakeY = 0;
-    if (this.phase === 'falling_chasm') {
-      const fallAmt = Math.min(1, Math.max(0, (-this.velocity.y - 8) / 18)) * 0.038;
+    const activeDrop = !this.grounded ? Math.max(0, this.fallPeakY - this.position.y) : 0;
+    if (activeDrop > 10.0 && this.velocity.y < -10.0) {
+      const fallAmt = Math.min(1, Math.max(0, (-this.velocity.y - 10) / 16)) * 0.036;
       const t = performance.now() * 0.025;
       shakeX = Math.sin(t * 1.7) * fallAmt;
       shakeY = Math.cos(t * 2.3) * fallAmt;
@@ -1232,17 +1436,10 @@ export class PlayerController {
     const euler = new THREE.Euler(this.pitch, this.yaw, this.cameraRoll, 'YXZ');
     this.camera.quaternion.setFromEuler(euler);
 
-    // Snappy optical-axis alignment so the flashlight beam stays centered on screen!
-    if (dt <= 0) {
-      this.flashQuat.copy(this.camera.quaternion);
-    } else {
-      this.flashQuat.slerp(this.camera.quaternion, 1 - Math.exp(-32 * dt));
-    }
-
+    // Exact optical-axis lock: flashlight circle center matches the screen center reticle 1:1!
+    this.flashQuat.copy(this.camera.quaternion);
     this.flashlightGroup.position.copy(this.camera.position);
-    // Virtually zero lateral offset -> beam hotspot hits dead-center on the reticle at all distances!
-    const centerOffset = new THREE.Vector3(0.0, -0.015, 0.0).applyQuaternion(this.camera.quaternion);
-    this.flashlightGroup.position.add(centerOffset);
     this.flashlightGroup.quaternion.copy(this.flashQuat);
+    this.flashlightGroup.updateMatrixWorld(true);
   }
 }

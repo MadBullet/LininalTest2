@@ -9,6 +9,7 @@ import sys
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 LAUNCHER_C = os.path.join(REPO_ROOT, "scripts", "launcher.c")
+LAUNCHER_V3_C = os.path.join(REPO_ROOT, "scripts", "launcher_v3.c")
 OUT_DIR = os.path.join(REPO_ROOT, "compiled")
 os.makedirs(OUT_DIR, exist_ok=True)
 
@@ -22,6 +23,29 @@ if (location.hostname === '127.0.0.1') {
 }
 </script>
 """
+
+
+def guess_mime(rel_path: str) -> str:
+    low = rel_path.lower()
+    if low.endswith(".html"):
+        return "text/html; charset=utf-8"
+    if low.endswith(".css"):
+        return "text/css; charset=utf-8"
+    if low.endswith(".js") or low.endswith(".mjs"):
+        return "application/javascript; charset=utf-8"
+    if low.endswith(".ogg"):
+        return "audio/ogg"
+    if low.endswith(".wav"):
+        return "audio/wav"
+    if low.endswith(".mp3"):
+        return "audio/mpeg"
+    if low.endswith(".png"):
+        return "image/png"
+    if low.endswith(".jpg") or low.endswith(".jpeg"):
+        return "image/jpeg"
+    if low.endswith(".json"):
+        return "application/json; charset=utf-8"
+    return "application/octet-stream"
 
 
 def build_single_html(dist_dir: str, include_heartbeat: bool) -> bytes:
@@ -52,7 +76,11 @@ def build_single_html(dist_dir: str, include_heartbeat: bool) -> bytes:
     return html.encode("utf-8")
 
 
-def build_commit_exe(commit_sha: str, base_name: str, profile_tag: str):
+def build_vfs_exe(commit_sha: str, base_name: str, profile_tag: str):
+    """
+    Builds a self-contained Windows x64 .exe embedding the full Vite dist/
+    (HTML, JS, CSS, all 184 real audio files) + built-in 4-player Porthole /coop-ws server!
+    """
     work_dir = f"/tmp/release-build-{base_name}"
     shutil.rmtree(work_dir, ignore_errors=True)
     os.makedirs(work_dir, exist_ok=True)
@@ -65,42 +93,73 @@ def build_commit_exe(commit_sha: str, base_name: str, profile_tag: str):
     subprocess.run(["npm", "--prefix", work_dir, "run", "build"], check=True)
 
     dist_dir = os.path.join(work_dir, "dist")
-    standalone_html = build_single_html(dist_dir, include_heartbeat=False)
-    with open(os.path.join(OUT_DIR, f"{base_name}.html"), "wb") as f:
-        f.write(standalone_html)
 
-    exe_html = build_single_html(dist_dir, include_heartbeat=True)
-    header_path = os.path.join(work_dir, "embedded_payload.h")
-    with open(header_path, "w", encoding="utf-8") as hf:
-        hf.write(f'#define APP_PROFILE_DIR "{profile_tag}"\n')
-        hf.write(f"static const unsigned int EMBEDDED_HTML_LEN = {len(exe_html)}u;\n")
-        hf.write("static const unsigned char EMBEDDED_HTML[] = {\n")
-        for i in range(0, len(exe_html), 24):
-            chunk = exe_html[i : i + 24]
-            hf.write("  " + ",".join(str(b) for b in chunk) + ",\n")
-        hf.write("  0\n};\n")
+    # Inject local window lifecycle heartbeat into dist/index.html
+    idx_path = os.path.join(dist_dir, "index.html")
+    with open(idx_path, "r", encoding="utf-8") as f:
+        idx_html = f.read()
+    if "/ping" not in idx_html:
+        idx_html = idx_html.replace("</body>", HEARTBEAT_SNIPPET + "\n</body>")
+        with open(idx_path, "w", encoding="utf-8") as f:
+            f.write(idx_html)
 
     exe_out = os.path.join(OUT_DIR, f"{base_name}.exe")
     cmd = [
         sys.executable, "-m", "ziglang", "cc",
         "-target", "x86_64-windows-gnu",
         "-O2", "-s",
-        f"-I{work_dir}",
+        f"-DAPP_PROFILE_DIR=\"{profile_tag}\"",
         "-Wl,--subsystem,windows",
-        LAUNCHER_C,
+        LAUNCHER_V3_C,
         "-lws2_32", "-lshell32",
         "-o", exe_out,
     ]
     subprocess.run(cmd, check=True)
 
+    # Verify PE header
     with open(exe_out, "rb") as ef:
         data = ef.read(1024)
         assert data[:2] == b"MZ"
         pe_off = struct.unpack_from("<I", data, 0x3C)[0]
         assert data[pe_off : pe_off + 4] == b"PE\x00\x00"
-    print(f"Built {exe_out} ({os.path.getsize(exe_out)} bytes)")
+
+    # Append VFS trailer: [blob][VfsEntry table][u32 count][u64 dir_off][u64 blob_off]["LMNVFS01"]
+    # VfsEntry C layout: char path[160]; char mime[48]; uint32_t offset; uint32_t length; (216 bytes)
+    entries = []
+    blob_parts = []
+    cur_offset = 0
+
+    for root, _dirs, files in os.walk(dist_dir):
+        for fname in sorted(files):
+            full_p = os.path.join(root, fname)
+            rel_p = "/" + os.path.relpath(full_p, dist_dir).replace("\\", "/")
+            rel_bytes = rel_p.encode("utf-8")
+            assert len(rel_bytes) < 160, f"VFS path too long: {rel_p}"
+            mime_bytes = guess_mime(rel_p).encode("utf-8")[:47]
+            with open(full_p, "rb") as rf:
+                raw = rf.read()
+            entries.append((rel_bytes, mime_bytes, cur_offset, len(raw)))
+            blob_parts.append(raw)
+            cur_offset += len(raw)
+
+    with open(exe_out, "ab") as ef:
+        blob_off = ef.tell()
+        for part in blob_parts:
+            ef.write(part)
+        dir_off = ef.tell()
+        for path_b, mime_b, off, length in entries:
+            rec = struct.pack("<160s48sII", path_b, mime_b, off, length)
+            assert len(rec) == 216
+            ef.write(rec)
+        footer = struct.pack("<IQQ8s", len(entries), dir_off, blob_off, b"LMNVFS01")
+        assert len(footer) == 28
+        ef.write(footer)
+
+    print(f"Built VFS .exe: {exe_out} ({os.path.getsize(exe_out) / (1024*1024):.2f} MB, {len(entries)} embedded files)")
 
 
 if __name__ == "__main__":
-    build_commit_exe("a860bc260bd15ed4b8602ad6e89b8008320db094", "LiminalLibrary_v1_Intermediate", "LiminalLibraryApp_v1")
-    build_commit_exe("da9562158a88dca957a46bc191634bc80fa67ef0", "LiminalLibrary_v2_Parkour", "LiminalLibraryApp_v2")
+    target_ver = sys.argv[1] if len(sys.argv) > 1 else "v0.9.0"
+    target_sha = sys.argv[2] if len(sys.argv) > 2 else "HEAD"
+    safe_tag = re.sub(r"[^a-zA-Z0-9_.-]", "_", target_ver)
+    build_vfs_exe(target_sha, f"LiminalLibrary_{safe_tag}", f"LiminalLibraryApp_{safe_tag}")

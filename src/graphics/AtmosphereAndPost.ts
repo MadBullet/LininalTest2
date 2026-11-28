@@ -6,14 +6,39 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { LibraryTextureSet } from './ProceduralTextures';
 
+export interface SpatialAnomalyScreenInfo {
+  active: boolean;
+  uvX: number;
+  uvY: number;
+  radius: number;
+  strength: number;
+}
+
 export class AtmosphereAndPost {
   private composer: EffectComposer;
   private bloomPass: UnrealBloomPass;
   private dreamPass: ShaderPass;
   private voidSphere: THREE.Mesh;
+  private domeUniforms: {
+    uTopColor: { value: THREE.Color };
+    uHorizonColor: { value: THREE.Color };
+    uAbyssColor: { value: THREE.Color };
+  };
+  private hemiLight: THREE.HemisphereLight;
+  private dirMain: THREE.DirectionalLight;
+  private ceilingBounce: THREE.DirectionalLight;
   private dustPoints: THREE.Points;
+  private dustMat: THREE.PointsMaterial;
   private dustPositions: Float32Array;
-  private dustCount = 1100;
+  private dustCount = 1350;
+
+  private readonly archiveTop = new THREE.Color('#4a3e33');
+  private readonly archiveHoriz = new THREE.Color('#5c4d3e');
+  private readonly archiveAbyss = new THREE.Color('#3b3026');
+
+  private readonly desolTop = new THREE.Color('#474948');
+  private readonly desolHoriz = new THREE.Color('#61625e');
+  private readonly desolAbyss = new THREE.Color('#313230');
 
   constructor(
     renderer: THREE.WebGLRenderer,
@@ -21,33 +46,33 @@ export class AtmosphereAndPost {
     camera: THREE.PerspectiveCamera,
     textures: LibraryTextureSet
   ) {
-    // 1. Balanced, Readable Moody Liminal Lighting (clearly shows shelves, stone & book-ceiling!)
-    const hemi = new THREE.HemisphereLight('#a89784', '#82705d', 1.12);
-    scene.add(hemi);
+    // 1. Balanced, Readable Moody Liminal Lighting (smoothly shifts in Concrete Desolation!)
+    this.hemiLight = new THREE.HemisphereLight('#a89784', '#82705d', 1.12);
+    scene.add(this.hemiLight);
 
     const ambient = new THREE.AmbientLight('#756657', 0.72);
     scene.add(ambient);
 
-    // Angled architectural fill for stepped shelf depth separation
-    const dirMain = new THREE.DirectionalLight('#d4bea2', 0.88);
-    dirMain.position.set(16, 15, -26);
-    scene.add(dirMain);
+    this.dirMain = new THREE.DirectionalLight('#d4bea2', 0.88);
+    this.dirMain.position.set(16, 15, -26);
+    scene.add(this.dirMain);
 
-    // Upward-angled bounce light so the coffered book-ceiling & 3D beams are clearly visible overhead!
-    const ceilingBounce = new THREE.DirectionalLight('#a89278', 0.72);
-    ceilingBounce.position.set(-8, -14, 18);
-    scene.add(ceilingBounce);
+    this.ceilingBounce = new THREE.DirectionalLight('#a89278', 0.72);
+    this.ceilingBounce.position.set(-8, -14, 18);
+    scene.add(this.ceilingBounce);
 
-    // 2. Seamless Dusty Horizon-to-Abyss Sky Dome (matches WorldGenerator fogUniforms 1:1)
-    const domeGeo = new THREE.SphereGeometry(420, 32, 24);
+    // 2. Seamless Horizon-to-Abyss Sky Dome (matches WorldGenerator fogUniforms 1:1 — zero fake mirage walls!)
+    this.domeUniforms = {
+      uTopColor: { value: this.archiveTop.clone() },
+      uHorizonColor: { value: this.archiveHoriz.clone() },
+      uAbyssColor: { value: this.archiveAbyss.clone() },
+    };
+
+    const domeGeo = new THREE.SphereGeometry(460, 32, 24);
     const domeMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
-      uniforms: {
-        uTopColor: { value: new THREE.Color('#4a3e33') },
-        uHorizonColor: { value: new THREE.Color('#6b5a49') },
-        uAbyssColor: { value: new THREE.Color('#282019') },
-      },
+      uniforms: this.domeUniforms,
       vertexShader: `
         varying vec3 vDir;
         void main() {
@@ -76,31 +101,31 @@ export class AtmosphereAndPost {
     this.voidSphere.frustumCulled = false;
     scene.add(this.voidSphere);
 
-    // 3. Subtle Fine Floating Dust Motes (realistic micro-specks, never bright orbs)
+    // 3. Floating Dust Motes / Falling Sand Grains (accelerates into fine falling sand in Desolation Zone!)
     const dustGeo = new THREE.BufferGeometry();
     this.dustPositions = new Float32Array(this.dustCount * 3);
     for (let i = 0; i < this.dustCount; i++) {
-      this.dustPositions[i * 3 + 0] = (Math.random() - 0.5) * 38;
-      this.dustPositions[i * 3 + 1] = (Math.random() - 0.5) * 26;
-      this.dustPositions[i * 3 + 2] = (Math.random() - 0.5) * 38;
+      this.dustPositions[i * 3 + 0] = (Math.random() - 0.5) * 40;
+      this.dustPositions[i * 3 + 1] = (Math.random() - 0.5) * 28;
+      this.dustPositions[i * 3 + 2] = (Math.random() - 0.5) * 40;
     }
     dustGeo.setAttribute('position', new THREE.BufferAttribute(this.dustPositions, 3));
 
-    const dustMat = new THREE.PointsMaterial({
+    this.dustMat = new THREE.PointsMaterial({
       map: textures.glowMap,
       color: new THREE.Color('#a6947c'),
-      size: 0.055,
+      size: 0.058,
       sizeAttenuation: true,
       transparent: true,
-      opacity: 0.24,
+      opacity: 0.26,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
-    this.dustPoints = new THREE.Points(dustGeo, dustMat);
+    this.dustPoints = new THREE.Points(dustGeo, this.dustMat);
     this.dustPoints.frustumCulled = false;
     scene.add(this.dustPoints);
 
-    // 4. HDR EffectComposer with Restrained Physical Halation & Moody Bleach-Bypass Grading
+    // 4. HDR EffectComposer + Heat-Haze Spatial Distortion Shader around Peripheral Entity
     const size = renderer.getDrawingBufferSize(new THREE.Vector2());
     const rt = new THREE.WebGLRenderTarget(size.x, size.y, {
       type: THREE.HalfFloatType,
@@ -110,7 +135,6 @@ export class AtmosphereAndPost {
     this.composer = new EffectComposer(renderer, rt);
     this.composer.addPass(new RenderPass(scene, camera));
 
-    // High threshold (1.28) + low strength (0.13) -> ZERO blown-out floors/walls, delicate bulb glow only!
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(window.innerWidth, window.innerHeight),
       0.13,
@@ -118,19 +142,23 @@ export class AtmosphereAndPost {
       1.28
     );
     this.composer.addPass(this.bloomPass);
-
     this.composer.addPass(new OutputPass());
 
-    // Final Cinematic Liminal Grade (natural shadow visibility, subtle desaturation, light vignette)
     this.dreamPass = new ShaderPass({
       uniforms: {
         tDiffuse: { value: null },
         uTime: { value: 0 },
+        uAspect: { value: window.innerWidth / Math.max(1, window.innerHeight) },
         uVignette: { value: 0.24 },
         uVeilMist: { value: 0.0 },
         uImpactFlash: { value: 0.0 },
         uBlackout: { value: 0.0 },
         uFreefallFactor: { value: 0.0 },
+        uPresenceDread: { value: 0.0 },
+        uDesolationBlend: { value: 0.0 },
+        uAnomalyPos: { value: new THREE.Vector2(-2.0, -2.0) },
+        uAnomalyRadius: { value: 0.08 },
+        uAnomalyStrength: { value: 0.0 },
       },
       vertexShader: `
         varying vec2 vUv;
@@ -142,11 +170,17 @@ export class AtmosphereAndPost {
       fragmentShader: `
         uniform sampler2D tDiffuse;
         uniform float uTime;
+        uniform float uAspect;
         uniform float uVignette;
         uniform float uVeilMist;
         uniform float uImpactFlash;
         uniform float uBlackout;
         uniform float uFreefallFactor;
+        uniform float uPresenceDread;
+        uniform float uDesolationBlend;
+        uniform vec2 uAnomalyPos;
+        uniform float uAnomalyRadius;
+        uniform float uAnomalyStrength;
         varying vec2 vUv;
 
         float hash12(vec2 p) {
@@ -155,29 +189,73 @@ export class AtmosphereAndPost {
           return fract((p3.x + p3.y) * p3.z);
         }
 
+        float valueNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          float a = hash12(i);
+          float b = hash12(i + vec2(1.0, 0.0));
+          float c = hash12(i + vec2(0.0, 1.0));
+          float d = hash12(i + vec2(1.0, 1.0));
+          return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+        }
+
         void main() {
-          vec2 center = vUv - 0.5;
+          vec2 sampleUv = vUv;
+          float heatMask = 0.0;
+
+          // Convective Heat-Haze / Spatial Refraction Distortion around Peripheral Entity!
+          if (uAnomalyStrength > 0.001) {
+            vec2 delta = vUv - uAnomalyPos;
+            // Slightly taller vertical plume like rising hot air
+            vec2 metric = vec2(delta.x * uAspect, delta.y * 0.72);
+            float dAnom = length(metric);
+            heatMask = (1.0 - smoothstep(0.0, uAnomalyRadius, dAnom)) * uAnomalyStrength;
+
+            if (heatMask > 0.001) {
+              vec2 flowP = vec2(vUv.x * 46.0 * uAspect, vUv.y * 54.0 - uTime * 3.8);
+              float n1 = valueNoise(flowP) - 0.5;
+              float n2 = valueNoise(flowP * 2.15 + vec2(13.7, -uTime * 2.9)) - 0.5;
+              float waveX = sin(vUv.y * 115.0 - uTime * 8.5) * 0.45 + n1 * 1.15 + n2 * 0.65;
+              float waveY = cos(vUv.x * 95.0 * uAspect + uTime * 6.8) * 0.35 + n2 * 1.05;
+              vec2 refractOffset = vec2(waveX, waveY) * (0.0135 * heatMask * heatMask);
+              sampleUv = clamp(vUv + refractOffset, vec2(0.001), vec2(0.999));
+            }
+          }
+
+          vec2 center = sampleUv - 0.5;
           float dist = length(center);
 
-          float ca = uFreefallFactor * dist * 0.011;
-          float r = texture2D(tDiffuse, vUv + center * ca).r;
-          float g = texture2D(tDiffuse, vUv).g;
-          float b = texture2D(tDiffuse, vUv - center * ca).b;
+          float ca = (uFreefallFactor * 0.011 + uPresenceDread * 0.0045) * dist + heatMask * 0.0032;
+          float r = texture2D(tDiffuse, sampleUv + center * ca).r;
+          float g = texture2D(tDiffuse, sampleUv).g;
+          float b = texture2D(tDiffuse, sampleUv - center * ca).b;
           vec3 col = vec3(r, g, b);
 
-          // Desaturate slightly toward grounded dusty stone/wood tones (no shadow crush!)
+          // Barely perceptible smoky air darkening inside the core of the heat shimmer
+          if (heatMask > 0.001) {
+            col *= 1.0 - heatMask * 0.16;
+          }
+
+          // Desaturate slightly toward grounded dusty stone/wood or cool concrete-ash in Desolation Zone
           float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-          col = mix(vec3(luma), col, 0.80);
+          float sat = mix(0.80, 0.64, uDesolationBlend) - uPresenceDread * 0.12;
+          col = mix(vec3(luma), col, sat);
+
+          if (uDesolationBlend > 0.01) {
+            vec3 coldTint = vec3(luma * 0.98, luma * 1.00, luma * 1.02);
+            col = mix(col, coldTint, uDesolationBlend * 0.18);
+          }
 
           if (uVeilMist > 0.001) {
-            vec3 mistCol = vec3(0.22, 0.18, 0.14);
+            vec3 mistCol = mix(vec3(0.22, 0.18, 0.14), vec3(0.24, 0.24, 0.23), uDesolationBlend);
             col = mix(col, mistCol, clamp(uVeilMist * 0.92, 0.0, 0.95));
           }
 
-          float vig = 1.0 - smoothstep(0.36, 0.95, dist) * (uVignette + uFreefallFactor * 0.22);
+          float vig = 1.0 - smoothstep(0.34, 0.95, dist) * (uVignette + uFreefallFactor * 0.22 + uPresenceDread * 0.20);
           col *= vig;
 
-          float grain = (hash12(vUv * vec2(1440.0, 900.0) + fract(uTime) * 100.0) - 0.5) * 0.018;
+          float grain = (hash12(vUv * vec2(1440.0, 900.0) + fract(uTime) * 100.0) - 0.5) * (0.018 + uPresenceDread * 0.014);
           col += grain;
 
           col = mix(col, vec3(0.65, 0.55, 0.44), clamp(uImpactFlash, 0.0, 1.0));
@@ -193,6 +271,7 @@ export class AtmosphereAndPost {
   public setSize(width: number, height: number): void {
     this.composer.setSize(width, height);
     this.bloomPass.setSize(width, height);
+    this.dreamPass.uniforms.uAspect.value = width / Math.max(1, height);
   }
 
   public updateAndRender(
@@ -202,16 +281,48 @@ export class AtmosphereAndPost {
     downwardSpeed: number,
     veilMist: number,
     impactFlash: number,
-    blackout: number
+    blackout: number,
+    presenceDread = 0,
+    anomaly?: SpatialAnomalyScreenInfo,
+    desolationBlend = 0
   ): void {
     this.voidSphere.position.copy(cameraPos);
 
-    const halfXZ = 19;
-    const halfY = 13;
+    // Smoothly shift sky dome, lighting & falling dust/sand grains between Archive & Concrete Desolation!
+    const db = THREE.MathUtils.clamp(desolationBlend, 0, 1);
+    this.domeUniforms.uTopColor.value.lerpColors(this.archiveTop, this.desolTop, db);
+    this.domeUniforms.uHorizonColor.value.lerpColors(this.archiveHoriz, this.desolHoriz, db);
+    this.domeUniforms.uAbyssColor.value.lerpColors(this.archiveAbyss, this.desolAbyss, db);
+
+    this.hemiLight.color.setRGB(
+      THREE.MathUtils.lerp(0.659, 0.62, db),
+      THREE.MathUtils.lerp(0.592, 0.63, db),
+      THREE.MathUtils.lerp(0.518, 0.61, db)
+    );
+    this.dirMain.color.setRGB(
+      THREE.MathUtils.lerp(0.831, 0.76, db),
+      THREE.MathUtils.lerp(0.745, 0.77, db),
+      THREE.MathUtils.lerp(0.635, 0.74, db)
+    );
+    this.ceilingBounce.color.setRGB(
+      THREE.MathUtils.lerp(0.659, 0.58, db),
+      THREE.MathUtils.lerp(0.573, 0.59, db),
+      THREE.MathUtils.lerp(0.471, 0.57, db)
+    );
+    this.dustMat.color.setRGB(
+      THREE.MathUtils.lerp(0.65, 0.74, db),
+      THREE.MathUtils.lerp(0.58, 0.71, db),
+      THREE.MathUtils.lerp(0.49, 0.63, db)
+    );
+    this.dustMat.opacity = THREE.MathUtils.lerp(0.24, 0.36, db);
+
+    const fallSpeed = THREE.MathUtils.lerp(0.11, 0.85, db);
+    const halfXZ = 20;
+    const halfY = 14;
     for (let i = 0; i < this.dustCount; i++) {
-      let x = this.dustPositions[i * 3 + 0];
-      let y = this.dustPositions[i * 3 + 1] - dt * 0.11 + Math.sin(time * 0.5 + i) * 0.002;
-      let z = this.dustPositions[i * 3 + 2] + Math.cos(time * 0.4 + i * 0.7) * 0.003;
+      let x = this.dustPositions[i * 3 + 0] + Math.sin(time * 0.45 + i * 1.1) * (0.002 + db * 0.004);
+      let y = this.dustPositions[i * 3 + 1] - dt * fallSpeed * (0.7 + (i % 5) * 0.16);
+      let z = this.dustPositions[i * 3 + 2] + Math.cos(time * 0.4 + i * 0.7) * (0.003 + db * 0.004);
 
       if (x - cameraPos.x > halfXZ) x -= halfXZ * 2;
       if (x - cameraPos.x < -halfXZ) x += halfXZ * 2;
@@ -232,6 +343,16 @@ export class AtmosphereAndPost {
     this.dreamPass.uniforms.uImpactFlash.value = impactFlash;
     this.dreamPass.uniforms.uBlackout.value = blackout;
     this.dreamPass.uniforms.uFreefallFactor.value = freefallFactor;
+    this.dreamPass.uniforms.uPresenceDread.value = presenceDread;
+    this.dreamPass.uniforms.uDesolationBlend.value = db;
+
+    if (anomaly && anomaly.active && anomaly.strength > 0.001) {
+      this.dreamPass.uniforms.uAnomalyPos.value.set(anomaly.uvX, anomaly.uvY);
+      this.dreamPass.uniforms.uAnomalyRadius.value = anomaly.radius;
+      this.dreamPass.uniforms.uAnomalyStrength.value = anomaly.strength;
+    } else {
+      this.dreamPass.uniforms.uAnomalyStrength.value = 0.0;
+    }
 
     this.composer.render();
   }

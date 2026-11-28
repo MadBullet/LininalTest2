@@ -6,12 +6,26 @@ export interface LibraryTextureSet {
   shelfNormal: THREE.CanvasTexture;
   shelfRoughness: THREE.CanvasTexture;
 
+  desolationShelfMap: THREE.CanvasTexture;
+  desolationShelfNormal: THREE.CanvasTexture;
+  desolationShelfRoughness: THREE.CanvasTexture;
+
   ceilingMap: THREE.CanvasTexture;
   ceilingNormal: THREE.CanvasTexture;
+
+  desolationCeilingMap: THREE.CanvasTexture;
+  desolationCeilingNormal: THREE.CanvasTexture;
 
   woodMap: THREE.CanvasTexture;
   woodNormal: THREE.CanvasTexture;
   woodRoughness: THREE.CanvasTexture;
+
+  concreteMap: THREE.CanvasTexture;
+  concreteNormal: THREE.CanvasTexture;
+  concreteRoughness: THREE.CanvasTexture;
+
+  sandMap: THREE.CanvasTexture;
+  sandNormal: THREE.CanvasTexture;
 
   marbleMap: THREE.CanvasTexture;
   marbleNormal: THREE.CanvasTexture;
@@ -71,16 +85,16 @@ function heightCanvasToNormalCanvas(heightCanvas: HTMLCanvasElement, strength: n
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const tl = sampleH(x - 1, y - 1);
-      const t  = sampleH(x,     y - 1);
+      const t = sampleH(x, y - 1);
       const tr = sampleH(x + 1, y - 1);
-      const l  = sampleH(x - 1, y);
-      const r  = sampleH(x + 1, y);
+      const l = sampleH(x - 1, y);
+      const r = sampleH(x + 1, y);
       const bl = sampleH(x - 1, y + 1);
-      const b  = sampleH(x,     y + 1);
+      const b = sampleH(x, y + 1);
       const br = sampleH(x + 1, y + 1);
 
-      const dX = (tr + 2 * r + br) - (tl + 2 * l + bl);
-      const dY = (bl + 2 * b + br) - (tl + 2 * t + tr);
+      const dX = tr + 2 * r + br - (tl + 2 * l + bl);
+      const dY = bl + 2 * b + br - (tl + 2 * t + tr);
 
       let nx = -dX * strength;
       let ny = dY * strength; // OpenGL +Y up
@@ -102,6 +116,50 @@ function heightCanvasToNormalCanvas(heightCanvas: HTMLCanvasElement, strength: n
   return outCanvas;
 }
 
+function drawJaggedCrack(
+  cCtx: CanvasRenderingContext2D,
+  hCtx: CanvasRenderingContext2D,
+  rand: () => number,
+  startX: number,
+  startY: number,
+  steps: number,
+  stepLen: number,
+  width: number,
+  color = 'rgba(18, 17, 16, 0.82)'
+): void {
+  cCtx.save();
+  hCtx.save();
+  cCtx.strokeStyle = color;
+  cCtx.lineWidth = width;
+  hCtx.strokeStyle = 'rgba(18, 18, 18, 0.9)';
+  hCtx.lineWidth = width + 1.4;
+
+  let x = startX;
+  let y = startY;
+  let ang = rand() * Math.PI * 2;
+
+  cCtx.beginPath();
+  hCtx.beginPath();
+  cCtx.moveTo(x, y);
+  hCtx.moveTo(x, y);
+
+  for (let s = 0; s < steps; s++) {
+    ang += (rand() - 0.5) * 1.15;
+    x += Math.cos(ang) * stepLen * (0.5 + rand() * 0.8);
+    y += Math.sin(ang) * stepLen * (0.5 + rand() * 0.8);
+    cCtx.lineTo(x, y);
+    hCtx.lineTo(x, y);
+
+    if (rand() < 0.24 && width > 1.2) {
+      drawJaggedCrack(cCtx, hCtx, rand, x, y, Math.max(3, Math.floor(steps * 0.45)), stepLen * 0.7, width * 0.55, color);
+    }
+  }
+  cCtx.stroke();
+  hCtx.stroke();
+  cCtx.restore();
+  hCtx.restore();
+}
+
 export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
   const aniso = Math.min(16, Math.max(4, maxAnisotropy));
 
@@ -116,37 +174,33 @@ export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
 
   const rand = mulberry32(90215);
 
-  // Pitch-dark dusty shelf cavity back-wall
   sCtx.fillStyle = '#090705';
   sCtx.fillRect(0, 0, W, H);
-
-  shCtx.fillStyle = '#121212'; // Deep cavity recess
+  shCtx.fillStyle = '#121212';
   shCtx.fillRect(0, 0, W, H);
-
   srCtx.fillStyle = '#e0e0e0';
   srCtx.fillRect(0, 0, W, H);
 
   const rows = 8;
   const cols = 3;
-  const rowH = H / rows; // 256px per shelf (~0.36m in world)
+  const rowH = H / rows;
   const colW = W / cols;
   const plankH = 26;
   const stileW = 34;
 
-  // Readable, natural aged leather, cloth & parchment bindings (earthy, muted, never pitch-black!)
   const bookPalettes = [
-    [112, 46, 38],  // antique oxblood leather
-    [88, 38, 34],   // dark burgundy
-    [50, 66, 84],   // dusty slate navy
-    [42, 54, 64],   // prussian charcoal
-    [118, 86, 52],  // raw umber calfskin
-    [96, 70, 44],   // aged walnut leather
-    [76, 62, 48],   // dusty sepia-brown
-    [56, 74, 52],   // muted library olive cloth
-    [142, 124, 96], // aged vellum / dusty parchment
-    [114, 64, 42],  // burnt sienna tome
-    [64, 52, 58],   // faded plum-grey ledger
-    [104, 90, 72],  // weathered ash-tan binding
+    [112, 46, 38],
+    [88, 38, 34],
+    [50, 66, 84],
+    [42, 54, 64],
+    [118, 86, 52],
+    [96, 70, 44],
+    [76, 62, 48],
+    [56, 74, 52],
+    [142, 124, 96],
+    [114, 64, 42],
+    [64, 52, 58],
+    [104, 90, 72],
   ];
 
   for (let r = 0; r < rows; r++) {
@@ -158,7 +212,6 @@ export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
       const bayLeft = c * colW + stileW * 0.5;
       const bayRight = (c + 1) * colW - stileW * 0.5;
 
-      // Dark planked wood back-panel inside the empty cavity
       const backGrad = sCtx.createLinearGradient(0, bayTop, 0, bayBottom);
       backGrad.addColorStop(0, '#050403');
       backGrad.addColorStop(0.5, '#0e0b08');
@@ -168,10 +221,8 @@ export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
 
       let x = bayLeft + 4;
       while (x < bayRight - 18) {
-        // Missing book gap / dark slot (~8% chance) — breaks repetition realistically!
         if (rand() < 0.085) {
-          const gapW = 12 + rand() * 28;
-          x += gapW;
+          x += 12 + rand() * 28;
           continue;
         }
 
@@ -187,7 +238,6 @@ export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
         const cg = Math.min(255, Math.floor(pal[1] * shade));
         const cb = Math.min(255, Math.floor(pal[2] * shade));
 
-        // Slight book tilt (~10% chance when there's room)
         const tilt = rand() < 0.11 ? (rand() - 0.5) * 0.085 : 0;
 
         sCtx.save();
@@ -208,7 +258,6 @@ export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
           srCtx.translate(-(x + bw * 0.5), -bayBottom);
         }
 
-        // Cylindrical spine shading with dark hinge creases on left/right
         const spineGrad = sCtx.createLinearGradient(x, 0, x + bw, 0);
         spineGrad.addColorStop(0.0, `rgb(${Math.floor(cr * 0.28)},${Math.floor(cg * 0.28)},${Math.floor(cb * 0.28)})`);
         spineGrad.addColorStop(0.18, `rgb(${cr},${cg},${cb})`);
@@ -219,7 +268,6 @@ export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
         sCtx.fillStyle = spineGrad;
         sCtx.fillRect(x, by, bw, bh);
 
-        // Heightmap for crisp Sobel normal map (each book protrudes uniquely!)
         const protrude = Math.floor(95 + rand() * 115);
         const hGrad = shCtx.createLinearGradient(x, 0, x + bw, 0);
         hGrad.addColorStop(0.0, 'rgb(32,32,32)');
@@ -230,12 +278,10 @@ export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
         shCtx.fillStyle = hGrad;
         shCtx.fillRect(x, by, bw, bh);
 
-        // Roughness per binding (cloth vs worn leather)
         const rough = Math.floor(145 + rand() * 85);
         srCtx.fillStyle = `rgb(${rough},${rough},${rough})`;
         srCtx.fillRect(x, by, bw, bh);
 
-        // Raised leather spine hubs / ribs & worn catalog labels
         const numRibs = 3 + Math.floor(rand() * 3);
         for (let rb = 1; rb <= numRibs; rb++) {
           const ry = by + Math.floor((bh / (numRibs + 1)) * rb);
@@ -246,14 +292,12 @@ export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
         }
 
         if (rand() < 0.45 && bw >= 18) {
-          // Tarnished gold band or faded paper spine tag
           const isTag = rand() < 0.42;
           if (isTag) {
             const ty = by + Math.floor(bh * (0.18 + rand() * 0.55));
             const th = Math.floor(14 + rand() * 18);
             sCtx.fillStyle = `rgba(148, 134, 108, ${0.38 + rand() * 0.25})`;
             sCtx.fillRect(x + 3, ty, bw - 6, th);
-            // Tiny unreadable ink lines on spine label
             sCtx.fillStyle = 'rgba(25, 18, 12, 0.55)';
             sCtx.fillRect(x + 5, ty + 4, bw - 10, 2);
             sCtx.fillRect(x + 6, ty + 9, bw - 12, 2);
@@ -266,7 +310,6 @@ export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
           }
         }
 
-        // Dust cap settled on top edge of book!
         sCtx.fillStyle = 'rgba(96, 86, 72, 0.28)';
         sCtx.fillRect(x + 1, by, bw - 2, 3);
 
@@ -277,7 +320,6 @@ export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
         x += bw + (rand() < 0.25 ? 2 : 0);
       }
 
-      // Balanced cavity Ambient Occlusion under upper shelf (keeps books readable!)
       const topAO = sCtx.createLinearGradient(0, bayTop, 0, bayTop + availH * 0.46);
       topAO.addColorStop(0.0, 'rgba(6, 4, 2, 0.78)');
       topAO.addColorStop(0.42, 'rgba(10, 7, 4, 0.32)');
@@ -299,7 +341,6 @@ export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
     }
   }
 
-  // Carved fluted walnut/oak vertical stiles & weathered shelf planks
   for (let c = 0; c <= cols; c++) {
     const sx = c * colW - stileW * 0.5;
     const wGrad = sCtx.createLinearGradient(sx, 0, sx + stileW, 0);
@@ -311,13 +352,11 @@ export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
     sCtx.fillStyle = wGrad;
     sCtx.fillRect(sx, 0, stileW, H);
 
-    // Fluted grooves on vertical stiles
     shCtx.fillStyle = '#e8e8e8';
     shCtx.fillRect(sx, 0, stileW, H);
     shCtx.fillStyle = '#b4b4b4';
     shCtx.fillRect(sx + 8, 0, 4, H);
     shCtx.fillRect(sx + stileW - 12, 0, 4, H);
-
     srCtx.fillStyle = '#9a9a9a';
     srCtx.fillRect(sx, 0, stileW, H);
   }
@@ -325,14 +364,13 @@ export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
   for (let r = 0; r <= rows; r++) {
     const sy = r * rowH - plankH * 0.5;
     const pGrad = sCtx.createLinearGradient(0, sy, 0, sy + plankH);
-    pGrad.addColorStop(0.0, '#755a40'); // Dusty top lip of plank
+    pGrad.addColorStop(0.0, '#755a40');
     pGrad.addColorStop(0.25, '#5c432d');
     pGrad.addColorStop(0.75, '#453120');
     pGrad.addColorStop(1.0, '#21170e');
     sCtx.fillStyle = pGrad;
     sCtx.fillRect(0, sy, W, plankH);
 
-    // Molded bevel profile in heightmap
     const phGrad = shCtx.createLinearGradient(0, sy, 0, sy + plankH);
     phGrad.addColorStop(0.0, '#d0d0d0');
     phGrad.addColorStop(0.3, '#ffffff');
@@ -349,7 +387,221 @@ export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
   const shelfNormalC = heightCanvasToNormalCanvas(shelfHeightC, 2.6);
 
   // ---------------------------------------------------------------------------
-  // 2. COFFERED CEILING BOOKSHELF TEXTURE (1024x1024 + Crisp Normal Map)
+  // 1B. DESOLATION ZONE SHELF ATLAS (2048x2048):
+  //     Cracked Brutalist Concrete Cubbies + Rotting Books Disintegrating into Sand!
+  // ---------------------------------------------------------------------------
+  const [dShelfC, dsCtx] = makeCanvas(W, H);
+  const [dShelfHeightC, dshCtx] = makeCanvas(W, H);
+  const [dShelfRoughC, dsrCtx] = makeCanvas(W, H);
+  const dRand = mulberry32(44197);
+
+  dsCtx.fillStyle = '#181816';
+  dsCtx.fillRect(0, 0, W, H);
+  dshCtx.fillStyle = '#181818';
+  dshCtx.fillRect(0, 0, W, H);
+  dsrCtx.fillStyle = '#efefef';
+  dsrCtx.fillRect(0, 0, W, H);
+
+  const rotPalettes = [
+    [122, 117, 105], // sun-bleached rotten vellum
+    [104, 98, 88],   // dry ash-cloth spine
+    [88, 84, 77],    // soot-stained grey ledger
+    [136, 126, 108], // crumbling sand-crust paper
+    [76, 73, 68],    // petrified charcoal tome
+    [114, 104, 90],  // decayed ochre parchment
+    [94, 91, 85],    // concrete-dusted binding
+  ];
+
+  const concPlankH = 32;
+  const concStileW = 42;
+
+  for (let r = 0; r < rows; r++) {
+    const bayBottom = (r + 1) * rowH - concPlankH * 0.5;
+    const bayTop = r * rowH + concPlankH * 0.5;
+    const availH = bayBottom - bayTop;
+
+    for (let c = 0; c < cols; c++) {
+      const bayLeft = c * colW + concStileW * 0.5;
+      const bayRight = (c + 1) * colW - concStileW * 0.5;
+
+      // Cracked dark concrete back-wall inside cubby
+      const backGrad = dsCtx.createLinearGradient(0, bayTop, 0, bayBottom);
+      backGrad.addColorStop(0, '#141413');
+      backGrad.addColorStop(0.55, '#252422');
+      backGrad.addColorStop(1, '#1b1a18');
+      dsCtx.fillStyle = backGrad;
+      dsCtx.fillRect(bayLeft, bayTop, bayRight - bayLeft, availH);
+
+      if (dRand() < 0.65) {
+        drawJaggedCrack(
+          dsCtx,
+          dshCtx,
+          dRand,
+          bayLeft + 30 + dRand() * (bayRight - bayLeft - 60),
+          bayTop + 20 + dRand() * (availH - 40),
+          8,
+          26,
+          2.2
+        );
+      }
+
+      // Sparse, slumped, half-disintegrated books turning into sand mounds!
+      let x = bayLeft + 6;
+      while (x < bayRight - 16) {
+        // Large empty gaps where books have completely turned to sand (~30% chance!)
+        if (dRand() < 0.30) {
+          const gapW = 24 + dRand() * 58;
+          // Draw a slumped mound of pale sand/ash in the empty gap!
+          const mx = x + gapW * 0.5;
+          const mh = 18 + dRand() * 34;
+          const sandG = dsCtx.createLinearGradient(0, bayBottom - mh, 0, bayBottom);
+          sandG.addColorStop(0, 'rgba(154, 144, 124, 0.85)');
+          sandG.addColorStop(1, 'rgba(116, 108, 92, 0.96)');
+          dsCtx.fillStyle = sandG;
+          dsCtx.beginPath();
+          dsCtx.moveTo(x - 8, bayBottom);
+          dsCtx.quadraticCurveTo(mx, bayBottom - mh, x + gapW + 8, bayBottom);
+          dsCtx.closePath();
+          dsCtx.fill();
+
+          dshCtx.fillStyle = 'rgb(138,138,138)';
+          dshCtx.beginPath();
+          dshCtx.moveTo(x - 8, bayBottom);
+          dshCtx.quadraticCurveTo(mx, bayBottom - mh, x + gapW + 8, bayBottom);
+          dshCtx.closePath();
+          dshCtx.fill();
+
+          x += gapW;
+          continue;
+        }
+
+        const bw = Math.floor(14 + dRand() * 28);
+        if (x + bw > bayRight - 4) break;
+
+        // Heavily eroded uneven book heights (some chewed halfway down into ragged paper!)
+        const eroded = dRand() < 0.38;
+        const bh = Math.floor(availH * (eroded ? 0.34 + dRand() * 0.28 : 0.56 + dRand() * 0.32));
+        const by = bayBottom - bh;
+
+        const pal = rotPalettes[Math.floor(dRand() * rotPalettes.length)];
+        const shade = 0.68 + dRand() * 0.44;
+        const cr = Math.min(255, Math.floor(pal[0] * shade));
+        const cg = Math.min(255, Math.floor(pal[1] * shade));
+        const cb = Math.min(255, Math.floor(pal[2] * shade));
+
+        // Stronger slumping tilt as books collapse against each other (~28% chance)
+        const tilt = dRand() < 0.28 ? (dRand() - 0.5) * 0.24 : 0;
+
+        dsCtx.save();
+        dshCtx.save();
+
+        if (tilt !== 0) {
+          dsCtx.translate(x + bw * 0.5, bayBottom);
+          dsCtx.rotate(tilt);
+          dsCtx.translate(-(x + bw * 0.5), -bayBottom);
+
+          dshCtx.translate(x + bw * 0.5, bayBottom);
+          dshCtx.rotate(tilt);
+          dshCtx.translate(-(x + bw * 0.5), -bayBottom);
+        }
+
+        const spineG = dsCtx.createLinearGradient(x, by, x + bw, by + bh);
+        spineG.addColorStop(0.0, `rgb(${Math.floor(cr * 0.55)},${Math.floor(cg * 0.55)},${Math.floor(cb * 0.55)})`);
+        spineG.addColorStop(0.35, `rgb(${cr},${cg},${cb})`);
+        spineG.addColorStop(0.78, `rgb(${Math.min(255, cr + 18)},${Math.min(255, cg + 15)},${Math.min(255, cb + 10)})`);
+        spineG.addColorStop(1.0, 'rgb(138, 128, 110)'); // Dissolving into sand at bottom!
+        dsCtx.fillStyle = spineG;
+        dsCtx.fillRect(x, by, bw, bh);
+
+        const protrude = Math.floor(82 + dRand() * 105);
+        dshCtx.fillStyle = `rgb(${protrude},${protrude},${protrude})`;
+        dshCtx.fillRect(x + 1, by, bw - 2, bh);
+
+        // Ragged torn spine fragments & exposed frayed pages
+        const tears = 2 + Math.floor(dRand() * 4);
+        for (let t = 0; t < tears; t++) {
+          const ty = by + dRand() * bh * 0.85;
+          const th = 4 + dRand() * 14;
+          dsCtx.fillStyle = dRand() < 0.5 ? 'rgba(22, 20, 18, 0.72)' : 'rgba(168, 158, 138, 0.55)';
+          dsCtx.fillRect(x + dRand() * 4, ty, bw - dRand() * 6, th);
+          dshCtx.fillStyle = 'rgb(48,48,48)';
+          dshCtx.fillRect(x + 2, ty, bw - 4, th * 0.7);
+        }
+
+        dsCtx.restore();
+        dshCtx.restore();
+
+        x += bw + (dRand() < 0.35 ? 3 : 0);
+      }
+
+      // Continuous drifted sand bed along the bottom lip of every concrete shelf bay!
+      const lipSandH = 14 + dRand() * 14;
+      const lipG = dsCtx.createLinearGradient(0, bayBottom - lipSandH, 0, bayBottom + 2);
+      lipG.addColorStop(0, 'rgba(156, 146, 126, 0.0)');
+      lipG.addColorStop(0.45, 'rgba(152, 142, 122, 0.74)');
+      lipG.addColorStop(1.0, 'rgba(128, 119, 102, 0.95)');
+      dsCtx.fillStyle = lipG;
+      dsCtx.fillRect(bayLeft, bayBottom - lipSandH, bayRight - bayLeft, lipSandH + 2);
+
+      // Deep brutalist concrete shadow under each lintel
+      const topAO = dsCtx.createLinearGradient(0, bayTop, 0, bayTop + availH * 0.44);
+      topAO.addColorStop(0.0, 'rgba(8, 8, 8, 0.82)');
+      topAO.addColorStop(0.5, 'rgba(14, 14, 13, 0.32)');
+      topAO.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
+      dsCtx.fillStyle = topAO;
+      dsCtx.fillRect(bayLeft, bayTop, bayRight - bayLeft, availH * 0.45);
+    }
+  }
+
+  // Brutalist Cast-Concrete Vertical Dividers & Horizontal Concrete Slabs (with cracks & spalling!)
+  for (let c = 0; c <= cols; c++) {
+    const sx = c * colW - concStileW * 0.5;
+    const cg = dsCtx.createLinearGradient(sx, 0, sx + concStileW, 0);
+    cg.addColorStop(0.0, '#2e2e2c');
+    cg.addColorStop(0.2, '#5c5b57');
+    cg.addColorStop(0.5, '#6d6b66');
+    cg.addColorStop(0.82, '#555450');
+    cg.addColorStop(1.0, '#2a2a28');
+    dsCtx.fillStyle = cg;
+    dsCtx.fillRect(sx, 0, concStileW, H);
+
+    dshCtx.fillStyle = '#e6e6e6';
+    dshCtx.fillRect(sx, 0, concStileW, H);
+    dsrCtx.fillStyle = '#d4d4d4';
+    dsrCtx.fillRect(sx, 0, concStileW, H);
+
+    for (let ck = 0; ck < 6; ck++) {
+      drawJaggedCrack(dsCtx, dshCtx, dRand, sx + concStileW * 0.5, dRand() * H, 7, 18, 2.0);
+    }
+  }
+
+  for (let r = 0; r <= rows; r++) {
+    const sy = r * rowH - concPlankH * 0.5;
+    const pg = dsCtx.createLinearGradient(0, sy, 0, sy + concPlankH);
+    pg.addColorStop(0.0, '#858075'); // Sand-dusted concrete lip
+    pg.addColorStop(0.28, '#696762');
+    pg.addColorStop(0.75, '#4f4e4a');
+    pg.addColorStop(1.0, '#262624');
+    dsCtx.fillStyle = pg;
+    dsCtx.fillRect(0, sy, W, concPlankH);
+
+    const phg = dshCtx.createLinearGradient(0, sy, 0, sy + concPlankH);
+    phg.addColorStop(0.0, '#d8d8d8');
+    phg.addColorStop(0.35, '#ffffff');
+    phg.addColorStop(1.0, '#969696');
+    dshCtx.fillStyle = phg;
+    dshCtx.fillRect(0, sy, W, concPlankH);
+
+    for (let ck = 0; ck < 9; ck++) {
+      drawJaggedCrack(dsCtx, dshCtx, dRand, dRand() * W, sy + concPlankH * 0.5, 5, 14, 1.8);
+    }
+  }
+
+  addOrganicGrain(dsCtx, W, H, 13, 719);
+  const dShelfNormalC = heightCanvasToNormalCanvas(dShelfHeightC, 2.9);
+
+  // ---------------------------------------------------------------------------
+  // 2. COFFERED CEILING BOOKSHELF TEXTURE (1024x1024 + Normal Map)
   // ---------------------------------------------------------------------------
   const CW = 1024;
   const [ceilC, cCtx] = makeCanvas(CW, CW);
@@ -420,7 +672,6 @@ export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
     bg.addColorStop(1, '#2b1f15');
     cCtx.fillStyle = bg;
     cCtx.fillRect(bx, 0, beamThick, CW);
-
     chCtx.fillStyle = '#ffffff';
     chCtx.fillRect(bx, 0, beamThick, CW);
   }
@@ -432,7 +683,6 @@ export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
     bg.addColorStop(1, '#2b1f15');
     cCtx.fillStyle = bg;
     cCtx.fillRect(0, by, CW, beamThick);
-
     chCtx.fillStyle = '#ffffff';
     chCtx.fillRect(0, by, CW, beamThick);
   }
@@ -440,7 +690,72 @@ export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
   const ceilNormalC = heightCanvasToNormalCanvas(ceilHeightC, 2.0);
 
   // ---------------------------------------------------------------------------
-  // 3. WEATHERED OAK WOOD TOP TEXTURE (1024x1024 - Shelf Roofs & Cornices)
+  // 2B. DESOLATION CRACKED BRUTALIST CONCRETE COFFERED CEILING (1024x1024)
+  // ---------------------------------------------------------------------------
+  const [dCeilC, dcCtx] = makeCanvas(CW, CW);
+  const [dCeilHeightC, dchCtx] = makeCanvas(CW, CW);
+  const dcRand = mulberry32(88317);
+
+  dcCtx.fillStyle = '#363634';
+  dcCtx.fillRect(0, 0, CW, CW);
+  dchCtx.fillStyle = '#626262';
+  dchCtx.fillRect(0, 0, CW, CW);
+
+  for (let r = 0; r < cRows; r++) {
+    for (let c = 0; c < cCols; c++) {
+      const x0 = c * cBayW + 20;
+      const y0 = r * cBayH + 20;
+      const bw = cBayW - 40;
+      const bh = cBayH - 40;
+
+      // Recessed brutalist concrete coffer panel
+      dcCtx.fillStyle = '#2a2a28';
+      dcCtx.fillRect(x0, y0, bw, bh);
+      dchCtx.fillStyle = '#303030';
+      dchCtx.fillRect(x0, y0, bw, bh);
+
+      // Inner stepped coffer lip
+      dcCtx.strokeStyle = '#484744';
+      dcCtx.lineWidth = 10;
+      dcCtx.strokeRect(x0 + 6, y0 + 6, bw - 12, bh - 12);
+      dchCtx.strokeStyle = '#929292';
+      dchCtx.lineWidth = 10;
+      dchCtx.strokeRect(x0 + 6, y0 + 6, bw - 12, bh - 12);
+
+      // Structural fractures & dark spalled cavities in concrete ceiling
+      if (dcRand() < 0.85) {
+        drawJaggedCrack(
+          dcCtx,
+          dchCtx,
+          dcRand,
+          x0 + 30 + dcRand() * (bw - 60),
+          y0 + 30 + dcRand() * (bh - 60),
+          9,
+          24,
+          2.6
+        );
+      }
+    }
+  }
+  for (let i = 0; i <= cCols; i++) {
+    const bx = i * cBayW - 18;
+    dcCtx.fillStyle = '#575652';
+    dcCtx.fillRect(bx, 0, 36, CW);
+    dchCtx.fillStyle = '#eaeaea';
+    dchCtx.fillRect(bx, 0, 36, CW);
+  }
+  for (let j = 0; j <= cRows; j++) {
+    const by = j * cBayH - 18;
+    dcCtx.fillStyle = '#595854';
+    dcCtx.fillRect(0, by, CW, 36);
+    dchCtx.fillStyle = '#eaeaea';
+    dchCtx.fillRect(0, by, CW, 36);
+  }
+  addOrganicGrain(dcCtx, CW, CW, 12, 313);
+  const dCeilNormalC = heightCanvasToNormalCanvas(dCeilHeightC, 2.3);
+
+  // ---------------------------------------------------------------------------
+  // 3. WEATHERED OAK WOOD TOP TEXTURE (1024x1024)
   // ---------------------------------------------------------------------------
   const WW = 1024;
   const [woodC, wCtx] = makeCanvas(WW, WW);
@@ -466,7 +781,6 @@ export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
     wCtx.fillStyle = `rgb(${r0},${g0},${b0})`;
     wCtx.fillRect(px + 3, 0, pW - 5, WW);
 
-    // Rich dark oak fiber streaks & knots
     for (let f = 0; f < 220; f++) {
       const fx = px + 4 + wRand() * (pW - 8);
       const fy = wRand() * WW;
@@ -480,7 +794,6 @@ export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
       whCtx.fillRect(fx, fy, 2, flen);
     }
 
-    // Wood knots (~2 per plank)
     for (let k = 0; k < 2; k++) {
       const kx = px + 24 + wRand() * (pW - 48);
       const ky = wRand() * WW;
@@ -495,34 +808,124 @@ export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
       wCtx.fill();
     }
 
-    // Deep bevel seam between planks
     wCtx.fillStyle = '#090603';
     wCtx.fillRect(px, 0, 4, WW);
     whCtx.fillStyle = '#181818';
     whCtx.fillRect(px, 0, 5, WW);
     wrCtx.fillStyle = '#e8e8e8';
     wrCtx.fillRect(px, 0, 6, WW);
-
-    // Dusty edges vs slightly scuffed center footpath
-    const dustG = wCtx.createLinearGradient(px, 0, px + pW, 0);
-    dustG.addColorStop(0, 'rgba(78, 70, 58, 0.14)');
-    dustG.addColorStop(0.5, 'rgba(0, 0, 0, 0)');
-    dustG.addColorStop(1, 'rgba(78, 70, 58, 0.14)');
-    wCtx.fillStyle = dustG;
-    wCtx.fillRect(px + 4, 0, pW - 6, WW);
-
-    const rGrad = wrCtx.createLinearGradient(px, 0, px + pW, 0);
-    rGrad.addColorStop(0, 'rgba(220,220,220,0.55)');
-    rGrad.addColorStop(0.5, 'rgba(135,135,135,0.55)');
-    rGrad.addColorStop(1, 'rgba(220,220,220,0.55)');
-    wrCtx.fillStyle = rGrad;
-    wrCtx.fillRect(px + 4, 0, pW - 6, WW);
   }
   addOrganicGrain(wCtx, WW, WW, 9, 551);
   const woodNormalC = heightCanvasToNormalCanvas(woodHeightC, 2.1);
 
   // ---------------------------------------------------------------------------
-  // 4. HONED WEATHERED TRAVERTINE / SLATE STONE BALCONY (1024x1024 - flat honed surface!)
+  // 3B. CRACKED BRUTALIST ARCHITECTURAL CONCRETE TEXTURE (1024x1024)
+  // ---------------------------------------------------------------------------
+  const [concC, cnCtx] = makeCanvas(WW, WW);
+  const [concHeightC, cnhCtx] = makeCanvas(WW, WW);
+  const [concRoughC, cnrCtx] = makeCanvas(WW, WW);
+  const cnRand = mulberry32(61205);
+
+  cnCtx.fillStyle = '#605f5b';
+  cnCtx.fillRect(0, 0, WW, WW);
+  cnhCtx.fillStyle = '#8c8c8c';
+  cnhCtx.fillRect(0, 0, WW, WW);
+  cnrCtx.fillStyle = '#dcdcdc';
+  cnrCtx.fillRect(0, 0, WW, WW);
+
+  // Brutalist formwork slab seams + weathered blotches + sand pockets
+  for (let i = 0; i < 620; i++) {
+    const cx = cnRand() * WW;
+    const cy = cnRand() * WW;
+    const rad = 14 + cnRand() * 88;
+    const kind = cnRand();
+    const g = cnCtx.createRadialGradient(cx, cy, 2, cx, cy, rad);
+    if (kind < 0.42) {
+      // Damp ash/soot weathering
+      g.addColorStop(0, 'rgba(34, 34, 32, 0.20)');
+    } else if (kind < 0.78) {
+      // Pale leached lime/concrete
+      g.addColorStop(0, 'rgba(132, 130, 124, 0.17)');
+    } else {
+      // Fine drifted desert-ash sand film
+      g.addColorStop(0, 'rgba(158, 147, 125, 0.22)');
+    }
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    cnCtx.fillStyle = g;
+    cnCtx.beginPath();
+    cnCtx.arc(cx, cy, rad, 0, Math.PI * 2);
+    cnCtx.fill();
+  }
+
+  // Formwork panel seams & tie-rod holes
+  const formStep = WW / 4;
+  for (let f = 0; f < 4; f++) {
+    const pos = f * formStep;
+    cnCtx.fillStyle = 'rgba(28, 28, 26, 0.68)';
+    cnCtx.fillRect(pos, 0, 3, WW);
+    cnCtx.fillRect(0, pos, WW, 3);
+    cnhCtx.fillStyle = '#343434';
+    cnhCtx.fillRect(pos, 0, 4, WW);
+    cnhCtx.fillRect(0, pos, WW, 4);
+
+    // Brutalist circular tie-rod cones
+    for (let g = 0; g < 4; g++) {
+      const hx = pos + formStep * 0.5;
+      const hy = g * formStep + formStep * 0.5;
+      cnCtx.fillStyle = 'rgba(24, 24, 22, 0.72)';
+      cnCtx.beginPath();
+      cnCtx.arc(hx, hy, 5.5, 0, Math.PI * 2);
+      cnCtx.fill();
+      cnhCtx.fillStyle = '#181818';
+      cnhCtx.beginPath();
+      cnhCtx.arc(hx, hy, 6.0, 0, Math.PI * 2);
+      cnhCtx.fill();
+    }
+  }
+
+  // Heavy structural cracks & spalled pits across the concrete
+  for (let ck = 0; ck < 34; ck++) {
+    drawJaggedCrack(
+      cnCtx,
+      cnhCtx,
+      cnRand,
+      cnRand() * WW,
+      cnRand() * WW,
+      11,
+      28,
+      1.6 + cnRand() * 2.2
+    );
+  }
+  addOrganicGrain(cnhCtx, WW, WW, 9, 404);
+  addOrganicGrain(cnCtx, WW, WW, 12, 405);
+  const concNormalC = heightCanvasToNormalCanvas(concHeightC, 2.35);
+
+  // ---------------------------------------------------------------------------
+  // 3C. WIND-RIPPLED FINE ASH-SAND DRIFT TEXTURE (512x512)
+  // ---------------------------------------------------------------------------
+  const SW = 512;
+  const [sandC, snCtx] = makeCanvas(SW, SW);
+  const [sandHeightC, snhCtx] = makeCanvas(SW, SW);
+  snCtx.fillStyle = '#8f8470';
+  snCtx.fillRect(0, 0, SW, SW);
+  snhCtx.fillStyle = '#808080';
+  snhCtx.fillRect(0, 0, SW, SW);
+
+  for (let y = 0; y < SW; y++) {
+    const ripple = Math.sin((y / SW) * Math.PI * 28.0) * 0.5 + 0.5;
+    const cVal = Math.floor(126 + ripple * 22);
+    const hVal = Math.floor(104 + ripple * 48);
+    snCtx.fillStyle = `rgba(${cVal + 14}, ${cVal + 5}, ${cVal - 10}, 0.35)`;
+    snCtx.fillRect(0, y, SW, 1);
+    snhCtx.fillStyle = `rgb(${hVal},${hVal},${hVal})`;
+    snhCtx.fillRect(0, y, SW, 1);
+  }
+  addOrganicGrain(snCtx, SW, SW, 14, 733);
+  addOrganicGrain(snhCtx, SW, SW, 10, 734);
+  const sandNormalC = heightCanvasToNormalCanvas(sandHeightC, 1.45);
+
+  // ---------------------------------------------------------------------------
+  // 4. HONED WEATHERED TRAVERTINE / SLATE STONE BALCONY (1024x1024)
   // ---------------------------------------------------------------------------
   const [marbC, mCtx] = makeCanvas(CW, CW);
   const [marbHeightC, mhCtx] = makeCanvas(CW, CW);
@@ -531,12 +934,11 @@ export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
 
   mCtx.fillStyle = '#5c5349';
   mCtx.fillRect(0, 0, CW, CW);
-  mhCtx.fillStyle = '#808080'; // Flat honed stone plane (no lumpy circular craters!)
+  mhCtx.fillStyle = '#808080';
   mhCtx.fillRect(0, 0, CW, CW);
   mrCtx.fillStyle = '#828282';
   mrCtx.fillRect(0, 0, CW, CW);
 
-  // Smooth mineral clouding in albedo & roughness only (keeps surface flat like honed stone!)
   for (let i = 0; i < 850; i++) {
     const cx = mRand() * CW;
     const cy = mRand() * CW;
@@ -560,7 +962,6 @@ export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
     mrCtx.fill();
   }
 
-  // Subtle hairline fractures & mineral veins
   for (let v = 0; v < 55; v++) {
     const isCrack = mRand() < 0.30;
     mCtx.strokeStyle = isCrack ? 'rgba(26, 22, 18, 0.42)' : 'rgba(138, 126, 108, 0.16)';
@@ -584,10 +985,8 @@ export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
     mhCtx.stroke();
   }
 
-  // Fine stone micro-grain in heightmap before slab joints
   addOrganicGrain(mhCtx, CW, CW, 5, 619);
 
-  // Ashlar stone slab joints (4x4 slabs with clean recessed mortar lines)
   const slabN = 4;
   const slabS = CW / slabN;
   for (let i = 0; i < slabN; i++) {
@@ -608,7 +1007,7 @@ export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
   const marbNormalC = heightCanvasToNormalCanvas(marbHeightC, 1.15);
 
   // ---------------------------------------------------------------------------
-  // 5. SCATTERED AGED PAPER PAGE TEXTURE (for fallen pages on ruined shelves)
+  // 5. SCATTERED AGED PAPER PAGE TEXTURE
   // ---------------------------------------------------------------------------
   const [pageC, pgCtx] = makeCanvas(128, 160);
   pgCtx.fillStyle = '#6e624d';
@@ -624,7 +1023,7 @@ export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
   pageMap.colorSpace = THREE.SRGBColorSpace;
 
   // ---------------------------------------------------------------------------
-  // 6. SUBTLE SOFT LAMP DUST HALO (delicate, restrained, never blinding!)
+  // 6. SUBTLE SOFT LAMP DUST HALO
   // ---------------------------------------------------------------------------
   const [glowC, gCtx] = makeCanvas(128, 128);
   const gGrad = gCtx.createRadialGradient(64, 64, 1, 64, 64, 64);
@@ -679,12 +1078,26 @@ export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
     shelfNormal: toRepeatableTexture(shelfNormalC, false, aniso),
     shelfRoughness: toRepeatableTexture(shelfRoughC, false, aniso),
 
+    desolationShelfMap: toRepeatableTexture(dShelfC, true, aniso),
+    desolationShelfNormal: toRepeatableTexture(dShelfNormalC, false, aniso),
+    desolationShelfRoughness: toRepeatableTexture(dShelfRoughC, false, aniso),
+
     ceilingMap: toRepeatableTexture(ceilC, true, aniso),
     ceilingNormal: toRepeatableTexture(ceilNormalC, false, aniso),
+
+    desolationCeilingMap: toRepeatableTexture(dCeilC, true, aniso),
+    desolationCeilingNormal: toRepeatableTexture(dCeilNormalC, false, aniso),
 
     woodMap: toRepeatableTexture(woodC, true, aniso),
     woodNormal: toRepeatableTexture(woodNormalC, false, aniso),
     woodRoughness: toRepeatableTexture(woodRoughC, false, aniso),
+
+    concreteMap: toRepeatableTexture(concC, true, aniso),
+    concreteNormal: toRepeatableTexture(concNormalC, false, aniso),
+    concreteRoughness: toRepeatableTexture(concRoughC, false, aniso),
+
+    sandMap: toRepeatableTexture(sandC, true, aniso),
+    sandNormal: toRepeatableTexture(sandNormalC, false, aniso),
 
     marbleMap: toRepeatableTexture(marbC, true, aniso),
     marbleNormal: toRepeatableTexture(marbNormalC, false, aniso),
