@@ -5,6 +5,7 @@ import {
   WorldGenerator,
 } from '../world/WorldGenerator';
 import { AudioEngine, RemotePlayerSoundKind, SurfaceMaterial } from '../audio/AudioEngine';
+import { HazardEffects } from '../world/AnomalyHazards';
 
 export type DreamPhase =
   | 'normal'
@@ -155,10 +156,15 @@ export class PlayerController {
   public onFlashlightChanged?: (on: boolean) => void;
   public onLocalActionSfx?: (kind: RemotePlayerSoundKind, surface: SurfaceMaterial) => void;
   public onWorldResetByLocal?: (seed: number, cycle: number, isAbyss: boolean) => void;
+  public onSharedShelfTouch?: (collider: AABBCollider) => void;
+  public onPlayerDeath?: () => void;
 
   // Co-op shared world flags
   public coopSharedWorldMode = false;
   public coopSpawnSlot = 0;
+  private hazardEffects: HazardEffects = { windX: 0, windZ: 0, speedScale: 1, gravityScale: 1, mist: 0 };
+
+  public setHazardEffects(effects: HazardEffects): void { this.hazardEffects = effects; }
 
   constructor(
     camera: THREE.PerspectiveCamera,
@@ -1089,7 +1095,10 @@ export class PlayerController {
     }
 
     // Gravity
-    this.velocity.y = Math.max(-26.5, this.velocity.y - GRAVITY * this.world.getGravityMultiplierAt(this.position.x, this.position.y, this.position.z) * clampedDt);
+    const gravity = this.hazardEffects.gravityScale < 0
+      ? this.hazardEffects.gravityScale
+      : this.world.getGravityMultiplierAt(this.position.x, this.position.y, this.position.z) * this.hazardEffects.gravityScale;
+    this.velocity.y = Math.max(-26.5, Math.min(11, this.velocity.y - GRAVITY * gravity * clampedDt));
 
     // 1. Auto Ledge Grab / Mantle while airborne (works across ALL infinite tiers!)
     const lookFX = -sinY;
@@ -1205,6 +1214,14 @@ export class PlayerController {
   }
 
   private moveAndCollide(dt: number, suppressNormalLandSfx = false): void {
+    // Apply environmental drift to the actual collision sweep, including jumps
+    // and wallruns, without accumulating an artificial permanent velocity.
+    const oldX = this.velocity.x, oldZ = this.velocity.z;
+    const vxAdjustment = oldX * (this.hazardEffects.speedScale - 1) + this.hazardEffects.windX;
+    const vzAdjustment = oldZ * (this.hazardEffects.speedScale - 1) + this.hazardEffects.windZ;
+    this.velocity.x += vxAdjustment;
+    this.velocity.z += vzAdjustment;
+    const effectiveX = this.velocity.x, effectiveZ = this.velocity.z;
     const totalDisp = Math.hypot(this.velocity.x, this.velocity.y, this.velocity.z) * dt;
     const subSteps = Math.min(4, Math.max(1, Math.ceil(totalDisp / 0.65)));
     const subDt = dt / subSteps;
@@ -1215,6 +1232,16 @@ export class PlayerController {
       this.moveAndCollideStep(subDt, suppressNormalLandSfx);
       if (this.phase === 'dead_blackout') return;
     }
+    const restoreComponent = (old: number, effective: number, after: number, adjustment: number): number => {
+      if (adjustment === 0) return after;
+      if (Math.abs(after - effective) < 1e-6) return old;
+      // A wall may cancel the drift. Never turn a cancelled force into an
+      // artificial kick in the opposite direction when removing the offset.
+      if (effective * after <= 0 || Math.abs(effective) < 1e-6) return 0;
+      return old * Math.min(1, Math.abs(after / effective));
+    };
+    this.velocity.x = restoreComponent(oldX, effectiveX, this.velocity.x, vxAdjustment);
+    this.velocity.z = restoreComponent(oldZ, effectiveZ, this.velocity.z, vzAdjustment);
   }
 
   private moveAndCollideStep(dt: number, suppressNormalLandSfx = false): void {
@@ -1386,7 +1413,8 @@ export class PlayerController {
       this.hasJumpedInAir = false;
       this.hasVertWallranInAir = false;
       this.currentSurface = landedCollider.surface;
-      this.world.tryTriggerShelfTip(landedCollider);
+      if (this.coopSharedWorldMode) this.onSharedShelfTouch?.(landedCollider);
+      else this.world.tryTriggerShelfTip(landedCollider);
       this.velocity.x += (landedCollider.slidePushX ?? 0) * dt * 4;
       this.velocity.z += (landedCollider.slidePushZ ?? 0) * dt * 4;
     } else {
@@ -1394,8 +1422,16 @@ export class PlayerController {
     }
   }
 
+  public killByCollapse(): void {
+    if (this.phase === 'dead_blackout') return;
+    this.velocity.set(0, 0, 0);
+    this.triggerFatalFallDeath(0);
+  }
+
   private triggerFatalFallDeath(dropMeters: number): void {
+    if (this.phase === 'dead_blackout') return;
     this.phase = 'dead_blackout';
+    this.onPlayerDeath?.();
     this.deathTimer = 0;
     this.impactFlash = 1.0;
     this.blackoutProgress = 0.85;

@@ -13,18 +13,6 @@ LAUNCHER_V3_C = os.path.join(REPO_ROOT, "scripts", "launcher_v3.c")
 OUT_DIR = os.path.join(REPO_ROOT, "compiled")
 os.makedirs(OUT_DIR, exist_ok=True)
 
-HEARTBEAT_SNIPPET = """
-<script>
-if (location.hostname === '127.0.0.1') {
-  setInterval(function() { fetch('/ping', { cache: 'no-store' }).catch(function(){}); }, 2500);
-  window.addEventListener('pagehide', function() {
-    if (navigator.sendBeacon) navigator.sendBeacon('/bye', '1');
-  });
-}
-</script>
-"""
-
-
 def guess_mime(rel_path: str) -> str:
     low = rel_path.lower()
     if low.endswith(".html"):
@@ -76,7 +64,7 @@ def build_single_html(dist_dir: str, include_heartbeat: bool) -> bytes:
     return html.encode("utf-8")
 
 
-def build_vfs_exe(commit_sha: str, base_name: str, profile_tag: str):
+def build_vfs_exe(commit_sha: str, base_name: str):
     """
     Builds a self-contained Windows x64 .exe embedding the full Vite dist/
     (HTML, JS, CSS, all 184 real audio files) + built-in 4-player Porthole /coop-ws server!
@@ -94,27 +82,26 @@ def build_vfs_exe(commit_sha: str, base_name: str, profile_tag: str):
 
     dist_dir = os.path.join(work_dir, "dist")
 
-    # Inject local window lifecycle heartbeat into dist/index.html
-    idx_path = os.path.join(dist_dir, "index.html")
-    with open(idx_path, "r", encoding="utf-8") as f:
-        idx_html = f.read()
-    if "/ping" not in idx_html:
-        idx_html = idx_html.replace("</body>", HEARTBEAT_SNIPPET + "\n</body>")
-        with open(idx_path, "w", encoding="utf-8") as f:
-            f.write(idx_html)
-
     exe_out = os.path.join(OUT_DIR, f"{base_name}.exe")
-    cmd = [
-        sys.executable, "-m", "ziglang", "cc",
-        "-target", "x86_64-windows-gnu",
-        "-O2", "-s",
-        f"-DAPP_PROFILE_DIR=\"{profile_tag}\"",
-        "-Wl,--subsystem,windows",
-        LAUNCHER_V3_C,
-        "-lws2_32", "-lshell32",
-        "-o", exe_out,
-    ]
-    subprocess.run(cmd, check=True)
+    # Build the native WebView2 window and the loopback/LAN server from the
+    # same archived commit as the assets, not from a possibly dirty checkout.
+    c_object = os.path.join(work_dir, "launcher.o")
+    cpp_object = os.path.join(work_dir, "webview_window.o")
+    zig = [sys.executable, "-m", "ziglang"]
+    target = ["-target", "x86_64-windows-gnu"]
+    subprocess.run(zig + ["cc"] + target + ["-O2", "-c", os.path.join(work_dir, "scripts", "launcher_v3.c"), "-o", c_object], check=True)
+    subprocess.run(zig + ["c++"] + target + ["-std=c++17", "-O2", "-I", os.path.join(work_dir, "third_party", "webview2"),
+        "-c", os.path.join(work_dir, "scripts", "webview_window.cpp"), "-o", cpp_object], check=True)
+    subprocess.run(zig + ["c++"] + target + ["-O2", "-s", "-Wl,--subsystem,windows", c_object, cpp_object,
+        "-lws2_32", "-lole32", "-loleaut32", "-luuid", "-lshlwapi", "-lshell32", "-luser32", "-lgdi32", "-lversion", "-o", exe_out], check=True)
+
+    # Redistribute required notices alongside the embedded game resources.
+    with open(os.path.join(dist_dir, "THIRD_PARTY_LICENSES.txt"), "w", encoding="utf-8") as notices:
+        for path in ("third_party/webview/LICENSE", "third_party/webview2/LICENSE.txt"):
+            with open(os.path.join(work_dir, path), encoding="utf-8") as source:
+                notices.write(f"{path}\n\n{source.read()}\n\n")
+
+    shutil.copyfile(os.path.join(dist_dir, "THIRD_PARTY_LICENSES.txt"), os.path.join(OUT_DIR, f"{base_name}_licenses.txt"))
 
     # Verify PE header
     with open(exe_out, "rb") as ef:
@@ -162,4 +149,4 @@ if __name__ == "__main__":
     target_ver = sys.argv[1] if len(sys.argv) > 1 else "v0.9.0"
     target_sha = sys.argv[2] if len(sys.argv) > 2 else "HEAD"
     safe_tag = re.sub(r"[^a-zA-Z0-9_.-]", "_", target_ver)
-    build_vfs_exe(target_sha, f"LiminalLibrary_{safe_tag}", f"LiminalLibraryApp_{safe_tag}")
+    build_vfs_exe(target_sha, f"LiminalLibrary_{safe_tag}")

@@ -1,10 +1,9 @@
 name: Publish Release Executables
 
+# Publishing is manual. This workflow only publishes explicitly marked beta builds;
+# a final release requires its own approval and completed verification.
 on:
-  push:
-    branches:
-      - 'arena/**'
-      - 'main'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -13,7 +12,7 @@ jobs:
   release-exes:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout full history
+      - name: Checkout current branch commit
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -28,29 +27,32 @@ jobs:
           python3 -m pip install --upgrade pip ziglang
           npm ci
 
-      - name: Compile Windows x64 .exe for current version
+      - name: Test and build Windows x64 beta
         id: build_step
         run: |
           PKG_VER=$(node -p "require('./package.json').version")
+          case "$PKG_VER" in
+            1.0.0-beta.*) ;;
+            *) echo "This workflow is restricted to 1.0 beta versions." >&2; exit 1 ;;
+          esac
           TAG="v${PKG_VER}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          npm test
           python3 scripts/build-releases.py "${TAG}" "HEAD"
           ls -lh compiled/
 
-      - name: Publish GitHub Release with Standalone Windows .exe
+      - name: Publish beta with Windows executable and notices
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ steps.build_step.outputs.tag }}"
           EXE_FILE="compiled/LiminalLibrary_${TAG}.exe"
-          COMMIT_MSG=$(git log -1 --pretty=%s)
+          LICENSE_FILE="compiled/LiminalLibrary_${TAG}_licenses.txt"
           if ! gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release create "${TAG}" \
-              "${EXE_FILE}" \
+            gh release create "${TAG}" --draft --prerelease \
               --target "${GITHUB_SHA}" \
-              --title "${TAG} — ${COMMIT_MSG}" \
-              --notes "Автономная 64-битная Windows (.exe) сборка со встроенным архивом всех 184 аудиофайлов и встроенным сервером кооператива до 4 игроков (совместимо с Porthole на порту 5173 без установки Node.js)."
-          else
-            gh release upload "${TAG}" "${EXE_FILE}" --clobber
+              --title "1.0 — бета" \
+              --notes-file docs/release-notes-1.0-beta.md
           fi
-
+          gh release upload "${TAG}" "${EXE_FILE}" "${LICENSE_FILE}" --clobber
+          gh release edit "${TAG}" --draft=false --prerelease --title "1.0 — бета" --notes-file docs/release-notes-1.0-beta.md

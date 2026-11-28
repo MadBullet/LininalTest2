@@ -67,11 +67,11 @@
     <!-- Start / Pause / Co-op / Sound Catalog Overlay -->
     <div id="menu-overlay" class="menu-overlay">
       <div class="menu-panel wide">
-        <div class="eyebrow">ЛИМИНАЛЬНЫЙ АРХИВ · ВЕРСИЯ X</div>
+        <div class="eyebrow">ЛИМИНАЛЬНЫЙ АРХИВ · 1.0 БЕТА</div>
         <h1 class="title">БИБЛИОТЕКА СНОВ</h1>
 
         <div class="menu-tabs">
-          <button id="tab-main" class="menu-tab active">АРХИВ СНА</button>
+          <button id="tab-main" class="menu-tab active">ОДИНОЧНАЯ ИГРА</button>
           <button id="tab-coop" class="menu-tab">КООПЕРАТИВ (ДО 4)</button>
           <button id="tab-sounds" class="menu-tab">КАТАЛОГ ЗВУКОВ</button>
           <button id="tab-notes" class="menu-tab">ЗАПИСКИ</button>
@@ -81,10 +81,10 @@
         <div id="panel-main" class="tab-pane scroll-pane">
           <p class="subtitle">
             Бесконечные деревянные своды переплетаются с расколотыми бетонными руинами Зоны опустения.
-            Прыгайте между ярусами, скользите вдоль карнизов или исследуйте архив вчетвером с пространственным эхо-голосом.
+            Прыгайте по карнизам, бегите по стенам или исследуйте архив вчетвером с пространственным эхо-голосом.
           </p>
 
-          <button id="btn-enter" class="primary-btn">ВОЙТИ В СОН</button>
+          <button id="btn-enter" class="primary-btn">ОДИНОЧНАЯ ИГРА</button>
 
           <div class="controls-grid">
             <div class="ctrl-row"><kbd>W A S D</kbd><span>Движение</span></div>
@@ -117,9 +117,9 @@
         <!-- TAB 2: 4-PLAYER CO-OP & ACOUSTIC VOICE CHAT (PORTHOLE COMPATIBLE) -->
         <div id="panel-coop" class="tab-pane scroll-pane coop-panel hidden">
           <div class="coop-porthole-note">
-            <strong>Игра по сети через Porthole (до 4 человек):</strong> создатель комнаты пробрасывает порт
-            <code>5173</code> в Porthole и нажимает «Создать комнату». Друзья открывают адрес Porthole в браузере
-            (или вводят <code>IP:порт</code> ниже) и нажимают «Войти в комнату». Синхронизируются мир, паркур, фонари и 3D-голос с эхом и преградами.
+            <strong>Игра по сети через Porthole (до 4 человек):</strong> создатель комнаты нажимает «Создать комнату» и пробрасывает порт
+            <code>5173</code> в Porthole. Сетевой сервер запускается только при создании комнаты. Друзья открывают адрес Porthole в браузере
+            (или вводят адрес хоста <code>IP:порт</code> ниже) и нажимают «Войти в комнату». Синхронизируются мир, паркур, фонари и 3D-голос с эхом и преградами.
           </div>
 
           <!-- Profile & Character Model Selection -->
@@ -166,6 +166,7 @@
                 </div>
               </div>
               <div id="coop-roster-list" class="coop-roster-list"></div>
+              <button id="btn-coop-enter" class="primary-btn">ВОЙТИ В СОВМЕСТНЫЙ СОН</button>
             </div>
 
             <div id="coop-error-msg" class="coop-error-msg hidden"></div>

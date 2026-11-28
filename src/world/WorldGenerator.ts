@@ -3,6 +3,8 @@ import { fbm2D, hash2i, hash3i } from '../utils/noise';
 import { LibraryTextureSet } from '../graphics/ProceduralTextures';
 import { SurfaceMaterial } from '../audio/AudioEngine';
 import { PLAQUE_LORE_ENTRIES } from './PlaqueLore';
+import { FallingShelfPhysics, FallingShelfSnapshot, StaticBox } from './FallingShelfPhysics';
+import { CollapseArea, CollapseEvent, COLLAPSE_AREA_RADIUS, COLLAPSE_WARNING_SECONDS, COLLAPSE_BLOCK_SECONDS } from './MajorCollapse';
 
 export const GRID_PITCH = 2.10;       // 1.10m shelf width + 1.00m chasm = 2.10m
 export const SHELF_WIDTH = 1.10;      // Walkable width of bookshelf roof
@@ -68,6 +70,14 @@ export interface AABBCollider {
   tipRisk?: number;
   slidePushX?: number;
   slidePushZ?: number;
+  dynamicShelf?: boolean;
+}
+
+export interface SharedShelfState {
+  key: string;
+  timer: number;
+  released: boolean;
+  physics: FallingShelfSnapshot;
 }
 
 export interface LampInstance {
@@ -275,26 +285,34 @@ export class WorldGenerator {
   private collectedWorldNoteIds = new Set<string>();
   private discoveredLoreIndices: number[] = [];
 
-  // Random Tipping Shelf event state (single shelf tilts without knocking down neighbors!)
-  private tippedShelves = new Map<
-    string,
-    {
-      cellKey: string;
-      wx: number;
-      wz: number;
-      origTopY: number;
-      minY: number;
-      isConcrete: boolean;
-      tipDirX: number;
-      tipDirZ: number;
-      timer: number;
-      angle: number;
-      maxAngle: number;
-      group: THREE.Group;
-    }
-  >();
+  // Each moving shelf has an independent rigid-body world with fixed neighbours.
+  private tippedShelves = new Map<string, {
+    cellKey: string;
+    physics: FallingShelfPhysics;
+    group: THREE.Group;
+    timer: number;
+    released: boolean;
+    boxes: AABBCollider[];
+    lastTerrainX: number;
+    lastTerrainY: number;
+    lastTerrainZ: number;
+    isConcrete: boolean;
+    tipDirX: number;
+    tipDirZ: number;
+  }>();
+  // Removed after a resting shelf expires; forget it when its origin chunk unloads.
+  private spentShelfKeys = new Set<string>();
+  private attemptedShelfKeys = new Set<string>();
   private shelfTipCooldown = 8.0;
+  /** Guests display authoritative snapshots rather than running a divergent simulation. */
+  public replicateShelfState = false;
+  public markedEchoShelf: string | null = null;
+  private shelfInterestPositions: Array<{ x: number; y: number; z: number }> | null = null;
+  private collapseAreas: CollapseArea[] = [];
+  private collapseBlocker: AABBCollider | null = null;
+  private collapseGeometryKey = '';
   public onShelfTipStarted?: (isConcrete: boolean, wx: number, wy: number, wz: number) => void;
+  public onShelfExpired?: (key: string) => void;
 
   private disturbedLampIndex = -1;
   private disturbedLampTimer = 0;
@@ -532,6 +550,8 @@ export class WorldGenerator {
     const cx = mx * WELL_BLOCK + jx;
     const cz = mz * WELL_BLOCK + jz;
 
+    // Leave the through-route clear of vertical rifts on every tier.
+    if (Math.abs(cx) <= 6 && cz <= 6) return null;
     if (!this.isAlternateAbyssRealm && (tier === 0 || tier === -1) && Math.hypot(cx, cz) < 20) {
       return null;
     }
@@ -568,6 +588,10 @@ export class WorldGenerator {
   }
 
   public isPointInCeilingHole(wx: number, wz: number, tier: number): boolean {
+    for (const area of this.collapseAreas) {
+      if (tier <= area.tier && tier >= area.tier - 2 &&
+          Math.abs(wx - area.x) < COLLAPSE_AREA_RADIUS && Math.abs(wz - area.z) < COLLAPSE_AREA_RADIUS) return true;
+    }
     const gx = Math.round(wx / GRID_PITCH);
     const gz = Math.round(wz / GRID_PITCH);
     const well = this.findNearbyWellCenter(gx, gz, tier);
@@ -612,6 +636,8 @@ export class WorldGenerator {
     const centerGX = cSGX - offX;
     const centerGZ = cSGZ - offZ;
 
+    // Enclosed roofs and walls must not cut across the guaranteed forward route.
+    if (Math.abs(centerGX) <= 5 && centerGZ <= 5) return null;
     // Keep immediate entrance balcony & inter-tier rift shafts clear
     if (tier === 0 && !this.isAlternateAbyssRealm && Math.hypot(centerGX, centerGZ - 1) < 14) {
       return null;
@@ -622,7 +648,9 @@ export class WorldGenerator {
 
     const tierSeed = this.getTierSeed(tier);
     const spawnRoll = hash2i(cSGX, cSGZ, tierSeed + 6101);
-    if (spawnRoll < 0.46) return null;
+    // Previously 54% of eligible blocks contained a chamber. Keep the same
+    // deterministic hash, but make encounters approximately three times rarer.
+    if (spawnRoll < 0.82) return null;
 
     const yBase = getTierBaseY(tier);
     const rawFloor = Math.round((-2.8 + hash2i(cSGX, cSGZ, tierSeed + 6133) * 4.8) / 0.72) * 0.72;
@@ -773,6 +801,10 @@ export class WorldGenerator {
     }
 
     this.clearTippedShelves();
+    this.collapseAreas = [];
+    this.collapseBlocker = null;
+    this.collapseGeometryKey = '';
+    this.markedEchoShelf = null;
     this.chunks.clear();
     this.lastCenterChunkX = 999999;
     this.lastCenterChunkZ = 999999;
@@ -977,12 +1009,15 @@ export class WorldGenerator {
       const baseMX = Math.round(centerGX / WELL_BLOCK);
       const baseMZ = Math.round(centerGZ / WELL_BLOCK);
 
-      const activeHoles: Array<[number, number]> = [];
+      const activeHoles: Array<[number, number, number]> = [];
+      for (const area of this.collapseAreas) {
+        if (tier <= area.tier && tier >= area.tier - 2 && activeHoles.length < MAX_CEILING_HOLES) activeHoles.push([area.x, area.z, COLLAPSE_AREA_RADIUS]);
+      }
       for (let dmx = -2; dmx <= 2; dmx++) {
         for (let dmz = -2; dmz <= 2; dmz++) {
           const w = this.getSpiralWellForBlock(baseMX + dmx, baseMZ + dmz, tier);
           if (w && activeHoles.length < MAX_CEILING_HOLES) {
-            activeHoles.push([w[0] * GRID_PITCH, w[1] * GRID_PITCH]);
+            activeHoles.push([w[0] * GRID_PITCH, w[1] * GRID_PITCH, BREACH_HALF_WORLD]);
           }
         }
       }
@@ -992,7 +1027,7 @@ export class WorldGenerator {
           unit.holesUniform.value[hi].set(
             activeHoles[hi][0],
             activeHoles[hi][1],
-            BREACH_HALF_WORLD,
+            activeHoles[hi][2],
             1.0
           );
         } else {
@@ -1008,7 +1043,7 @@ export class WorldGenerator {
       for (let i = -8; i <= 8; i++) {
         const bx = snapX + i * spacing;
         const crossesX = activeHoles.some(
-          ([hx, hz]) => Math.abs(bx - hx) < BREACH_HALF_WORLD + 0.3 && Math.abs(snapZ - hz) < span * 0.5
+          ([hx, hz, radius]) => Math.abs(bx - hx) < radius + 0.3 && Math.abs(snapZ - hz) < span * 0.5
         );
         if (!crossesX) {
           const dFactor = this.computeDesolationFactor(
@@ -1032,7 +1067,7 @@ export class WorldGenerator {
 
         const bz = snapZ + i * spacing;
         const crossesZ = activeHoles.some(
-          ([hx, hz]) => Math.abs(bz - hz) < BREACH_HALF_WORLD + 0.3 && Math.abs(snapX - hx) < span * 0.5
+          ([hx, hz, radius]) => Math.abs(bz - hz) < radius + 0.3 && Math.abs(snapX - hx) < span * 0.5
         );
         if (!crossesZ) {
           const dFactor = this.computeDesolationFactor(
@@ -1807,6 +1842,22 @@ export class WorldGenerator {
       plaqueVariant: -1,
     };
 
+    // A continuous through-route begins at the entrance and extends towards
+    // negative Z. Its low wave creates gentle relief; occasional one-metre
+    // breaks remain jumps, rather than forcing a change of tier or a fall.
+    // Other cells still retain their full procedural variety and secrets.
+    if (gx === 0 && gz <= -1) {
+      const along = -gz - 1;
+      return {
+        ...empty,
+        exists: true,
+        topY: yBaseOffset + 2.16 * Math.sin(along / 28),
+        axis: 'Z',
+        isConcrete,
+        hasSandCap: isConcrete && hash2i(gx, gz, tierSeed + 4177) > 0.65,
+      };
+    }
+
     // -------------------------------------------------------------------------
     // A. HIDDEN INTER-TIER RIFT: ASYMMETRIC PARKOUR CHIMNEY (`tier` -> `tier + 1`)
     //    Rare, concealed behind monolith stacks, with JUST enough extra ledges
@@ -2442,6 +2493,12 @@ export class WorldGenerator {
   private getCellWithConnections(gx: number, gz: number, tier = 0): CellInfo {
     const c = this.sampleCellRaw(gx, gz, tier);
     if (!c.exists) return c;
+    if (gx === 0 && gz <= -1) {
+      // A one-metre gap every ninth cell keeps forward travel dynamic. The
+      // change in height across it is below the controller's jump capability.
+      c.connectPosZ = gz < -1 && (-gz % 9 !== 0);
+      return c;
+    }
 
     // Seamless solid floor & walls inside 5x5 Anomaly Chambers!
     const [offX, offZ] = this.getTierSectorOffsets(tier);
@@ -2526,6 +2583,7 @@ export class WorldGenerator {
     let tipDirZ = 0;
     let tipRisk = 0;
     if (
+      !(gx === 0 && gz <= -1) &&
       !cell.reachesCeiling &&
       !cell.connectPosX &&
       !cell.connectPosZ &&
@@ -2692,7 +2750,7 @@ export class WorldGenerator {
       });
     }
 
-    if (cell.connectPosX || cell.bridgePosXTargetY !== undefined) {
+    if (!(gx === -1 && gz <= -1) && (cell.connectPosX || cell.bridgePosXTargetY !== undefined)) {
       const nxCell = this.sampleCellRaw(gx + 1, gz, tier);
       const targetY =
         cell.bridgePosXTargetY !== undefined ? cell.bridgePosXTargetY : nxCell.topY;
@@ -2984,6 +3042,19 @@ export class WorldGenerator {
         this.chunks.delete(k);
       }
     }
+    // A vanished shelf stays absent while its origin chunk remains loaded;
+    // once that chunk unloads it can be generated anew on a future visit.
+    if (!this.shelfInterestPositions) {
+      for (const collection of [this.spentShelfKeys, this.attemptedShelfKeys]) {
+        for (const key of collection) {
+          const [tier, gx, gz] = key.split(':').map(Number);
+          const chunkKey = `${Math.floor(gx / CHUNK_CELLS)},${Math.floor(gz / CHUNK_CELLS)},${tier}`;
+          if (!neededKeys.has(chunkKey)) collection.delete(key);
+        }
+      }
+    } else {
+      this.pruneSharedShelfHistory();
+    }
 
     this.rebuildInstanceBuffers();
   }
@@ -3042,22 +3113,13 @@ export class WorldGenerator {
     this.activeAnomalyChambers = [];
 
     for (const chunk of this.chunks.values()) {
-      for (const c of chunk.colliders) {
-        const tipped = c.cellKey && this.tippedShelves.get(c.cellKey);
-        if (tipped) {
-          c.canTip = false;
-          c.topY = tipped.origTopY - Math.sin(tipped.angle) * 1.35;
-          c.slidePushX = tipped.tipDirX * Math.sin(tipped.angle) * 5.6;
-          c.slidePushZ = tipped.tipDirZ * Math.sin(tipped.angle) * 5.6;
-        }
-      }
       for (const ac of chunk.anomalyChambers) {
         this.activeAnomalyChambers.push(ac);
       }
 
       for (const sb of chunk.shelfBoxes) {
         // Hide static shelf instances for any single shelf that has dynamically tipped sideways!
-        if (sb.cellKey && this.tippedShelves.has(sb.cellKey)) {
+        if (sb.cellKey && (this.tippedShelves.has(sb.cellKey) || this.spentShelfKeys.has(sb.cellKey) || this.isCollapseDestroyedShelf(sb.cellKey))) {
           continue;
         }
         const bodyHalfDrop = sb.sy * 0.5 + 0.04;
@@ -3521,143 +3583,323 @@ export class WorldGenerator {
     };
   }
 
-  /**
-   * Single-Shelf Tipping Random Event!
-   * When stepped on, an eligible shelf groans, shudders, and tips sideways (~33°..52°) over the chasm
-   * WITHOUT knocking down any neighboring shelves!
-   */
-  public tryTriggerShelfTip(collider: AABBCollider, forceTrigger = false): boolean {
-    if (!collider.canTip || !collider.cellKey) return false;
-    if (this.tippedShelves.has(collider.cellKey)) return false;
+  /** Update persistent collapse damage and the temporary, traversable-around obstruction. */
+  public setCollapseState(areas: readonly CollapseArea[], event: Readonly<CollapseEvent> | null): void {
+    const blocking = Boolean(event && event.age >= COLLAPSE_WARNING_SECONDS && event.age < COLLAPSE_BLOCK_SECONDS);
+    const key = JSON.stringify([areas, blocking ? event?.id : null]);
+    if (key === this.collapseGeometryKey) return;
+    this.collapseGeometryKey = key;
+    this.collapseAreas = areas.map(area => ({ ...area }));
+    this.collapseBlocker = blocking && event ? {
+      minX: event.x - 2.8, maxX: event.x + 2.8,
+      minZ: event.z - 1.1, maxZ: event.z + 1.1,
+      minY: event.y - 0.5, topY: event.y + 2.3, surface: 'concrete',
+    } : null;
+    for (const unit of this.ceilingUnits) unit.lastSnapX = NaN;
+    this.rebuildInstanceBuffers();
+  }
 
+  private isCollapseDestroyedShelf(key: string | undefined): boolean {
+    if (!key || this.collapseAreas.length === 0) return false;
+    const [tier, gx, gz] = key.split(':').map(Number);
+    // Keep the guaranteed through-route stable even after debris settles.
+    if (gx === 0 && gz <= -1) return false;
+    return this.collapseAreas.some(area => tier <= area.tier && tier >= area.tier - 2 &&
+      Math.abs(gx * GRID_PITCH - area.x) < COLLAPSE_AREA_RADIUS &&
+      Math.abs(gz * GRID_PITCH - area.z) < COLLAPSE_AREA_RADIUS);
+  }
+
+  /** Find a deterministic shelf even when its chunk is outside this player's view. */
+  public getShelfCollider(key: string): AABBCollider | null {
+    if (!/^-?\d+:-?\d+:-?\d+$/.test(key)) return null;
+    const parts = key.split(':').map(Number);
+    if (parts.length !== 3 || parts.some(n => !Number.isSafeInteger(n) || Math.abs(n) > 1000000)) return null;
+    const [tier, gx, gz] = parts;
+    const cx = Math.floor(gx / CHUNK_CELLS), cz = Math.floor(gz / CHUNK_CELLS);
+    const chunk = this.chunks.get(`${cx},${cz},${tier}`) ?? this.generateChunk(cx, cz, tier);
+    return chunk.colliders.find(c => c.cellKey === key) ?? null;
+  }
+
+  /** Find an isolated unstable shelf near an arbitrary participant. */
+  public findUnstableShelfNear(x: number, y: number, z: number, radius = 11): AABBCollider | null {
+    const span = CHUNK_CELLS * GRID_PITCH;
+    const tier = getTierIndexAtY(y);
+    let best: AABBCollider | null = null;
+    let bestDistance = radius * radius;
+    for (let cx = Math.floor((x - radius) / span); cx <= Math.floor((x + radius) / span); cx++) {
+      for (let cz = Math.floor((z - radius) / span); cz <= Math.floor((z + radius) / span); cz++) {
+        const chunk = this.chunks.get(`${cx},${cz},${tier}`) ?? this.generateChunk(cx, cz, tier);
+        for (const c of chunk.colliders) {
+          if (!c.canTip || !c.cellKey || this.tippedShelves.has(c.cellKey) || this.spentShelfKeys.has(c.cellKey) || this.isCollapseDestroyedShelf(c.cellKey) || Math.abs(c.topY - y) > 2.5) continue;
+          const sx = (c.minX + c.maxX) / 2, sz = (c.minZ + c.maxZ) / 2;
+          const d2 = (sx - x) ** 2 + (sz - z) ** 2;
+          if (d2 > 3 * 3 && d2 < bestDistance) { best = c; bestDistance = d2; }
+        }
+      }
+    }
+    return best;
+  }
+
+  /** An eligible shelf becomes an independent physical body, without dominoes. */
+  public tryTriggerShelfTip(collider: AABBCollider, forceTrigger = false, silent = false): boolean {
+    if ((!collider.canTip && !forceTrigger) || !collider.cellKey || this.tippedShelves.has(collider.cellKey) || this.spentShelfKeys.has(collider.cellKey) || this.isCollapseDestroyedShelf(collider.cellKey)) return false;
+    if (!forceTrigger && collider.cellKey === this.markedEchoShelf) return false;
     if (!forceTrigger) {
-      if (this.shelfTipCooldown > 0) return false;
-      const risk = collider.tipRisk ?? 0.05;
-      if (Math.random() > risk) {
-        // Prevent rolling 60 times/sec while standing on the same shelf: disarm this collider for now
+      if (this.shelfTipCooldown > 0 || this.attemptedShelfKeys.has(collider.cellKey)) return false;
+      if (Math.random() > (collider.tipRisk ?? 0.05)) {
+        this.attemptedShelfKeys.add(collider.cellKey);
         collider.canTip = false;
         return false;
       }
     }
-
+    const key = collider.cellKey;
+    const parts = key.split(':').map(Number);
+    if (parts.length !== 3 || parts.some(n => !Number.isFinite(n))) return false;
+    const [tier, gx, gz] = parts;
+    const cx = Math.floor(gx / CHUNK_CELLS), cz = Math.floor(gz / CHUNK_CELLS);
+    const chunk = this.chunks.get(`${cx},${cz},${tier}`) ?? this.generateChunk(cx, cz, tier);
+    const spec = chunk.shelfBoxes.find(box => box.cellKey === key);
+    if (!spec) return false;
     collider.canTip = false;
-    this.shelfTipCooldown = 22.0;
+    this.shelfTipCooldown = 22;
 
-    const wx = (collider.minX + collider.maxX) * 0.5;
-    const wz = (collider.minZ + collider.maxZ) * 0.5;
-    const origTopY = collider.topY;
-    const isConcrete = Boolean(collider.isConcrete);
-    const tipDirX = collider.tipDirX ?? 0;
-    const tipDirZ = collider.tipDirZ ?? 0;
-
-    // Build an articulated visual 3D shelf pivoting around a realistic hinge 5.4m below its top!
-    const hingeDepth = 5.6;
-    const pivotY = origTopY - hingeDepth;
-    const pivotX = wx + tipDirX * (SHELF_WIDTH * 0.45);
-    const pivotZ = wz + tipDirZ * (SHELF_WIDTH * 0.45);
-
-    const group = new THREE.Group();
-    group.position.set(pivotX, pivotY, pivotZ);
-
-    const bodyH = Math.min(18.0, Math.max(7.5, origTopY - collider.minY));
-    const mat = new THREE.MeshStandardMaterial({
-      map: isConcrete ? this.textures.desolationShelfMap : this.textures.shelfMap,
-      normalMap: isConcrete ? this.textures.desolationShelfNormal : this.textures.shelfNormal,
-      roughness: isConcrete ? 0.94 : 0.85,
-      color: isConcrete ? '#8b8880' : '#7a5c42',
+    const physics = new FallingShelfPhysics({
+      center: { x: spec.x, y: spec.topY - spec.sy / 2, z: spec.z },
+      width: spec.sx - 0.04, height: spec.sy, depth: spec.sz - 0.04,
+      mass: spec.isConcrete ? 600 : 180,
     });
-    this.applyAtmosphericFogShader(mat);
-
-    const bodyMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(SHELF_WIDTH - 0.04, bodyH, SHELF_WIDTH - 0.04),
-      mat
-    );
-    bodyMesh.position.set(wx - pivotX, origTopY - bodyH * 0.5 - pivotY, wz - pivotZ);
-    group.add(bodyMesh);
-
-    const capMat = new THREE.MeshStandardMaterial({
-      map: isConcrete ? this.textures.concreteMap : this.textures.woodMap,
+    const material = new THREE.MeshStandardMaterial({
+      map: spec.isConcrete ? this.textures.desolationShelfMap : this.textures.shelfMap,
+      normalMap: spec.isConcrete ? this.textures.desolationShelfNormal : this.textures.shelfNormal,
       roughness: 0.9,
-      color: isConcrete ? '#96938a' : '#5e432c',
+      color: spec.isConcrete ? '#8b8880' : '#7a5c42',
     });
-    this.applyAtmosphericFogShader(capMat);
-    const capMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(SHELF_WIDTH + 0.08, 0.12, SHELF_WIDTH + 0.08),
-      capMat
-    );
-    capMesh.position.set(wx - pivotX, origTopY - 0.06 - pivotY, wz - pivotZ);
-    group.add(capMesh);
-
+    this.applyAtmosphericFogShader(material);
+    const capMaterial = new THREE.MeshStandardMaterial({
+      map: spec.isConcrete ? this.textures.concreteMap : this.textures.woodMap,
+      roughness: 0.9,
+      color: spec.isConcrete ? '#96938a' : '#5e432c',
+    });
+    this.applyAtmosphericFogShader(capMaterial);
+    const group = new THREE.Group();
+    group.add(new THREE.Mesh(new THREE.BoxGeometry(spec.sx - 0.04, spec.sy, spec.sz - 0.04), material));
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(spec.sx + 0.08, 0.12, spec.sz + 0.08), capMaterial);
+    cap.position.y = spec.sy / 2 - 0.06;
+    group.add(cap);
+    group.position.set(spec.x, spec.topY - spec.sy / 2, spec.z);
     this.scene.add(group);
 
-    // Max angle: ~36° if leaning toward nearby stacks, ~52° over open void — neighbors NEVER domino-fall!
-    const maxAngle = 0.64 + Math.random() * 0.24;
-
-    this.tippedShelves.set(collider.cellKey, {
-      cellKey: collider.cellKey,
-      wx,
-      wz,
-      origTopY,
-      minY: collider.minY,
-      isConcrete,
-      tipDirX,
-      tipDirZ,
-      timer: 0,
-      angle: 0,
-      maxAngle,
-      group,
-    });
-
+    const moving = {
+      cellKey: key, physics, group, timer: 0, released: false,
+      boxes: [] as AABBCollider[],
+      lastTerrainX: Infinity, lastTerrainY: Infinity, lastTerrainZ: Infinity,
+      isConcrete: spec.isConcrete,
+      tipDirX: collider.tipDirX ?? 0,
+      tipDirZ: collider.tipDirZ ?? 0,
+    };
+    this.tippedShelves.set(key, moving);
+    this.refreshFallingShelfTerrain(moving);
+    this.updateFallingShelfBoxes(moving);
     this.rebuildInstanceBuffers();
-    this.onShelfTipStarted?.(isConcrete, wx, origTopY, wz);
+    if (!silent) this.onShelfTipStarted?.(spec.isConcrete, spec.x, spec.topY, spec.z);
     return true;
   }
 
-  private updateTippingShelves(dt: number): void {
-    if (this.tippedShelves.size === 0) return;
+  /** Current world state can be replayed for a late join or host transfer. */
+  public getSharedShelfStates(): SharedShelfState[] {
+    return Array.from(this.tippedShelves.values(), shelf => ({
+      key: shelf.cellKey, timer: shelf.timer, released: shelf.released,
+      physics: shelf.physics.snapshot(),
+    }));
+  }
 
-    for (const ts of this.tippedShelves.values()) {
-      ts.timer += dt;
+  public getSpentShelfKeys(): string[] { return [...this.spentShelfKeys]; }
 
-      if (ts.timer < 0.42) {
-        // Phase 1 (0..0.42s): Ominous structural crack & warning shudder under player's boots!
-        const shake = Math.sin(ts.timer * 58.0) * 0.022 * (ts.timer / 0.42);
-        ts.group.rotation.set(ts.tipDirZ * shake, 0, -ts.tipDirX * shake);
-      } else if (ts.angle < ts.maxAngle) {
-        // Phase 2 (0.42s..1.65s): Gravity-accelerated sideways tilt to resting lean angle!
-        const t = Math.min(1.0, (ts.timer - 0.42) / 1.18);
-        const eased = t * t * (3.0 - 2.0 * t);
-        ts.angle = ts.maxAngle * eased;
-        ts.group.rotation.set(ts.tipDirZ * ts.angle, 0, -ts.tipDirX * ts.angle);
+  /** Keep vanished shelves while their origin remains close to any participant. */
+  public setShelfInterestPositions(positions: Array<{ x: number; y: number; z: number }> | null): void {
+    this.shelfInterestPositions = positions;
+    if (positions) this.pruneSharedShelfHistory();
+  }
 
-        // Update matching chunk collider so player slides sideways off the tilting top!
-        for (const chunk of this.chunks.values()) {
-          for (let i = 0; i < chunk.colliders.length; i++) {
-            const c = chunk.colliders[i];
-            if (c.cellKey === ts.cellKey) {
-              c.topY = ts.origTopY - Math.sin(ts.angle) * 1.35;
-              const slideSpeed = Math.sin(ts.angle) * 5.6;
-              c.slidePushX = ts.tipDirX * slideSpeed;
-              c.slidePushZ = ts.tipDirZ * slideSpeed;
-            }
-          }
-        }
+  private pruneSharedShelfHistory(): void {
+    if (!this.shelfInterestPositions) return;
+    const span = CHUNK_CELLS * GRID_PITCH;
+    for (const collection of [this.spentShelfKeys, this.attemptedShelfKeys]) {
+      for (const key of collection) {
+        const [tier, gx, gz] = key.split(':').map(Number);
+        const cx = Math.floor(gx / CHUNK_CELLS), cz = Math.floor(gz / CHUNK_CELLS);
+        const nearby = this.shelfInterestPositions.some(p =>
+          Math.abs(Math.floor(p.x / span) - cx) <= ACTIVE_RADIUS &&
+          Math.abs(Math.floor(p.z / span) - cz) <= ACTIVE_RADIUS &&
+          Math.abs(getTierIndexAtY(p.y) - tier) <= 1);
+        if (!nearby) collection.delete(key);
       }
     }
   }
 
-  private clearTippedShelves(): void {
-    for (const ts of this.tippedShelves.values()) {
-      this.scene.remove(ts.group);
-      ts.group.traverse((child) => {
-        if (child instanceof THREE.Mesh) {
-          child.geometry.dispose();
-          const materials = Array.isArray(child.material) ? child.material : [child.material];
-          materials.forEach((material) => material.dispose());
+  /** Apply a single host snapshot. The sender is validated by the relay/client. */
+  public applySharedShelfState(value: unknown): boolean {
+    if (!value || typeof value !== 'object') return false;
+    const state = value as Partial<SharedShelfState>;
+    if (typeof state.key !== 'string' || typeof state.timer !== 'number' ||
+        !Number.isFinite(state.timer) || state.timer < 0 ||
+        typeof state.released !== 'boolean' || !state.physics ||
+        state.released !== state.physics.released) return false;
+    const validator = new FallingShelfPhysics({ center: { x: 0, y: 0, z: 0 }, width: 1, height: 1, depth: 1 });
+    if (!validator.restore(state.physics)) return false;
+    const collider = this.getShelfCollider(state.key);
+    if (!collider) return false;
+    let shelf = this.tippedShelves.get(state.key);
+    if (!shelf) {
+      this.spentShelfKeys.delete(state.key);
+      if (!this.tryTriggerShelfTip(collider, true, state.timer > 1)) return false;
+      shelf = this.tippedShelves.get(state.key)!;
+    }
+    if (!shelf.physics.restore(state.physics)) return false;
+    shelf.timer = state.timer;
+    shelf.released = state.released;
+    const p = shelf.physics.getPosition(), q = shelf.physics.getQuaternion();
+    shelf.group.position.set(p.x, p.y, p.z);
+    shelf.group.quaternion.set(q.x, q.y, q.z, q.w);
+    if (!shelf.released) {
+      shelf.group.rotation.z = -shelf.tipDirX * Math.sin(shelf.timer * 58) * 0.012;
+      shelf.group.rotation.x = shelf.tipDirZ * Math.sin(shelf.timer * 58) * 0.012;
+    }
+    this.updateFallingShelfBoxes(shelf);
+    return true;
+  }
+
+  /** Collapse a pre-marked unstable shelf when a footstep echo reaches it. */
+  public crumbleMarkedShelf(key: string): boolean {
+    const collider = this.getShelfCollider(key);
+    if (!collider?.canTip || this.tippedShelves.has(key) || this.spentShelfKeys.has(key)) return false;
+    if (!this.applySharedShelfExpired(key)) return false;
+    this.onShelfExpired?.(key);
+    return true;
+  }
+
+  public applySharedShelfExpired(key: string): boolean {
+    if (this.spentShelfKeys.has(key) && !this.tippedShelves.has(key)) return true;
+    if (!this.getShelfCollider(key)) return false;
+    const shelf = this.tippedShelves.get(key);
+    if (shelf) {
+      this.scene.remove(shelf.group);
+      this.disposeFallingShelf(shelf.group);
+      this.tippedShelves.delete(key);
+    }
+    this.spentShelfKeys.add(key);
+    this.rebuildInstanceBuffers();
+    return true;
+  }
+
+  private refreshFallingShelfTerrain(shelf: (typeof this.tippedShelves extends Map<string, infer V> ? V : never)): void {
+    const pos = shelf.physics.getPosition();
+    const boxes: StaticBox[] = [];
+    const addCollider = (c: AABBCollider) => {
+      if (c.cellKey === shelf.cellKey || c.dynamicShelf ||
+          (c.cellKey && (this.tippedShelves.has(c.cellKey) || this.spentShelfKeys.has(c.cellKey) || this.isCollapseDestroyedShelf(c.cellKey))) ||
+          c.topY < pos.y - 32 || c.minY > pos.y + 32 ||
+          c.maxX < pos.x - 14 || c.minX > pos.x + 14 || c.maxZ < pos.z - 14 || c.minZ > pos.z + 14) return;
+      boxes.push({ minX: c.minX, maxX: c.maxX, minY: c.minY, maxY: c.topY, minZ: c.minZ, maxZ: c.maxZ });
+    };
+    if (!this.isAlternateAbyssRealm) this.entranceColliders.forEach(addCollider);
+    // Simulate terrain at the shelf, not the host's camera. Distant cooperative
+    // players may disturb a shelf in a chunk the host has not rendered.
+    const span = CHUNK_CELLS * GRID_PITCH;
+    const minCX = Math.floor((pos.x - 14) / span), maxCX = Math.floor((pos.x + 14) / span);
+    const minCZ = Math.floor((pos.z - 14) / span), maxCZ = Math.floor((pos.z + 14) / span);
+    const physicsTier = getTierIndexAtY(pos.y);
+    for (let tier = physicsTier - 1; tier <= physicsTier + 1; tier++) {
+      for (let cx = minCX; cx <= maxCX; cx++) for (let cz = minCZ; cz <= maxCZ; cz++) {
+        const chunk = this.chunks.get(`${cx},${cz},${tier}`) ?? this.generateChunk(cx, cz, tier);
+        chunk.colliders.forEach(addCollider);
+      }
+    }
+    // Ceiling slabs are solid except at existing inter-tier rifts. Tessellate
+    // around the body to let it actually fall through a breach.
+    const fromX = Math.floor((pos.x - 14) / GRID_PITCH);
+    const toX = Math.ceil((pos.x + 14) / GRID_PITCH);
+    const fromZ = Math.floor((pos.z - 14) / GRID_PITCH);
+    const toZ = Math.ceil((pos.z + 14) / GRID_PITCH);
+    const centerTier = getTierIndexAtY(pos.y);
+    for (let tier = centerTier - 1; tier <= centerTier + 1; tier++) {
+      const y = getTierCeilingY(tier);
+      if (Math.abs(y - pos.y) > 32) continue;
+      for (let gx = fromX; gx <= toX; gx++) for (let gz = fromZ; gz <= toZ; gz++) {
+        const x = gx * GRID_PITCH, z = gz * GRID_PITCH;
+        if (this.isPointInCeilingHole(x, z, tier)) continue;
+        boxes.push({ minX: x - GRID_PITCH / 2, maxX: x + GRID_PITCH / 2,
+          minY: y - 0.18, maxY: y, minZ: z - GRID_PITCH / 2, maxZ: z + GRID_PITCH / 2 });
+      }
+    }
+    shelf.physics.setStaticBoxes(boxes);
+    shelf.lastTerrainX = pos.x; shelf.lastTerrainY = pos.y; shelf.lastTerrainZ = pos.z;
+  }
+
+  private updateFallingShelfBoxes(shelf: (typeof this.tippedShelves extends Map<string, infer V> ? V : never)): void {
+    const velocity = shelf.physics.getVelocity();
+    shelf.boxes = shelf.physics.getCollisionSlices().map(box => ({
+      minX: box.minX, maxX: box.maxX, minY: box.minY, topY: box.maxY,
+      minZ: box.minZ, maxZ: box.maxZ,
+      surface: shelf.isConcrete ? 'concrete' : 'wood',
+      dynamicShelf: true,
+      slidePushX: velocity.x * 0.4, slidePushZ: velocity.z * 0.4,
+    }));
+  }
+
+  private updateTippingShelves(dt: number): void {
+    if (dt <= 0 || this.replicateShelfState) return;
+    let rebuild = false;
+    for (const [key, shelf] of this.tippedShelves) {
+      shelf.timer += dt;
+      if (!shelf.released && shelf.timer >= 0.42) {
+        shelf.released = true;
+        shelf.physics.release(shelf.tipDirX, shelf.tipDirZ);
+      }
+      if (shelf.released) {
+        shelf.physics.step(dt);
+        const p = shelf.physics.getPosition();
+        const q = shelf.physics.getQuaternion();
+        shelf.group.position.set(p.x, p.y, p.z);
+        shelf.group.quaternion.set(q.x, q.y, q.z, q.w);
+        if (Math.hypot(p.x - shelf.lastTerrainX, p.y - shelf.lastTerrainY, p.z - shelf.lastTerrainZ) > 4) {
+          this.refreshFallingShelfTerrain(shelf);
         }
-      });
+      } else {
+        // An audible, brief warning before the rigid body is released.
+        shelf.group.rotation.z = -shelf.tipDirX * Math.sin(shelf.timer * 58) * 0.012;
+        shelf.group.rotation.x = shelf.tipDirZ * Math.sin(shelf.timer * 58) * 0.012;
+      }
+      this.updateFallingShelfBoxes(shelf);
+      if (shelf.physics.getStoppedSeconds() >= 40) {
+        this.scene.remove(shelf.group);
+        this.disposeFallingShelf(shelf.group);
+        this.tippedShelves.delete(key);
+        this.spentShelfKeys.add(key);
+        this.onShelfExpired?.(key);
+        rebuild = true;
+      }
+    }
+    if (rebuild) this.rebuildInstanceBuffers();
+  }
+
+  private disposeFallingShelf(group: THREE.Group): void {
+    group.traverse(child => {
+      if (!(child instanceof THREE.Mesh)) return;
+      child.geometry.dispose();
+      const materials = Array.isArray(child.material) ? child.material : [child.material];
+      materials.forEach(material => material.dispose());
+    });
+  }
+
+  private clearTippedShelves(): void {
+    for (const shelf of this.tippedShelves.values()) {
+      this.scene.remove(shelf.group);
+      this.disposeFallingShelf(shelf.group);
     }
     this.tippedShelves.clear();
+    this.spentShelfKeys.clear();
+    this.attemptedShelfKeys.clear();
   }
 
   public queryNearbyColliders(x: number, z: number, out: AABBCollider[], radius = 2.8): void {
@@ -3690,6 +3932,7 @@ export class WorldGenerator {
           if (!chunk) continue;
           for (let i = 0; i < chunk.colliders.length; i++) {
             const c = chunk.colliders[i];
+            if (c.cellKey && (this.tippedShelves.has(c.cellKey) || this.spentShelfKeys.has(c.cellKey) || this.isCollapseDestroyedShelf(c.cellKey))) continue;
             if (
               x + radius >= c.minX &&
               x - radius <= c.maxX &&
@@ -3700,6 +3943,13 @@ export class WorldGenerator {
             }
           }
         }
+      }
+    }
+    if (this.collapseBlocker && x + radius >= this.collapseBlocker.minX && x - radius <= this.collapseBlocker.maxX &&
+        z + radius >= this.collapseBlocker.minZ && z - radius <= this.collapseBlocker.maxZ) out.push(this.collapseBlocker);
+    for (const shelf of this.tippedShelves.values()) {
+      for (const c of shelf.boxes) {
+        if (x + radius >= c.minX && x - radius <= c.maxX && z + radius >= c.minZ && z - radius <= c.maxZ) out.push(c);
       }
     }
   }

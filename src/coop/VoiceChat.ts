@@ -76,6 +76,7 @@ export class VoiceChat {
   private incomingVolumeValue = 1.15;
 
   private mediaStream: MediaStream | null = null;
+  private microphoneGeneration = 0;
   private micSource: MediaStreamAudioSourceNode | null = null;
   private scriptProcessor: ScriptProcessorNode | null = null;
   private silentZeroGain: GainNode | null = null;
@@ -197,13 +198,14 @@ export class VoiceChat {
     if (deviceId !== undefined) {
       this.selectedDeviceId = deviceId;
     }
+    this.stopMicrophone();
+    const generation = this.microphoneGeneration;
     await this.audioEngine.init();
+    if (generation !== this.microphoneGeneration) return false;
     const ctx = this.audioEngine.getAudioContext();
     if (!ctx || !navigator.mediaDevices?.getUserMedia) {
       return false;
     }
-
-    this.stopMicrophone();
 
     try {
       const audioConstraint: MediaTrackConstraints = {
@@ -215,10 +217,15 @@ export class VoiceChat {
         audioConstraint.deviceId = { exact: this.selectedDeviceId };
       }
 
-      this.mediaStream = await navigator.mediaDevices.getUserMedia({
+      const stream = await navigator.mediaDevices.getUserMedia({
         audio: audioConstraint,
         video: false,
       });
+      if (generation !== this.microphoneGeneration) {
+        stream.getTracks().forEach(track => track.stop());
+        return false;
+      }
+      this.mediaStream = stream;
 
       // Refresh labels once browser grants microphone permission
       void this.refreshInputDevices();
@@ -293,12 +300,13 @@ export class VoiceChat {
       this.silentZeroGain.connect(ctx.destination);
       return true;
     } catch {
-      this.localTransmitting = false;
+      if (generation === this.microphoneGeneration) this.stopMicrophone();
       return false;
     }
   }
 
   public stopMicrophone(): void {
+    this.microphoneGeneration++;
     if (this.scriptProcessor) {
       this.scriptProcessor.disconnect();
       this.scriptProcessor.onaudioprocess = null;

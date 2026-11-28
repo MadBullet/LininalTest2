@@ -7,6 +7,10 @@ import { AtmosphereAndPost } from './graphics/AtmosphereAndPost';
 import { createLibraryTextures } from './graphics/ProceduralTextures';
 import { PlayerController } from './player/PlayerController';
 import { PresenceSystem } from './world/PresenceSystem';
+import { AnomalyHazards, HazardKind, HazardTarget, HAZARD_LABELS, HAZARD_WARNING_SECONDS } from './world/AnomalyHazards';
+import { HazardVisuals } from './world/HazardVisuals';
+import { MajorCollapse } from './world/MajorCollapse';
+import { CollapseVisuals } from './world/CollapseVisuals';
 import {
   getTierIndexAtY,
   SECTOR_NAMES_RU,
@@ -56,6 +60,14 @@ class LiminalLibraryGame {
   private atmosphere: AtmosphereAndPost;
   private player: PlayerController;
   private coop: CoopManager;
+  private hazards = new AnomalyHazards();
+  private hazardVisuals: HazardVisuals;
+  private collapse = new MajorCollapse();
+  private collapseVisuals: CollapseVisuals;
+  private collapseBroadcastTimer = 0;
+  private hazardBroadcastTimer = 0;
+  private lastHazardRoom: string | null = null;
+  private lastHazardWorld = '';
 
   private clock = new THREE.Clock();
   private elapsed = 0;
@@ -108,6 +120,7 @@ class LiminalLibraryGame {
   private coopErrorMsg = document.getElementById('coop-error-msg')!;
   private btnCoopHost = document.getElementById('btn-coop-host') as HTMLButtonElement;
   private btnCoopJoin = document.getElementById('btn-coop-join') as HTMLButtonElement;
+  private btnCoopEnter = document.getElementById('btn-coop-enter') as HTMLButtonElement;
   private btnCoopCopy = document.getElementById('btn-coop-copy') as HTMLButtonElement;
   private btnCoopNewDream = document.getElementById('btn-coop-newdream') as HTMLButtonElement;
   private btnCoopLeave = document.getElementById('btn-coop-leave') as HTMLButtonElement;
@@ -124,6 +137,7 @@ class LiminalLibraryGame {
   private bannerTimeout: number | null = null;
   private hudHidden = false;
   private hasStartedOnce = false;
+  private hasStartedSolo = false;
   private listenerFwdScratch = new THREE.Vector3();
   private listenerUpScratch = new THREE.Vector3();
 
@@ -156,6 +170,36 @@ class LiminalLibraryGame {
     this.player = new PlayerController(this.camera, this.scene, this.world, this.audio);
     this.world.onShelfTipStarted = (concrete, x, y, z) => this.audio.playShelfTipStart3D(concrete, x, y, z);
     this.coop = new CoopManager(this.scene, this.world, this.player, this.audio);
+    this.hazardVisuals = new HazardVisuals(this.scene);
+    this.collapseVisuals = new CollapseVisuals(this.scene);
+    this.collapse.onWarning = event => {
+      this.audio.playShelfTipStart3D(true, event.x, event.y + 8, event.z);
+      if (this.player.isPlaying && Math.hypot(this.player.position.x - event.x, this.player.position.z - event.z) < 45) this.showBannerText('СВОД ТРЕЩИТ · ОСТОРОЖНО');
+    };
+    this.collapse.onImpact = event => this.audio.playShelfTipStart3D(true, event.x, event.y + 4, event.z);
+    this.player.onPlayerDeath = () => {
+      const status = this.coop.getStatusSnapshot();
+      if (!status.inRoom || status.isHost) this.collapse.recordDeath();
+      else this.coop.requestWorldAction('player_death', {});
+    };
+    this.coop.onWorldRequest = payload => {
+      if (payload.kind === 'player_death') this.collapse.recordDeath();
+    };
+    this.hazards.onWarning = event => {
+      this.audio.playShelfTipStart3D(false, event.x, event.y + 1, event.z);
+      if (this.player.isPlaying && Math.hypot(this.player.position.x - event.x, this.player.position.z - event.z) < 24) {
+        this.showBannerText(`${HAZARD_LABELS[event.kind]} · ОСТОРОЖНО`);
+      }
+    };
+    this.coop.onWorldEvent = payload => {
+      if (!payload.data || typeof payload.data !== 'object') return;
+      // A room/world change and its first snapshot can arrive between frames.
+      // Clear old state before applying the snapshot, not on the next frame.
+      this.resetHazardsForWorldChange();
+      const state = (payload.data as Record<string, unknown>).state;
+      if (payload.kind === 'hazard_snapshot') this.hazards.restore(state);
+      if (payload.kind === 'collapse_snapshot') this.collapse.restore(state);
+    };
 
     this.player.onFlashlightChanged = (on) => {
       this.statusLight.textContent = `Фонарь [F]: ${on ? 'ВКЛ' : 'ВЫКЛ'}`;
@@ -187,7 +231,6 @@ class LiminalLibraryGame {
     this.buildSoundCatalogUI();
     this.buildCoopUI();
     this.setupUIEvents();
-    void this.coop.probeLocalServerRoom();
 
     this.animate = this.animate.bind(this);
     requestAnimationFrame(this.animate);
@@ -207,7 +250,6 @@ class LiminalLibraryGame {
 
     if (tab === 'coop') {
       void this.coop.voice.refreshInputDevices();
-      void this.coop.probeLocalServerRoom();
     }
   }
 
@@ -403,6 +445,7 @@ class LiminalLibraryGame {
   }
 
   private renderCoopStatus(snap: CoopStatusSnapshot): void {
+    this.btnEnter.textContent = snap.inRoom ? 'ПЕРЕЙТИ В ОДИНОЧНУЮ ИГРУ' : (this.hasStartedSolo ? 'ПРОДОЛЖИТЬ ОДИНОЧНЫЙ СОН' : 'ОДИНОЧНАЯ ИГРА');
     if (snap.defaultServerRoomCode && !this.coopCodeInput.value && !snap.inRoom) {
       this.coopCodeInput.placeholder = `АВТО (${snap.defaultServerRoomCode})`;
     }
@@ -561,7 +604,7 @@ class LiminalLibraryGame {
     this.tabSounds.addEventListener('click', () => this.switchMenuTab('sounds'));
     this.tabNotes.addEventListener('click', () => this.switchMenuTab('notes'));
 
-    const enterDream = async () => {
+    const enterDream = async (solo: boolean) => {
       await this.audio.init();
       this.audio.resume();
       this.menuOverlay.classList.add('hidden');
@@ -570,10 +613,13 @@ class LiminalLibraryGame {
 
       if (!this.hasStartedOnce) {
         this.hasStartedOnce = true;
-        this.btnEnter.textContent = 'ПРОДОЛЖИТЬ СОН';
         this.showSectorBanner('threshold');
       }
 
+      if (solo) {
+        this.hasStartedSolo = true;
+        this.btnEnter.textContent = 'ПРОДОЛЖИТЬ ОДИНОЧНЫЙ СОН';
+      }
       try {
         this.renderer.domElement.requestPointerLock();
       } catch {
@@ -581,7 +627,15 @@ class LiminalLibraryGame {
       }
     };
 
-    this.btnEnter.addEventListener('click', enterDream);
+    this.btnEnter.addEventListener('click', () => {
+      const wasInRoom = this.coop.getStatusSnapshot().inRoom;
+      this.coop.leaveRoom(); // Also cancels a connection still in progress.
+      if (wasInRoom) this.player.respawnOnBalcony(false);
+      void enterDream(true);
+    });
+    this.btnCoopEnter.addEventListener('click', () => {
+      if (this.coop.getStatusSnapshot().inRoom) void enterDream(false);
+    });
 
     this.renderer.domElement.addEventListener('click', () => {
       if (this.player.isPlaying && !document.pointerLockElement) {
@@ -595,7 +649,7 @@ class LiminalLibraryGame {
 
     document.addEventListener('pointerlockchange', () => {
       if (!document.pointerLockElement && this.player.isPlaying) {
-        this.openPauseOverlay('main');
+        this.openPauseOverlay(this.coop.getStatusSnapshot().inRoom ? 'coop' : 'main');
       }
     });
 
@@ -647,7 +701,7 @@ class LiminalLibraryGame {
       }
 
       if (e.code === 'Escape' && this.player.isPlaying && !document.pointerLockElement) {
-        this.openPauseOverlay('main');
+        this.openPauseOverlay(this.coop.getStatusSnapshot().inRoom ? 'coop' : 'main');
       }
     });
 
@@ -701,11 +755,98 @@ class LiminalLibraryGame {
     }, 3400);
   }
 
+  private selectHazardTarget(kind: HazardKind, anchor: { x: number; y: number; z: number; yaw: number }): HazardTarget | null {
+    const forwardX = -Math.sin(anchor.yaw), forwardZ = -Math.cos(anchor.yaw);
+    const directionX = Math.cos(anchor.yaw), directionZ = -Math.sin(anchor.yaw);
+    if (kind === 'breath' || kind === 'footstep_echo') {
+      const shelf = this.world.findUnstableShelfNear(anchor.x + forwardX * 4, anchor.y, anchor.z + forwardZ * 4);
+      if (!shelf?.cellKey) return null;
+      const sx = (shelf.minX + shelf.maxX) / 2, sz = (shelf.minZ + shelf.maxZ) / 2;
+      if (kind === 'footstep_echo') {
+        return { x: sx, y: shelf.topY, z: sz, directionX, directionZ, shelfKey: shelf.cellKey };
+      }
+      // Eligible isolated shelves point towards a neighbouring empty cell.
+      return { x: sx + (shelf.tipDirX ?? 0) * 2.1, y: shelf.topY, z: sz + (shelf.tipDirZ ?? 0) * 2.1, directionX, directionZ };
+    }
+    return { x: anchor.x + forwardX * 4, y: anchor.y, z: anchor.z + forwardZ * 4, directionX, directionZ };
+  }
+
+  private resetHazardsForWorldChange(): void {
+    const status = this.coop.getStatusSnapshot();
+    const worldKey = `${this.world.getSeed()}:${this.world.getIsAlternateAbyssRealm()}`;
+    if (status.roomCode !== this.lastHazardRoom || worldKey !== this.lastHazardWorld) {
+      const roomChanged = status.roomCode !== this.lastHazardRoom;
+      this.lastHazardRoom = status.roomCode;
+      this.lastHazardWorld = worldKey;
+      this.hazards.reset();
+      if (roomChanged) this.collapse.reset();
+      else this.collapse.clearWorld();
+      this.world.markedEchoShelf = null;
+      this.world.setCollapseState([], null);
+      this.hazardBroadcastTimer = 0;
+      this.collapseBroadcastTimer = 0;
+    }
+  }
+
+  private updateHazards(dt: number): void {
+    this.resetHazardsForWorldChange();
+    const status = this.coop.getStatusSnapshot();
+    const authoritative = !status.inRoom || status.isHost;
+    const positions = this.coop.getSharedPlayerLocations();
+    const allPositions = this.coop.getSharedPlayerLocations(false);
+    const running = positions.length > 0;
+    let changed = false;
+    if (running) {
+      changed = this.hazards.advance(dt, authoritative, positions.length
+        ? kind => this.selectHazardTarget(kind, positions[0])
+        : undefined);
+    }
+    const event = this.hazards.getEvent();
+    this.world.markedEchoShelf = event?.kind === 'footstep_echo' && !event.triggered ? event.shelfKey ?? null : null;
+    if (authoritative && event?.kind === 'footstep_echo' && !event.triggered && event.shelfKey && event.age >= HAZARD_WARNING_SECONDS) {
+      const touched = positions.some(p => Math.abs(p.y - event.y) < 0.7 && Math.abs(p.x - event.x) < 0.72 && Math.abs(p.z - event.z) < 0.72);
+      if (touched && this.world.crumbleMarkedShelf(event.shelfKey)) {
+        changed = this.hazards.markEchoTriggered() || changed;
+        this.world.markedEchoShelf = null;
+      }
+    }
+    if (status.inRoom && status.isHost) {
+      this.hazardBroadcastTimer += dt;
+      if (changed || this.hazardBroadcastTimer >= 0.5) {
+        this.hazardBroadcastTimer = 0;
+        this.coop.publishWorldEvent('hazard_snapshot', { state: this.hazards.snapshot() });
+      }
+    }
+    const anchor = positions[0];
+    const collapseTarget = anchor ? {
+      x: anchor.x - Math.sin(anchor.yaw) * 12,
+      y: anchor.y,
+      z: anchor.z - Math.cos(anchor.yaw) * 12,
+      tier: getTierIndexAtY(anchor.y),
+    } : null;
+    const collapseChanged = running ? this.collapse.advance(dt, authoritative, collapseTarget, allPositions) : false;
+    this.world.setCollapseState(this.collapse.getAreas(), this.collapse.getEvent());
+    this.collapseVisuals.update(this.collapse.getEvent(), this.collapse.getAreas());
+    if (this.player.isPlaying && this.collapse.isImpactAt(this.player.position.x, this.player.position.y, this.player.position.z)) {
+      this.player.killByCollapse();
+    }
+    if (status.inRoom && status.isHost) {
+      this.collapseBroadcastTimer += dt;
+      if (collapseChanged || this.collapseBroadcastTimer >= 0.5) {
+        this.collapseBroadcastTimer = 0;
+        this.coop.publishWorldEvent('collapse_snapshot', { state: this.collapse.snapshot() });
+      }
+    }
+    this.hazardVisuals.update(this.hazards.getEvent());
+    this.player.setHazardEffects(this.hazards.effectsAt(this.player.position.x, this.player.position.y, this.player.position.z));
+  }
+
   private animate(): void {
     requestAnimationFrame(this.animate);
 
     const dt = Math.min(0.05, this.clock.getDelta());
     this.elapsed += dt;
+    this.updateHazards(dt);
 
     if (this.player.isPlaying) {
       this.player.update(dt);
@@ -784,7 +925,9 @@ class LiminalLibraryGame {
     );
     this.player.setPresenceLightMultiplier(this.presence.getFlashlightMultiplier());
 
-    const nearestLampDist = this.world.updatePerFrame(this.camera, this.elapsed, dt);
+    // A host pausing its own controls must not freeze shared world physics for guests.
+    const worldDt = this.player.isPlaying || this.coop.getStatusSnapshot().inRoom ? dt : 0;
+    const nearestLampDist = this.world.updatePerFrame(this.camera, this.elapsed, worldDt);
     const downwardSpeed = Math.max(0, -this.player.velocity.y);
     const desolationBlend = this.world.getDesolationFactorAtWorldPos(
       this.camera.position.x, this.camera.position.y, this.camera.position.z
@@ -823,7 +966,7 @@ class LiminalLibraryGame {
       this.elapsed,
       this.camera.position,
       downwardSpeed,
-      this.player.veilMistPulse,
+      Math.max(this.player.veilMistPulse, this.hazards.effectsAt(this.player.position.x, this.player.position.y, this.player.position.z).mist),
       this.player.impactFlash,
       this.player.blackoutProgress,
       this.presence.getDreadLevel(),

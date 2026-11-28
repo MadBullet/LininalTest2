@@ -24,6 +24,7 @@ interface PlayerConn {
   wallRight: boolean;
   flashlight: boolean;
   speaking: boolean;
+  playing: boolean;
 }
 
 interface CoopRoom {
@@ -69,6 +70,7 @@ function serializePeer(p: PlayerConn) {
     wallRight: p.wallRight,
     flashlight: p.flashlight,
     speaking: p.speaking,
+    playing: p.playing,
   };
 }
 
@@ -167,6 +169,7 @@ function attachCoopWebSocketRelay(httpServer: {
       wallRight: false,
       flashlight: true,
       speaking: false,
+      playing: false,
     };
 
     sendJson(ws, {
@@ -356,6 +359,7 @@ function attachCoopWebSocketRelay(httpServer: {
           conn.wallRight = Boolean(msg.wallRight);
           conn.flashlight = Boolean(msg.flashlight);
           conn.speaking = Boolean(msg.speaking);
+          conn.playing = Boolean(msg.playing);
 
           broadcastRoomJson(
             room,
@@ -374,6 +378,7 @@ function attachCoopWebSocketRelay(httpServer: {
               wallRight: conn.wallRight,
               flashlight: conn.flashlight,
               speaking: conn.speaking,
+              playing: conn.playing,
             },
             conn.id
           );
@@ -397,6 +402,25 @@ function attachCoopWebSocketRelay(httpServer: {
             },
             conn.id
           );
+          break;
+        }
+
+        // World mutations are authoritative: only the current room host may
+        // publish them. Other players can request an action from that host.
+        case 'world_event': {
+          if (!conn.roomCode || Buffer.byteLength(data.toString(), 'utf8') > 8192) return;
+          const room = rooms.get(conn.roomCode);
+          if (!room || room.hostId !== conn.id) return;
+          broadcastRoomJson(room, { type: 'world_event', playerId: conn.id, payload: msg }, conn.id);
+          break;
+        }
+
+        case 'world_request': {
+          if (!conn.roomCode || Buffer.byteLength(data.toString(), 'utf8') > 8192) return;
+          const room = rooms.get(conn.roomCode);
+          if (!room) return;
+          const host = room.players.get(room.hostId);
+          if (host && host.id !== conn.id) sendJson(host.ws, { type: 'world_request', playerId: conn.id, payload: msg });
           break;
         }
 

@@ -159,55 +159,8 @@ static const VfsEntry *find_vfs_entry(const char *url_path) {
     return NULL;
 }
 
-/* ==========================================================================
-   Launch Browser App Window
-   ========================================================================== */
-static int file_exists_a(const char *path) {
-    DWORD attr = GetFileAttributesA(path);
-    return (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY));
-}
-
-static void launch_app_window(const char *url) {
-    const char *env_names[] = { "ProgramFiles(x86)", "ProgramFiles", "LocalAppData" };
-    const char *rel_paths[] = {
-        "\\Microsoft\\Edge\\Application\\msedge.exe",
-        "\\Google\\Chrome\\Application\\chrome.exe"
-    };
-    char browser_path[MAX_PATH * 2];
-    int found = 0;
-    for (int r = 0; r < 2 && !found; r++) {
-        for (int e = 0; e < 3 && !found; e++) {
-            char base[MAX_PATH];
-            DWORD n = GetEnvironmentVariableA(env_names[e], base, sizeof(base));
-            if (n > 0 && n < sizeof(base)) {
-                snprintf(browser_path, sizeof(browser_path), "%s%s", base, rel_paths[r]);
-                if (file_exists_a(browser_path)) found = 1;
-            }
-        }
-    }
-    if (found) {
-        char temp_dir[MAX_PATH];
-        DWORD tn = GetTempPathA(sizeof(temp_dir), temp_dir);
-        if (tn == 0 || tn >= sizeof(temp_dir)) strcpy(temp_dir, "C:\\Windows\\Temp\\");
-        char cmdline[2048];
-        snprintf(
-            cmdline, sizeof(cmdline),
-            "\"%s\" --app=%s --window-size=1600,920 --user-data-dir=\"%s%s\" --no-first-run --no-default-browser-check --enable-gpu-rasterization --ignore-gpu-blocklist",
-            browser_path, url, temp_dir, APP_PROFILE_DIR
-        );
-        STARTUPINFOA si;
-        PROCESS_INFORMATION pi;
-        ZeroMemory(&si, sizeof(si));
-        si.cb = sizeof(si);
-        ZeroMemory(&pi, sizeof(pi));
-        if (CreateProcessA(browser_path, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
-            CloseHandle(pi.hProcess);
-            CloseHandle(pi.hThread);
-            return;
-        }
-    }
-    ShellExecuteA(NULL, "open", url, NULL, NULL, SW_SHOWNORMAL);
-}
+/* Native WebView2 window is created on a dedicated UI thread. */
+extern HANDLE start_game_window(const char *url);
 
 static void send_all(SOCKET s, const void *buf, int len) {
     const char *p = (const char *)buf;
@@ -239,6 +192,7 @@ typedef struct {
     int wall_right;
     int flashlight;
     int speaking;
+    int playing;
     uint8_t rx_buf[32768];
     int rx_len;
 } WsClient;
@@ -393,13 +347,14 @@ static void format_peer_json(const WsClient *p, char *buf, size_t sz) {
         buf, sz,
         "{\"id\":\"%s\",\"slotIndex\":%d,\"name\":\"%s\",\"modelId\":\"%s\","
         "\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,\"vx\":%.2f,\"vy\":%.2f,\"vz\":%.2f,"
-        "\"yaw\":%.3f,\"pitch\":%.3f,\"anim\":\"%s\",\"wallRight\":%s,\"flashlight\":%s,\"speaking\":%s}",
+        "\"yaw\":%.3f,\"pitch\":%.3f,\"anim\":\"%s\",\"wallRight\":%s,\"flashlight\":%s,\"speaking\":%s,\"playing\":%s}",
         p->id, p->slot_index, p->name, p->model_id,
         p->x, p->y, p->z, p->vx, p->vy, p->vz,
         p->yaw, p->pitch, p->anim,
         p->wall_right ? "true" : "false",
         p->flashlight ? "true" : "false",
-        p->speaking ? "true" : "false"
+        p->speaking ? "true" : "false",
+        p->playing ? "true" : "false"
     );
 }
 
@@ -552,17 +507,19 @@ static void handle_ws_message(WsClient *c, uint8_t opcode, const uint8_t *data, 
         c->wall_right = json_get_bool(json, "wallRight", 0);
         c->flashlight = json_get_bool(json, "flashlight", 1);
         c->speaking = json_get_bool(json, "speaking", 0);
+        c->playing = json_get_bool(json, "playing", 0);
 
         char msg[512];
         snprintf(
             msg, sizeof(msg),
             "{\"type\":\"peer_state\",\"id\":\"%s\",\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,"
             "\"vx\":%.2f,\"vy\":%.2f,\"vz\":%.2f,\"yaw\":%.3f,\"pitch\":%.3f,"
-            "\"anim\":\"%s\",\"wallRight\":%s,\"flashlight\":%s,\"speaking\":%s}",
+            "\"anim\":\"%s\",\"wallRight\":%s,\"flashlight\":%s,\"speaking\":%s,\"playing\":%s}",
             c->id, c->x, c->y, c->z, c->vx, c->vy, c->vz, c->yaw, c->pitch, c->anim,
             c->wall_right ? "true" : "false",
             c->flashlight ? "true" : "false",
-            c->speaking ? "true" : "false"
+            c->speaking ? "true" : "false",
+            c->playing ? "true" : "false"
         );
         broadcast_room_text(c->room_code, msg, c->id);
     } else if (strcmp(type, "sfx") == 0) {
@@ -577,6 +534,29 @@ static void handle_ws_message(WsClient *c, uint8_t opcode, const uint8_t *data, 
         snprintf(msg, sizeof(msg), "{\"type\":\"peer_sfx\",\"id\":\"%s\",\"kind\":\"%s\",\"surface\":\"%s\",\"x\":%.2f,\"y\":%.2f,\"z\":%.2f}",
                  c->id, kind, surf, sx, sy, sz);
         broadcast_room_text(c->room_code, msg, c->id);
+    } else if (strcmp(type, "world_event") == 0 || strcmp(type, "world_request") == 0) {
+        CoopRoom *r = find_room(c->room_code);
+        if (!r || len > 8192) return;
+        const int is_event = strcmp(type, "world_event") == 0;
+        if (is_event && strcmp(r->host_id, c->id) != 0) return;
+        /* Wrap untrusted payload rather than letting it override the envelope. */
+        size_t end = strlen(json);
+        while (end && (json[end - 1] == ' ' || json[end - 1] == '\n' || json[end - 1] == '\r' || json[end - 1] == '\t')) end--;
+        if (end < 2 || json[end - 1] != '}') return;
+        char msg[8300];
+        int written = snprintf(msg, sizeof(msg), "{\"type\":\"%s\",\"playerId\":\"%s\",\"payload\":%.*s}", type, c->id, (int)end, json);
+        if (written < 0 || written >= (int)sizeof(msg)) return;
+        if (is_event) {
+            broadcast_room_text(r->code, msg, c->id);
+        } else {
+            for (int i = 0; i < MAX_WS_CLIENTS; i++) {
+                WsClient *target = &g_clients[i];
+                if (target->active && target != c && strcmp(target->room_code, r->code) == 0 && strcmp(target->id, r->host_id) == 0) {
+                    ws_send_text(target->sock, msg);
+                    break;
+                }
+            }
+        }
     } else if (strcmp(type, "world_sync") == 0) {
         CoopRoom *r = find_room(c->room_code);
         if (!r || strcmp(r->host_id, c->id) != 0) return;
@@ -702,6 +682,44 @@ static int try_upgrade_websocket(SOCKET cli, const char *req) {
     return 1;
 }
 
+/* LAN is not exposed until the local player explicitly creates a room. */
+static SOCKET open_coop_listener(void) {
+    SOCKET listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (listener == INVALID_SOCKET) return INVALID_SOCKET;
+    BOOL exclusive = TRUE;
+    setsockopt(listener, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&exclusive, sizeof(exclusive));
+    struct sockaddr_in addr;
+    ZeroMemory(&addr, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port = htons(5173);
+    if (bind(listener, (struct sockaddr *)&addr, sizeof(addr)) == SOCKET_ERROR ||
+        listen(listener, 32) == SOCKET_ERROR) {
+        closesocket(listener);
+        return INVALID_SOCKET;
+    }
+    return listener;
+}
+
+static int has_request_header(const char *request, const char *name, const char *value) {
+    size_t name_len = strlen(name);
+    const char *line = strstr(request, "\r\n");
+    while (line && line[2]) {
+        line += 2;
+        const char *end = strstr(line, "\r\n");
+        if (!end || end == line) break;
+        if ((size_t)(end - line) > name_len && line[name_len] == ':' &&
+            _strnicmp(line, name, name_len) == 0) {
+            const char *v = line + name_len + 1;
+            while (v < end && (*v == ' ' || *v == '\t')) v++;
+            size_t value_len = strlen(value);
+            return (size_t)(end - v) == value_len && memcmp(v, value, value_len) == 0;
+        }
+        line = end;
+    }
+    return 0;
+}
+
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmd, int nShow) {
     (void)hInst; (void)hPrev; (void)lpCmd; (void)nShow;
 
@@ -716,25 +734,24 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmd, int nShow) {
     SOCKET srv = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (srv == INVALID_SOCKET) { WSACleanup(); return 1; }
 
-    BOOL reuse = TRUE;
-    setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, (const char *)&reuse, sizeof(reuse));
-
-    /* Bind 0.0.0.0:5173 first so Porthole port 5173 works out-of-the-box; fallback to ephemeral port if busy */
+    /* A stable loopback origin keeps localStorage (journal/settings) across
+       restarts. No LAN listener exists before the player hosts a room. */
+    BOOL local_exclusive = TRUE;
+    setsockopt(srv, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&local_exclusive, sizeof(local_exclusive));
     struct sockaddr_in addr;
     ZeroMemory(&addr, sizeof(addr));
     addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    addr.sin_port = htons(5173);
-
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons(5174);
     if (bind(srv, (struct sockaddr *)&addr, sizeof(addr)) == SOCKET_ERROR) {
-        addr.sin_port = 0;
-        if (bind(srv, (struct sockaddr *)&addr, sizeof(addr)) == SOCKET_ERROR) {
-            closesocket(srv);
-            WSACleanup();
-            return 1;
-        }
+        MessageBoxW(NULL, L"Локальный порт 5174 занят. Закройте другую копию игры или приложение, использующее этот порт.", L"Библиотека Снов", MB_ICONERROR);
+        closesocket(srv);
+        WSACleanup();
+        return 1;
     }
-
+    SOCKET coop_srv = INVALID_SOCKET;
+    ULONGLONG coop_started = 0;
+    int coop_had_room = 0;
     int addr_len = sizeof(addr);
     getsockname(srv, (struct sockaddr *)&addr, &addr_len);
     int port = ntohs(addr.sin_port);
@@ -747,17 +764,19 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmd, int nShow) {
 
     char url[128];
     snprintf(url, sizeof(url), "http://127.0.0.1:%d/", port);
-    launch_app_window(url);
-
-    ULONGLONG start_tick = GetTickCount64();
-    ULONGLONG last_ping = start_tick;
-    ULONGLONG bye_tick = 0;
-    int has_served_local = 0;
+    HANDLE window_thread = start_game_window(url);
+    if (!window_thread) {
+        MessageBoxW(NULL, L"Не удалось создать поток игрового окна.", L"Библиотека Снов", MB_ICONERROR);
+        closesocket(srv);
+        WSACleanup();
+        return 1;
+    }
 
     for (;;) {
         fd_set rfds;
         FD_ZERO(&rfds);
         FD_SET(srv, &rfds);
+        if (coop_srv != INVALID_SOCKET) FD_SET(coop_srv, &rfds);
         for (int i = 0; i < MAX_WS_CLIENTS; i++) {
             if (g_clients[i].active) FD_SET(g_clients[i].sock, &rfds);
         }
@@ -776,39 +795,62 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmd, int nShow) {
                 }
             }
 
-            if (FD_ISSET(srv, &rfds)) {
+            SOCKET listeners[2] = { srv, coop_srv };
+            for (int li = 0; li < 2; li++) {
+                SOCKET listener = listeners[li];
+                if (listener == INVALID_SOCKET || !FD_ISSET(listener, &rfds)) continue;
                 struct sockaddr_in caddr;
                 int clen = sizeof(caddr);
-                SOCKET cli = accept(srv, (struct sockaddr *)&caddr, &clen);
+                SOCKET cli = accept(listener, (struct sockaddr *)&caddr, &clen);
                 if (cli != INVALID_SOCKET) {
                     int is_loopback = (ntohl(caddr.sin_addr.s_addr) == INADDR_LOOPBACK);
                     DWORD rcv_to = 1500;
                     setsockopt(cli, SOL_SOCKET, SO_RCVTIMEO, (const char *)&rcv_to, sizeof(rcv_to));
 
                     char req[4096];
-                    int rlen = recv(cli, req, sizeof(req) - 1, 0);
-                    if (rlen > 0) {
+                    int rlen = 0;
+                    while (rlen < (int)sizeof(req) - 1) {
+                        int n = recv(cli, req + rlen, (int)sizeof(req) - 1 - rlen, 0);
+                        if (n <= 0) break;
+                        rlen += n;
                         req[rlen] = '\0';
-                        if (try_upgrade_websocket(cli, req)) {
+                        if (strstr(req, "\r\n\r\n")) break;
+                    }
+                    if (rlen > 0 && strstr(req, "\r\n\r\n")) {
+                        char expected_origin[128];
+                        snprintf(expected_origin, sizeof(expected_origin), "http://127.0.0.1:%d", port);
+                        if (strncmp(req, "POST /__liminal/host/start ", 27) == 0) {
+                            int authorized = listener == srv && is_loopback &&
+                                has_request_header(req, "X-Liminal-Local", "1") &&
+                                has_request_header(req, "Origin", expected_origin);
+                            const char *response;
+                            if (!authorized) {
+                                response = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                            } else {
+                                if (coop_srv == INVALID_SOCKET) {
+                                    coop_srv = open_coop_listener();
+                                    coop_started = now;
+                                    coop_had_room = 0;
+                                }
+                                if (coop_srv == INVALID_SOCKET) {
+                                    response = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                                } else {
+                                    static const char body[] = "{\"launcher\":\"liminal\",\"port\":5173}";
+                                    char header[256];
+                                    int n = snprintf(header, sizeof(header), "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %u\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", (unsigned)(sizeof(body) - 1));
+                                    send_all(cli, header, n);
+                                    send_all(cli, body, (int)sizeof(body) - 1);
+                                    response = NULL;
+                                }
+                            }
+                            if (response) send_all(cli, response, (int)strlen(response));
+                        } else if (listener == coop_srv && try_upgrade_websocket(cli, req)) {
                             cli = INVALID_SOCKET; /* Kept open in g_clients */
-                        } else if (strncmp(req, "GET /ping", 9) == 0 || strncmp(req, "POST /ping", 10) == 0) {
-                            if (is_loopback) { last_ping = now; bye_tick = 0; }
-                            const char *resp = "HTTP/1.1 204 No Content\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
-                            send_all(cli, resp, (int)strlen(resp));
-                        } else if (strncmp(req, "POST /bye", 9) == 0 || strncmp(req, "GET /bye", 8) == 0) {
-                            if (is_loopback) bye_tick = now;
-                            const char *resp = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
-                            send_all(cli, resp, (int)strlen(resp));
                         } else {
                             char method[16] = "", url_path[256] = "/";
                             sscanf(req, "%15s %255s", method, url_path);
                             const VfsEntry *ent = find_vfs_entry(url_path);
                             if (ent) {
-                                if (is_loopback && strcmp(ent->path, "/index.html") == 0) {
-                                    has_served_local = 1;
-                                    last_ping = now;
-                                    bye_tick = 0;
-                                }
                                 char hdr[320];
                                 int hlen = snprintf(
                                     hdr, sizeof(hdr),
@@ -836,12 +878,22 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmd, int nShow) {
             }
         }
 
-        if (bye_tick > 0 && (now - bye_tick) > 2500) break;
-        if (has_served_local && (now - last_ping) > 18000) break;
-        if (!has_served_local && (now - start_tick) > 45000) break;
+        if (coop_srv != INVALID_SOCKET) {
+            int any_room = 0;
+            for (int i = 0; i < MAX_ROOMS; i++) if (g_rooms[i].active) any_room = 1;
+            if (any_room) coop_had_room = 1;
+            else if (coop_had_room || now - coop_started > 15000) {
+                closesocket(coop_srv);
+                coop_srv = INVALID_SOCKET;
+                coop_had_room = 0;
+            }
+        }
+        if (WaitForSingleObject(window_thread, 0) == WAIT_OBJECT_0) break;
     }
 
     for (int i = 0; i < MAX_WS_CLIENTS; i++) disconnect_ws_client(&g_clients[i]);
+    CloseHandle(window_thread);
+    if (coop_srv != INVALID_SOCKET) closesocket(coop_srv);
     closesocket(srv);
     WSACleanup();
     return 0;

@@ -1,13 +1,14 @@
 import * as THREE from 'three';
 import { AudioEngine, RemotePlayerSoundKind, SurfaceMaterial } from '../audio/AudioEngine';
 import { PlayerAnimState, PlayerController } from '../player/PlayerController';
-import { WorldGenerator } from '../world/WorldGenerator';
+import { GRID_PITCH, getTierIndexAtY, WorldGenerator } from '../world/WorldGenerator';
 import {
   CHARACTER_ARCHETYPES,
   CharacterArchetypeId,
   RemoteCharacterAvatar,
 } from './CharacterModel';
 import { VoiceChat } from './VoiceChat';
+import { startLocalCoopHost } from './HostLaunch';
 
 export interface CoopRosterMember {
   id: string;
@@ -61,6 +62,7 @@ export class CoopManager {
 
   private ws: WebSocket | null = null;
   private currentWsUrl = '';
+  private connectionAttempt = 0;
   private selfId = '';
   private hostId = '';
   private roomCode: string | null = null;
@@ -78,6 +80,9 @@ export class CoopManager {
       name: string;
       modelId: CharacterArchetypeId;
       avatar: RemoteCharacterAvatar;
+      position: THREE.Vector3;
+      yaw: number;
+      playing: boolean;
       speaking: boolean;
     }
   >();
@@ -86,8 +91,14 @@ export class CoopManager {
   private listenerPosScratch = new THREE.Vector3();
   private stateSendAccum = 0;
   private rosterRefreshAccum = 0;
+  private shelfSendAccum = 0;
+  private shelfHistoryAccum = 0;
+  private shelfRequests = new Map<string, number>();
 
   public onStatusChanged?: (snapshot: CoopStatusSnapshot) => void;
+  /** Transport hooks for host-authoritative world features (not simulation by themselves). */
+  public onWorldRequest?: (payload: Record<string, unknown>, senderId: string) => void;
+  public onWorldEvent?: (payload: Record<string, unknown>, senderId: string) => void;
 
   constructor(
     scene: THREE.Scene,
@@ -102,6 +113,22 @@ export class CoopManager {
     this.voice = new VoiceChat(audio, world);
 
     this.loadSavedProfile();
+
+    this.player.onSharedShelfTouch = collider => {
+      if (!collider.cellKey || !collider.canTip || !this.roomCode) return;
+      if (this.selfId === this.hostId) {
+        if (this.world.tryTriggerShelfTip(collider)) this.publishShelfSnapshots();
+      } else {
+        const now = performance.now();
+        if (now - (this.shelfRequests.get(collider.cellKey) ?? -Infinity) < 2000) return;
+        if (this.requestWorldAction('shelf_touch', { key: collider.cellKey })) {
+          this.shelfRequests.set(collider.cellKey, now);
+        }
+      }
+    };
+    this.world.onShelfExpired = key => {
+      if (this.roomCode && this.selfId === this.hostId) this.publishWorldEvent('shelf_expired', { key });
+    };
 
     // Wire local player's parkour/footstep SFX -> Co-op room broadcast
     this.player.onLocalActionSfx = (kind, surface) => {
@@ -207,6 +234,10 @@ export class CoopManager {
         if (!settled) {
           settled = true;
           socket.close();
+          if (this.ws !== socket) {
+            reject(new Error('Подключение отменено.'));
+            return;
+          }
           this.errorText = 'Не удалось подключиться к серверу комнаты (таймаут). Проверьте адрес Porthole.';
           this.emitStatus();
           reject(new Error(this.errorText));
@@ -215,6 +246,14 @@ export class CoopManager {
 
       socket.onopen = () => {
         window.clearTimeout(timer);
+        if (this.ws !== socket) {
+          if (!settled) {
+            settled = true;
+            reject(new Error('Подключение отменено.'));
+          }
+          socket.close();
+          return;
+        }
         settled = true;
         this.errorText = null;
         this.emitStatus();
@@ -222,6 +261,7 @@ export class CoopManager {
       };
 
       socket.onmessage = (ev) => {
+        if (this.ws !== socket) return;
         if (ev.data instanceof ArrayBuffer) {
           const res = this.voice.receiveBinaryVoicePacket(ev.data);
           if (res) {
@@ -240,6 +280,10 @@ export class CoopManager {
         if (!settled) {
           window.clearTimeout(timer);
           settled = true;
+          if (this.ws !== socket) {
+            reject(new Error('Подключение отменено.'));
+            return;
+          }
           this.errorText =
             'Ошибка соединения WebSocket. Проверьте, запущен ли хост и открыт ли порт в Porthole.';
           this.emitStatus();
@@ -249,12 +293,19 @@ export class CoopManager {
 
       socket.onclose = () => {
         window.clearTimeout(timer);
+        if (!settled) {
+          settled = true;
+          reject(new Error('Подключение отменено или соединение закрыто.'));
+        }
         if (this.ws === socket) {
           this.ws = null;
           if (this.roomCode) {
             this.cleanupRoomPeers();
             this.roomCode = null;
             this.player.coopSharedWorldMode = false;
+            this.world.replicateShelfState = false;
+            this.world.setShelfInterestPositions(null);
+            this.voice.stopMicrophone();
             this.errorText = 'Соединение с комнатой завершено.';
           }
           this.emitStatus();
@@ -263,18 +314,32 @@ export class CoopManager {
     });
   }
 
-  public async probeLocalServerRoom(): Promise<void> {
-    try {
-      await this.ensureSocket('');
-    } catch {
-      // silent background probe
-    }
-  }
-
   public async createRoom(customEndpoint = ''): Promise<void> {
+    const attempt = ++this.connectionAttempt;
+    this.voice.stopMicrophone();
     this.errorText = null;
-    const socket = await this.ensureSocket(customEndpoint);
     await this.voice.startMicrophone();
+    if (attempt !== this.connectionAttempt) return;
+    let endpoint = customEndpoint;
+    try {
+      if (!endpoint.trim()) endpoint = await startLocalCoopHost();
+    } catch (error) {
+      if (attempt !== this.connectionAttempt) return;
+      this.errorText = error instanceof Error ? error.message : 'Не удалось запустить сервер.';
+      this.voice.stopMicrophone();
+      this.emitStatus();
+      throw error;
+    }
+    if (attempt !== this.connectionAttempt) return;
+    let socket: WebSocket;
+    try {
+      socket = await this.ensureSocket(endpoint);
+    } catch (error) {
+      if (attempt !== this.connectionAttempt) return;
+      this.voice.stopMicrophone();
+      throw error;
+    }
+    if (attempt !== this.connectionAttempt || this.ws !== socket) return;
     socket.send(
       JSON.stringify({
         type: 'create_room',
@@ -288,9 +353,19 @@ export class CoopManager {
   }
 
   public async joinRoom(roomCodeInput: string, customEndpoint = ''): Promise<void> {
+    const attempt = ++this.connectionAttempt;
+    this.voice.stopMicrophone();
     this.errorText = null;
-    const socket = await this.ensureSocket(customEndpoint);
+    let socket: WebSocket;
+    try {
+      socket = await this.ensureSocket(customEndpoint);
+    } catch (error) {
+      if (attempt !== this.connectionAttempt) return;
+      throw error;
+    }
+    if (attempt !== this.connectionAttempt || this.ws !== socket) return;
     await this.voice.startMicrophone();
+    if (attempt !== this.connectionAttempt || this.ws !== socket) return;
     socket.send(
       JSON.stringify({
         type: 'join_room',
@@ -302,14 +377,51 @@ export class CoopManager {
   }
 
   public leaveRoom(): void {
+    this.connectionAttempt++;
     if (this.ws && this.ws.readyState === WebSocket.OPEN && this.roomCode) {
       this.ws.send(JSON.stringify({ type: 'leave_room' }));
     }
     this.cleanupRoomPeers();
     this.roomCode = null;
     this.player.coopSharedWorldMode = false;
+    this.world.replicateShelfState = false;
+    this.world.setShelfInterestPositions(null);
+    this.shelfRequests.clear();
     this.voice.stopMicrophone();
+    const socket = this.ws;
+    this.ws = null;
+    if (socket) socket.close();
     this.emitStatus();
+  }
+
+  /** Forward a requested world action to the current room host. */
+  public requestWorldAction(kind: string, data: Record<string, unknown>): boolean {
+    return this.sendWorldMessage('world_request', kind, data);
+  }
+
+  /** Only the host can publish authoritative world state. */
+  public publishWorldEvent(kind: string, data: Record<string, unknown>): boolean {
+    if (this.selfId !== this.hostId) return false;
+    return this.sendWorldMessage('world_event', kind, data);
+  }
+
+  private sendWorldMessage(type: 'world_event' | 'world_request', kind: string, data: Record<string, unknown>): boolean {
+    if (!this.roomCode || !this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    if (!/^[a-z][a-z0-9_]{0,31}$/.test(kind)) return false;
+    const serialized = JSON.stringify({ type, kind, data });
+    if (new TextEncoder().encode(serialized).length > 8192) return false;
+    this.ws.send(serialized);
+    return true;
+  }
+
+  private publishShelfSnapshots(): void {
+    if (!this.roomCode || this.selfId !== this.hostId) return;
+    for (const state of this.world.getSharedShelfStates()) this.publishWorldEvent('shelf_state', { state });
+  }
+
+  private publishShelfHistory(): void {
+    if (!this.roomCode || this.selfId !== this.hostId) return;
+    for (const key of this.world.getSpentShelfKeys()) this.publishWorldEvent('shelf_expired', { key });
   }
 
   public hostGenerateNewSharedDream(): void {
@@ -351,6 +463,12 @@ export class CoopManager {
 
       case 'coop_error': {
         this.errorText = String(msg.message || 'Ошибка кооператива.');
+        if (!this.roomCode) {
+          this.voice.stopMicrophone();
+          const socket = this.ws;
+          this.ws = null;
+          socket?.close();
+        }
         this.emitStatus();
         break;
       }
@@ -364,6 +482,8 @@ export class CoopManager {
         this.slotIndex = Number(msg.slotIndex) || 0;
 
         this.player.coopSharedWorldMode = true;
+        this.world.replicateShelfState = this.selfId !== this.hostId;
+        this.shelfRequests.clear();
         const isCreatingHost = this.selfId === this.hostId && (!msg.peers || msg.peers.length === 0);
         this.player.applySharedWorldState(
           Number(msg.worldSeed) || 1337,
@@ -388,6 +508,8 @@ export class CoopManager {
         this.cleanupRoomPeers();
         this.roomCode = null;
         this.player.coopSharedWorldMode = false;
+        this.world.replicateShelfState = false;
+        this.world.setShelfInterestPositions(null);
         this.emitStatus();
         break;
       }
@@ -398,6 +520,8 @@ export class CoopManager {
           this.upsertPeerFromPayload(msg.peer, true);
         }
         this.sendImmediateLocalState();
+        this.publishShelfSnapshots();
+        this.publishShelfHistory();
         this.emitStatus();
         break;
       }
@@ -406,6 +530,9 @@ export class CoopManager {
         const pid = String(msg.playerId || '');
         if (msg.hostId) this.hostId = String(msg.hostId);
         this.removePeer(pid);
+        this.world.replicateShelfState = this.selfId !== this.hostId;
+        this.publishShelfSnapshots();
+        this.publishShelfHistory();
         this.emitStatus();
         break;
       }
@@ -430,6 +557,9 @@ export class CoopManager {
         const peer = this.peers.get(String(msg.id || ''));
         if (!peer) return;
         peer.speaking = Boolean(msg.speaking);
+        peer.position.set(Number(msg.x) || 0, Number(msg.y) || 0, Number(msg.z) || 0);
+        peer.yaw = Number(msg.yaw) || 0;
+        peer.playing = Boolean(msg.playing);
         peer.avatar.applyNetworkState(
           Number(msg.x) || 0,
           Number(msg.y) || 0,
@@ -473,6 +603,45 @@ export class CoopManager {
         break;
       }
 
+      case 'world_request': {
+        if (!this.roomCode || this.selfId !== this.hostId) break;
+        const senderId = String(msg.playerId);
+        const peer = this.peers.get(senderId);
+        if (!msg.payload || typeof msg.payload.kind !== 'string' || !peer) break;
+        if (msg.payload.kind === 'shelf_touch' && typeof msg.payload.data?.key === 'string') {
+          const key = msg.payload.data.key;
+          // Check the requester's most recently reported position before generating
+          // any distant geometry, and never let a guest choose an impulse.
+          const parts: number[] = key.split(':').map(Number);
+          if (parts.length === 3 && parts.every(Number.isSafeInteger) &&
+              parts.every(n => Math.abs(n) <= 1000000)) {
+            const [tier, gx, gz] = parts;
+            const x = gx * GRID_PITCH, z = gz * GRID_PITCH;
+            if (Number.isFinite(peer.position.x) && Number.isFinite(peer.position.y) && Number.isFinite(peer.position.z) &&
+                Math.hypot(peer.position.x - x, peer.position.z - z) <= 6 &&
+                Math.abs(getTierIndexAtY(peer.position.y) - tier) <= 1) {
+              const collider = this.world.getShelfCollider(key);
+              if (collider && Math.abs(peer.position.y - collider.topY) < 5 && this.world.tryTriggerShelfTip(collider)) {
+                this.publishShelfSnapshots();
+              }
+            }
+          }
+        }
+        this.onWorldRequest?.(msg.payload, senderId);
+        break;
+      }
+
+      case 'world_event': {
+        if (!this.roomCode || String(msg.playerId) !== this.hostId) break;
+        if (!msg.payload || typeof msg.payload.kind !== 'string') break;
+        if (msg.payload.kind === 'shelf_state') this.world.applySharedShelfState(msg.payload.data?.state);
+        if (msg.payload.kind === 'shelf_expired' && typeof msg.payload.data?.key === 'string') {
+          this.world.applySharedShelfExpired(msg.payload.data.key);
+        }
+        this.onWorldEvent?.(msg.payload, String(msg.playerId));
+        break;
+      }
+
       case 'world_sync': {
         this.player.applySharedWorldState(
           Number(msg.worldSeed) || 1337,
@@ -500,7 +669,7 @@ export class CoopManager {
     if (!entry) {
       const avatar = new RemoteCharacterAvatar(name, validModel);
       this.scene.add(avatar.root);
-      entry = { id, name, modelId: validModel, avatar, speaking: Boolean(p.speaking) };
+      entry = { id, name, modelId: validModel, avatar, position: new THREE.Vector3(), yaw: 0, playing: Boolean(p.playing), speaking: Boolean(p.speaking) };
       this.peers.set(id, entry);
     } else {
       entry.name = name;
@@ -508,6 +677,9 @@ export class CoopManager {
       entry.avatar.updateProfile(name, validModel);
     }
 
+    entry.position.set(Number(p.x) || 0, Number(p.y) || 0, Number(p.z) || 0);
+    entry.yaw = Number(p.yaw) || 0;
+    entry.playing = Boolean(p.playing);
     entry.avatar.applyNetworkState(
       Number(p.x) || 0,
       Number(p.y) || 0,
@@ -559,12 +731,28 @@ export class CoopManager {
         wallRight: this.player.getWallOnRight(),
         flashlight: this.player.flashlightOn,
         speaking: this.voice.isTransmittingNow(),
+        playing: this.player.isPlaying,
       })
     );
   }
 
   public update(dt: number): void {
     if (!this.roomCode) return;
+
+    this.shelfSendAccum += dt;
+    this.shelfHistoryAccum += dt;
+    if (this.shelfSendAccum >= 0.1) {
+      this.shelfSendAccum = 0;
+      this.publishShelfSnapshots();
+    }
+    if (this.shelfHistoryAccum >= 2) {
+      this.shelfHistoryAccum = 0;
+      const positions = [this.player.position, ...Array.from(this.peers.values(), p => p.position)];
+      this.world.setShelfInterestPositions(positions);
+      this.publishShelfHistory();
+      // Do not keep one entry per shelf visited for an unbounded session.
+      this.shelfRequests.clear();
+    }
 
     // 1. Broadcast local player state at ~20 Hz
     this.stateSendAccum += dt;
@@ -596,6 +784,18 @@ export class CoopManager {
       this.rosterRefreshAccum = 0;
       this.emitStatus();
     }
+  }
+
+  public getSharedPlayerLocations(activeOnly = true): Array<{ x: number; y: number; z: number; yaw: number }> {
+    const locations = !activeOnly || this.player.isPlaying
+      ? [{ x: this.player.position.x, y: this.player.position.y, z: this.player.position.z, yaw: this.player.yaw }]
+      : [];
+    if (this.roomCode) for (const peer of this.peers.values()) {
+      if ((!activeOnly || peer.playing) && [peer.position.x, peer.position.y, peer.position.z, peer.yaw].every(Number.isFinite)) {
+        locations.push({ x: peer.position.x, y: peer.position.y, z: peer.position.z, yaw: peer.yaw });
+      }
+    }
+    return locations;
   }
 
   public getStatusSnapshot(): CoopStatusSnapshot {
