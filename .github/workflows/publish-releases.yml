@@ -1,0 +1,70 @@
+name: Publish Release Executables
+
+on:
+  push:
+    branches:
+      - 'arena/**'
+      - 'main'
+
+permissions:
+  contents: write
+
+jobs:
+  release-exes:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Python & Zig cross-compiler
+        run: |
+          python3 -m pip install --upgrade pip ziglang
+          npm ci
+
+      - name: Compile both Windows x64 .exe versions
+        run: |
+          python3 scripts/build-releases.py
+          ls -lh compiled/
+
+      - name: Publish Release v0.1.0 (Intermediate Baseline)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! gh release view v0.1.0 >/dev/null 2>&1; then
+            gh release create v0.1.0 \
+              compiled/LiminalLibrary_v1_Intermediate.exe \
+              compiled/LiminalLibrary_v1_Intermediate.html \
+              --target a860bc260bd15ed4b8602ad6e89b8008320db094 \
+              --title "v0.1.0 — Промежуточная версия (базовая генерация библиотеки)" \
+              --notes "Автономная 64-битная Windows (.exe) сборка промежуточной версии: процедурная генерация лиминальной библиотеки сна, 5 архитектурных секторов, сбалансированное мрачное освещение и реалистичные звуки дерева и камня (коммит a860bc2)."
+          else
+            gh release upload v0.1.0 \
+              compiled/LiminalLibrary_v1_Intermediate.exe \
+              compiled/LiminalLibrary_v1_Intermediate.html \
+              --clobber
+          fi
+
+      - name: Publish Release v0.2.0 (Mirror's Edge Parkour & 168 Plaques Update)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! gh release view v0.2.0 >/dev/null 2>&1; then
+            gh release create v0.2.0 \
+              compiled/LiminalLibrary_v2_Parkour.exe \
+              compiled/LiminalLibrary_v2_Parkour.html \
+              --target da9562158a88dca957a46bc191634bc80fa67ef0 \
+              --title "v0.2.0 — Паркур Mirror's Edge, 168 табличек и видимый нижний зал" \
+              --notes "Автономная 64-битная Windows (.exe) сборка обновлённой версии: выровненные стеллажи без съезда книг, 168 загадочных табличек, яркий центрированный фонарик, видимый сразу нижний зал при падении в пропасть и паркур в духе Mirror's Edge 1 (горизонтальный бег по стене по параболической дуге с наклоном камеры, вертикальный забег с захватом уступа, присяд + подкат на спринте и амортизирующий присед при приземлении)."
+          else
+            gh release upload v0.2.0 \
+              compiled/LiminalLibrary_v2_Parkour.exe \
+              compiled/LiminalLibrary_v2_Parkour.html \
+              --clobber
+          fi
