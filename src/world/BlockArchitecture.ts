@@ -7,16 +7,28 @@ export const CELL_PITCH=2.1;
 export const STREAM_HEIGHT=30;
 const REGION_CELLS=12, REGION_HEIGHT=23;
 
-export type Deck={y:number; bridge:boolean; brokenEdge:number; axis:'x'|'z'; style?:'rope'|'masonry'; spanIndex?:number; spanLength?:number; spanDirection?:1|-1};
-export type Shelf={y:number; height:number; tip:boolean; keyed?:boolean; structural?:boolean; solid?:boolean};
+export type BlockSpecial = 'ancient_vault' | 'anomaly_room' | 'precipice';
+export type Deck={
+  y:number; bridge:boolean; brokenEdge:number; axis:'x'|'z';
+  style?:'rope'|'masonry'; spanIndex?:number; spanLength?:number; spanDirection?:1|-1;
+  special?:BlockSpecial; blockId?:string; blockCenter?:boolean;
+  cliffAxis?:'x'|'z'; cliffSide?:1|-1; entranceHall?:boolean;
+};
+export type Shelf={y:number; height:number; tip:boolean; keyed?:boolean; structural?:boolean; solid?:boolean; special?:BlockSpecial};
 export type Flight={y:number; along:number; axis:'x'|'z'; direction:1|-1; broken:boolean; gapStart:number; rise:number};
-export type Room={y:number; role:'door'|'interior'; axis:'x'|'z'; table:boolean};
+export type Room={
+  y:number; role:'door'|'interior'; axis:'x'|'z'; table:boolean;
+  special?:BlockSpecial; center?:boolean; blockHeight?:number;
+  anomalyKind?:'vortex'|'upward_ash'|'sanctum';
+};
 export interface ArchitectureCell { decks:Deck[]; shelves:Shelf[]; flights:Flight[]; rooms:Room[]; spawn:boolean; }
 export interface BlockVolume {
   id:string; x:number; z:number; halfX:number; halfZ:number; floor:number; height:number; footing:number;
   kind:'archive'|'hall'|'ruin'; wallAxis:'x'|'z'; wallSide:1|-1; secondWall:boolean;
   roof:boolean; bridgeAxis:'x'|'z'; bridgeDirection:1|-1; bridgeLength:number; broken:boolean; gap:number;
   stairs:boolean; damage:boolean; bridgeStyle:'plank'|'rope'|'masonry';
+  special?:BlockSpecial; cliffAxis?:'x'|'z'; cliffSide?:1|-1;
+  anomalyKind?:'vortex'|'upward_ash'|'sanctum';
 }
 
 const regions=new Map<string,readonly BlockVolume[]>();
@@ -46,11 +58,36 @@ export function blocksForRegion(rx:number,ry:number,rz:number,seed:number):reado
     const halfX=3+Math.floor(h(7049)*3),halfZ=2+Math.floor(h(7057)*3);
     const wallAxis=h(7069)<.5?'x':'z',wallSide:1|-1=h(7079)<.5?-1:1;
     const bridgeAxis=h(7103)<.5?'x':'z',bridgeDirection:1|-1=h(7109)<.5?-1:1;
+    const stairs=height===5.25&&h(7129)>.3;
+    const farFromSpawn=ry!==0||Math.hypot(x,z)>11;
+    const specialRoll=h(7211);
+    let special:BlockSpecial|undefined;
+    let anomalyKind:'vortex'|'upward_ash'|'sanctum'|undefined;
+    let cliffAxis:'x'|'z'|undefined;
+    let cliffSide:1|-1|undefined;
+    if(kind==='archive'){
+      if(farFromSpawn&&specialRoll<.34){
+        special='anomaly_room';
+        const ak=h(7219);
+        anomalyKind=ak<.42?'vortex':ak<.74?'upward_ash':'sanctum';
+      } else if(specialRoll<.78){
+        special='ancient_vault';
+      }
+    } else if(!stairs){
+      if(specialRoll<.34){
+        special='precipice';
+        cliffAxis=wallAxis==='x'?'z':'x';
+        cliffSide=h(7229)<.5?-1:1;
+      } else if(kind==='hall'&&halfX>=4&&halfZ>=3&&specialRoll>.82){
+        special='ancient_vault';
+      }
+    }
     result.push({id:`${rx}:${ry}:${rz}:${i}`,x,z,halfX,halfZ,floor,height,
       footing:2+Math.floor(h(7087)*72)*.25,kind,wallAxis,wallSide,secondWall:h(7091)>.38,
       roof:kind==='archive'||h(7097)>.4,bridgeAxis,bridgeDirection,bridgeLength:3+Math.floor(h(7117)*5),
-      broken:h(7121)>.55,gap:2+Math.floor(h(7127)*3),stairs:height===5.25&&h(7129)>.3,damage:h(7133)>.8,
-      bridgeStyle:h(7141)<.32?'rope':h(7141)<.58?'masonry':'plank'});
+      broken:h(7121)>.55,gap:2+Math.floor(h(7127)*3),stairs,damage:h(7133)>.8,
+      bridgeStyle:h(7141)<.32?'rope':h(7141)<.58?'masonry':'plank',
+      special,cliffAxis,cliffSide,anomalyKind});
   }
   if(regions.size>30000)regions.clear();regions.set(key,result);return result;
 }
@@ -93,11 +130,14 @@ function inSpawn(x:number,z:number):boolean {
 export function architectureCell(x:number,z:number,band:number,seed:number):ArchitectureCell {
   const key=`${seed}:${band}:${x}:${z}`,cached=plans.get(key);if(cached)return cached;
   const base=band*STREAM_HEIGHT,features=cellFeatures(x,z,band,seed),decks:Deck[]=[],shelves:Shelf[]=[],flights:Flight[]=[],rooms:Room[]=[];
-  const spawn=inSpawn(x,z),addDeck=(height:number,bridge:boolean,axis:'x'|'z',brokenEdge=0,block?:BlockVolume,spanIndex?:number)=>{
+  const spawn=inSpawn(x,z),addDeck=(height:number,bridge:boolean,axis:'x'|'z',brokenEdge=0,block?:BlockVolume,spanIndex?:number,isCenter=false)=>{
     const y=height-base;
     if(!decks.some(d=>Math.abs(d.y-y)<.001))decks.push({y,bridge,axis,brokenEdge,
       style:block&&block.bridgeStyle!=='plank'?block.bridgeStyle:undefined,
-      spanIndex,spanLength:block?.bridgeLength,spanDirection:block?.bridgeDirection});
+      spanIndex,spanLength:block?.bridgeLength,spanDirection:block?.bridgeDirection,
+      special:block?.special,blockId:block?.id,blockCenter:isCenter||undefined,
+      cliffAxis:block?.cliffAxis,cliffSide:block?.cliffSide,
+      entranceHall:block?.id==='entrance-hall'||undefined});
   };
   if(spawn&&band===0)addDeck(0,false,'x');
   for(const b of features) {
@@ -105,19 +145,33 @@ export function architectureCell(x:number,z:number,band:number,seed:number):Arch
     const dx=x-b.x,dz=z-b.z,inside=inBlock(b,x,z),edgeX=Math.abs(dx)===b.halfX,edgeZ=Math.abs(dz)===b.halfZ;
     const protectedEntry=spawn && b.floor-b.footing<3.2 && b.floor+b.height>-1;
     if(inside&&!protectedEntry) {
-      // Ruins have missing floor corners, not just an alpha texture on a slab.
-      const cut=b.kind==='ruin' && ((dx>0&&dz>0&&dx+dz>b.halfX+b.halfZ-2) ||
+      // Ruins have missing floor corners; precipices shear off one outer terrace side into a dramatic drop-off.
+      const ruinCut=b.kind==='ruin' && ((dx>0&&dz>0&&dx+dz>b.halfX+b.halfZ-2) ||
         (dx<0&&dz<0&&-dx-dz>b.halfX+b.halfZ-1));
-      if(!cut)addDeck(b.floor,false,'x');
-      if(atWall(b,x,z))shelves.push({y:b.floor-b.footing-base,height:b.height+b.footing,tip:false,structural:true,solid:b.kind==='ruin'});
+      const cliffCoord=b.cliffAxis==='x'?dx:dz,cliffLimit=b.cliffAxis==='x'?b.halfX:b.halfZ;
+      const cliffCross=b.cliffAxis==='x'?dz:dx;
+      const cliffCut=b.special==='precipice' && b.cliffAxis && b.cliffSide && !atWall(b,x,z) &&
+        !(b.bridgeAxis===b.cliffAxis&&b.bridgeDirection===b.cliffSide&&cliffCross===0) &&
+        cliffCoord===b.cliffSide*cliffLimit && (Math.abs(cliffCross)<=1 || hash3i(x,Math.floor(b.floor),z,seed+7237)>.42);
+      const cut=ruinCut||cliffCut;
+      if(!cut)addDeck(b.floor,false,'x',0,b,undefined,dx===0&&dz===0);
+      if(atWall(b,x,z))shelves.push({y:b.floor-b.footing-base,height:b.height+b.footing,tip:false,structural:true,solid:b.kind==='ruin',special:b.special});
       const face=b.wallAxis==='x'?dx:dz,side=b.wallAxis==='x'?dz:dx,limit=b.wallAxis==='x'?b.halfX:b.halfZ;
       const door=face===b.wallSide*limit&&side===0;
       if(door && b.kind==='archive'){
-        shelves.push({y:b.floor+3.7-base,height:Math.max(0.6,b.height-3.7),tip:false,structural:true,solid:true});
-        rooms.push({y:b.floor-base,role:'door',axis:b.wallAxis,table:false});
+        shelves.push({y:b.floor+3.7-base,height:Math.max(0.6,b.height-3.7),tip:false,structural:true,solid:true,special:b.special});
+        rooms.push({y:b.floor-base,role:'door',axis:b.wallAxis,table:false,special:b.special,blockHeight:b.height});
       }
-      if(b.kind==='archive'&&!edgeX&&!edgeZ)rooms.push({y:b.floor-base,role:'interior',axis:b.wallAxis,table:dx===1&&dz===1});
-      if(b.roof&&(b.kind==='archive'||edgeX||edgeZ))addDeck(b.floor+b.height,false,'x');
+      if(b.kind==='archive'&&!edgeX&&!edgeZ){
+        rooms.push({
+          y:b.floor-base,role:'interior',axis:b.wallAxis,table:dx===1&&dz===1,
+          special:b.special,center:dx===0&&dz===0,blockHeight:b.height,anomalyKind:b.anomalyKind,
+        });
+      }
+      // Anomaly rooms may have a dramatic shattered skylight opening right at center;
+      // ancient vaults and archives keep solid roofs with interior mezzanines.
+      const roofBreach=b.special==='anomaly_room'&&Math.abs(dx)<=1&&Math.abs(dz)<=1&&dx===0&&dz===0;
+      if(b.roof&&!roofBreach&&(b.kind==='archive'||edgeX||edgeZ))addDeck(b.floor+b.height,false,'x',0,b);
       // Six cells of stairs with a real independent rise. They can be damaged
       // or obstructed by other volumes, rather than promising a universal path.
       const axis=b.wallAxis==='x'?'z':'x',along=axis==='x'?dx:dz,across=axis==='x'?dz:dx,half=axis==='x'?b.halfX:b.halfZ;

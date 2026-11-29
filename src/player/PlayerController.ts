@@ -13,6 +13,7 @@ export type DreamPhase =
   | 'wallrun_horiz'
   | 'wallrun_vert'
   | 'mantling'
+  | 'springboard_plant'
   | 'falling_chasm'
   | 'dead_blackout';
 
@@ -22,8 +23,10 @@ export type PlayerAnimState =
   | 'sprint'
   | 'crouch'
   | 'slide'
+  | 'roll'
   | 'jump'
   | 'springboard'
+  | 'springboard_forward'
   | 'fall'
   | 'wallrun_horiz'
   | 'wallrun_vert'
@@ -42,20 +45,46 @@ const CROUCH_SPEED = 2.25;
 const SPRINT_SPEED = 6.85;
 const GRAVITY = 20.5;
 const JUMP_VELOCITY = 7.35;
-// Springboard is deliberately bounded to low raised surfaces, relative to the
-// floor on which this particular jump began, never to arbitrary terrain height.
-const SPRINGBOARD_MAX_HEIGHT = STAND_PLAYER_HEIGHT / 3;
+// Springboard rebounds off low raised surfaces (book stacks, steps, tables,
+// railings) relative to the takeoff height of this jump, never off flat ground.
+const SPRINGBOARD_MAX_HEIGHT = 1.05;
 const SPRINGBOARD_MIN_HEIGHT = 0.08;
-const SPRINGBOARD_MIN_SPEED = 1.8;
-const SPRINGBOARD_LIFETIME = 1.5;
-const SPRINGBOARD_JUMP_VELOCITY = 9.1;
+const SPRINGBOARD_MIN_SPEED = 1.15;
+const SPRINGBOARD_LIFETIME = 1.65;
+const SPRINGBOARD_HOLD_THRESHOLD = 0.085; // Must be held, never triggered by a quick tap
+const SPRINGBOARD_PLANT_UP_DURATION = 0.22; // Deliberate Catalyst foot-plant beat before vertical boost
+const SPRINGBOARD_PLANT_FWD_DURATION = 0.175; // Deliberate vault plant beat before horizontal surge
+const SPRINGBOARD_POST_MANTLE_UP_DURATION = 0.11; // Brief compression beat after ledge pull-up before vertical boost
+const SPRINGBOARD_POST_MANTLE_FWD_DURATION = 0.085; // Brief beat after ledge pull-up before forward surge
+const SPRINGBOARD_UP_VELOCITY = 11.85;
+const SPRINGBOARD_UP_MAX_CARRY = 3.15; // Vertical-focused Catalyst rebound (less forward overshooting)
+const SPRINGBOARD_FWD_UP_VELOCITY = 7.45;
+const SPRINGBOARD_FWD_SPEED = 11.6;
+const SPRINGBOARD_FWD_BOOST_TIME = 0.85;
+const SPRINGBOARD_GRACE_TIME = 0.14;
+
+// Mirror's Edge Neck-Tethered Wallrun Camera Limits & Quickturn (Q)
+const WALLRUN_HORIZ_AWAY_MAX_YAW = Math.PI * 0.5; // Hard 90 deg neck limit turning away from the wall
+const WALLRUN_HORIZ_WALL_MAX_YAW = 0.28; // ~16 deg limit glancing toward the wall beside your shoulder
+const WALLRUN_VERT_MAX_YAW = 1.32; // ~76 deg symmetric left/right neck limit on vertical climb
+const QUICKTURN_DURATION = 0.22; // Vertical wallrun 180 deg quickturn
+const QUICKTURN_HORIZ_DURATION = 0.18; // Horizontal wallrun 76 deg away-from-wall turn
+const QUICKTURN_HORIZ_ANGLE_RAD = (76 * Math.PI) / 180; // ~70-80 deg turn opposite the wall
+const QUICKTURN_TARGET_PITCH = 0.16; // Slightly above horizon so opposite ledges are immediately framed
+const WALLRUN_QUICKTURN_HANG = 0.28; // Brief apex hang to jump cleanly off after quickturning
+
+// Landing Skill Roll (Ctrl / C before touchdown)
+const ROLL_MIN_DROP = 2.4;
+const ROLL_DURATION = 0.56;
+const ROLL_BUFFER_WINDOW = 0.30;
+export const ROLL_SURVIVAL_MAX_HEIGHT = 20.5; // Skill roll saves falls from 13.8m up to 20.5m
 
 // Automatic landing shock-absorption squat thresholds & Fatal Fall Height!
 const MIN_SQUAT_DROP = 1.75; // meters — drops below this only have tiny normal foot settle
 const MAX_SQUAT_DROP = 11.5; // meters — drops approaching fatal height compress knees deeply!
 const MIN_SQUAT_DIP = 0.26;  // minimum knee-bend camera compression (m)
 const MAX_SQUAT_DIP = 0.78;  // maximum knee-bend camera compression (m)
-export const FATAL_FALL_HEIGHT = 13.8; // meters — falls from >= 13.8m are fatal!
+export const FATAL_FALL_HEIGHT = 13.8; // meters — falls from >= 13.8m are fatal without a landing roll!
 
 interface WallCandidate {
   collider: AABBCollider;
@@ -90,21 +119,66 @@ export class PlayerController {
   private coyoteTimer = 0;
   private grounded = true;
   private hasJumpedInAir = false;
-  private springboardArmed = false;
+  private springboardReady = false;
+  private springboardUsed = false;
   private springboardStartY = 0;
   private springboardTime = 0;
   private jumpFromGround = false;
   private springboardVisualTime = 0;
+  private springboardVisualMode: 'up' | 'forward' = 'up';
+  private forwardSpringBoostTimer = 0;
+  private springboardGraceTimer = 0;
+  private springboardGraceCollider: AABBCollider | null = null;
+  private spaceHoldTime = 0;
+  private eHoldTime = 0;
+  private springboardPlantTimer = 0;
+  private springboardPlantDuration = SPRINGBOARD_PLANT_UP_DURATION;
+  private springboardPlantMode: 'up' | 'forward' = 'up';
+  private springboardPlantCollider: AABBCollider | null = null;
+  private springboardPlantStart = new THREE.Vector3();
+  private springboardPlantEnd = new THREE.Vector3();
+  private springboardPlantVelX = 0;
+  private springboardPlantVelZ = 0;
+  private springboardPlantCarrySpeed = 0;
   private currentSurface: SurfaceMaterial = 'stone';
 
-  // Crouch & Sprint Power-Slide state (bound to the SAME crouch key: CtrlLeft / CtrlRight / KeyC)
+  // Crouch, Sprint Power-Slide & Landing Skill Roll state (Ctrl / C)
   private isCrouching = false;
   private isSliding = false;
   private slideTimer = 0;
   private slideDirX = 0;
   private slideDirZ = -1;
   private slideSpeed = 0;
+  private isRolling = false;
+  private rollTimer = 0;
+  private rollDirX = 0;
+  private rollDirZ = -1;
+  private rollSpeed = 0;
+  private rollBufferTimer = 0;
+  private rollPitchOffset = 0;
+  private rollCamRollOffset = 0;
+  private rollEyeDip = 0;
   private currentEyeHeight = STAND_EYE_HEIGHT;
+
+  // Mirror's Edge Wallrun Neck Tether & Quickturn (Q) state
+  private wallBaseYaw = 0;
+  private neckStrainRoll = 0;
+  private quickturnActive = false;
+  private quickturnTimer = 0;
+  private quickturnDuration = QUICKTURN_DURATION;
+  private quickturnStartYaw = 0;
+  private quickturnTargetYaw = 0;
+  private quickturnStartPitch = 0;
+  private quickturnTargetPitch = QUICKTURN_TARGET_PITCH;
+  private quickturnDir = 1;
+  private quickturnRollOffset = 0;
+  private wallQuickturned = false;
+  private wallApexHangTimer = 0;
+
+  private readonly localXAxis = new THREE.Vector3(1, 0, 0);
+  private readonly camBaseEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private readonly camBaseQuat = new THREE.Quaternion();
+  private readonly rollScratchQuat = new THREE.Quaternion();
 
   // Height-scaled landing squat state (min & max clamped, no forward roll)
   private fallPeakY = 0;
@@ -144,6 +218,11 @@ export class PlayerController {
   private mantleDuration = 0.36;
   private mantleStart = new THREE.Vector3();
   private mantleEnd = new THREE.Vector3();
+  private mantleCollider: AABBCollider | null = null;
+  private lastMantleCollider: AABBCollider | null = null;
+  private mantleSameCooldown = 0;
+  private mantleRise = 0;
+  private mantleEntrySpeed = 0;
 
   // High-fall / fatal impact state
   private lastWhooshTier = 0;
@@ -206,16 +285,16 @@ export class PlayerController {
     // IMPORTANT: Three.js SpotLight defaults to position (0, +1, 0)!
     // Reset both SpotLights to exact local (0, 0, 0) so the beam origin & axis
     // match the camera optical center (50%, 50% reticle) pixel-for-pixel at all distances!
-    this.spotMain = new THREE.SpotLight('#f3e6cf', 0, 84, 0.42, 0.52, 1.15);
+    this.spotMain = new THREE.SpotLight('#f3e6cf', 0, 86, 0.44, 0.62, 1.15);
     this.spotMain.position.set(0, 0, 0);
     this.spotMain.castShadow = true;
     this.spotMain.shadow.mapSize.set(1024, 1024);
     this.spotMain.shadow.camera.near = 0.15;
-    this.spotMain.shadow.camera.far = 45;
+    this.spotMain.shadow.camera.far = 48;
     this.spotMain.shadow.bias = -0.00015;
     this.spotMain.shadow.normalBias = 0.025;
 
-    this.spotSpill = new THREE.SpotLight('#d8c4a6', 0, 32, 0.94, 0.92, 1.42);
+    this.spotSpill = new THREE.SpotLight('#d8c4a6', 0, 28, 0.92, 0.94, 1.48);
     this.spotSpill.position.set(0, 0, 0);
 
     this.spotTarget.position.set(0, 0, -25);
@@ -240,10 +319,16 @@ export class PlayerController {
 
   public getAnimState(): PlayerAnimState {
     if (this.phase === 'mantling') return 'mantle';
+    if (this.phase === 'springboard_plant') {
+      return this.springboardPlantMode === 'forward' ? 'springboard_forward' : 'springboard';
+    }
     if (this.phase === 'wallrun_horiz') return 'wallrun_horiz';
     if (this.phase === 'wallrun_vert') return 'wallrun_vert';
+    if (this.isRolling) return 'roll';
     if (this.isSliding) return 'slide';
-    if (this.springboardVisualTime > 0 && !this.grounded) return 'springboard';
+    if (this.springboardVisualTime > 0 && !this.grounded) {
+      return this.springboardVisualMode === 'forward' ? 'springboard_forward' : 'springboard';
+    }
     if (!this.grounded) {
       return this.velocity.y > 0.65 ? 'jump' : 'fall';
     }
@@ -252,6 +337,36 @@ export class PlayerController {
     if (horizSpeed > 5.05) return 'sprint';
     if (horizSpeed > 0.42) return 'walk';
     return 'idle';
+  }
+
+  private resetTransientParkourState(): void {
+    this.springboardReady = false;
+    this.springboardUsed = false;
+    this.forwardSpringBoostTimer = 0;
+    this.springboardGraceTimer = 0;
+    this.springboardGraceCollider = null;
+    this.springboardPlantTimer = 0;
+    this.springboardPlantCollider = null;
+    this.springboardPlantCarrySpeed = 0;
+    this.jumpFromGround = false;
+    this.mantleCollider = null;
+    this.lastMantleCollider = null;
+    this.mantleSameCooldown = 0;
+    this.mantleRise = 0;
+    this.mantleEntrySpeed = 0;
+    this.isRolling = false;
+    this.rollTimer = 0;
+    this.rollBufferTimer = 0;
+    this.rollPitchOffset = 0;
+    this.rollCamRollOffset = 0;
+    this.rollEyeDip = 0;
+    this.neckStrainRoll = 0;
+    this.quickturnActive = false;
+    this.quickturnTimer = 0;
+    this.quickturnDuration = QUICKTURN_DURATION;
+    this.quickturnRollOffset = 0;
+    this.wallQuickturned = false;
+    this.wallApexHangTimer = 0;
   }
 
   public getWallOnRight(): boolean {
@@ -292,8 +407,7 @@ export class PlayerController {
       this.pitch = -0.05;
       this.grounded = true;
       this.hasJumpedInAir = false;
-      this.springboardArmed = false;
-      this.jumpFromGround = false;
+      this.resetTransientParkourState();
       this.hasVertWallranInAir = false;
       this.isCrouching = false;
       this.isSliding = false;
@@ -323,10 +437,10 @@ export class PlayerController {
   }
 
   private applyFlashlightIntensities(): void {
-    this.spotMain.intensity = this.flashlightOn ? 44.0 * this.presenceLightMult : 0;
-    // Keep the unshadowed peripheral fill subtle, so it does not wash out
-    // the main shadow-casting beam or visibly light up behind walls.
-    this.spotSpill.intensity = this.flashlightOn ? 3.5 * this.presenceLightMult : 0;
+    this.spotMain.intensity = this.flashlightOn ? 46.0 * this.presenceLightMult : 0;
+    // Keep the unshadowed peripheral fill very restrained so it does not create
+    // a diffuse glow behind walls or wash out the main shadow-casting beam.
+    this.spotSpill.intensity = this.flashlightOn ? 2.4 * this.presenceLightMult : 0;
   }
 
   private isCrouchKeyHeld(): boolean {
@@ -349,10 +463,22 @@ export class PlayerController {
       if (e.code === 'Space') {
         e.preventDefault();
         this.jumpBufferTimer = 0.15;
+        this.spaceHoldTime = 0;
+      }
+      if (e.code === 'KeyE') {
+        this.eHoldTime = 0;
+      }
+      if (e.code === 'KeyQ') {
+        if ((this.phase === 'wallrun_vert' || this.phase === 'wallrun_horiz') && !this.quickturnActive) {
+          this.startWallQuickturn();
+        }
       }
       if (e.code === 'ControlLeft' || e.code === 'ControlRight' || e.code === 'KeyC') {
         if (e.code === 'ControlLeft' || e.code === 'ControlRight') {
           e.preventDefault();
+        }
+        if (!this.grounded) {
+          this.rollBufferTimer = ROLL_BUFFER_WINDOW;
         }
         this.handleCrouchOrSlidePress();
       }
@@ -366,7 +492,8 @@ export class PlayerController {
 
     window.addEventListener('keyup', (e) => {
       this.keys.delete(e.code);
-      if (e.code === 'Space') this.springboardArmed = false;
+      if (e.code === 'Space') this.spaceHoldTime = 0;
+      if (e.code === 'KeyE') this.eHoldTime = 0;
     });
 
     window.addEventListener('mousedown', (e) => {
@@ -388,23 +515,86 @@ export class PlayerController {
     window.addEventListener('mousemove', (e) => {
       if (!this.isPlaying) return;
       if (!document.pointerLockElement && !draggingFallback) return;
-      if (this.phase === 'dead_blackout') return;
+      if (this.phase === 'dead_blackout' || this.quickturnActive) return;
       if (this.gazeLock?.isCameraLocked()) {
         this.gazeLock.resist(e.movementX, e.movementY);
         return;
       }
 
-      this.yaw -= e.movementX * this.sensitivity;
-      this.pitch -= e.movementY * this.sensitivity;
-      const maxPitch = Math.PI * 0.485;
-      this.pitch = Math.max(-maxPitch, Math.min(maxPitch, this.pitch));
+      this.applyLookDelta(-e.movementX * this.sensitivity, -e.movementY * this.sensitivity);
     });
 
     window.addEventListener('blur', () => {
       this.keys.clear();
-      this.springboardArmed = false;
+      this.spaceHoldTime = 0;
+      this.eHoldTime = 0;
+      this.resetTransientParkourState();
       draggingFallback = false;
     });
+  }
+
+  private static wrapAngle(angle: number): number {
+    return Math.atan2(Math.sin(angle), Math.cos(angle));
+  }
+
+  /** Returns [minRelYaw, maxRelYaw] neck-tethered yaw cone around `wallBaseYaw`
+   * during horizontal or vertical wallruns (Mirror's Edge head-attached-to-body feel). */
+  private getWallrunYawBounds(): [number, number] | null {
+    if (this.phase === 'wallrun_horiz') {
+      // +yaw = LEFT, -yaw = RIGHT. Hard 90 deg limit away from wall, tight ~16 deg limit into wall!
+      return this.wallOnRight
+        ? [-WALLRUN_HORIZ_WALL_MAX_YAW, WALLRUN_HORIZ_AWAY_MAX_YAW]
+        : [-WALLRUN_HORIZ_AWAY_MAX_YAW, WALLRUN_HORIZ_WALL_MAX_YAW];
+    }
+    if (this.phase === 'wallrun_vert') {
+      return [-WALLRUN_VERT_MAX_YAW, WALLRUN_VERT_MAX_YAW];
+    }
+    return null;
+  }
+
+  /** Applies mouse look delta with progressive Mirror's Edge neck-tether resistance
+   * near the extreme wallrun look boundaries so turning gets heavier as you approach the limit. */
+  public applyLookDelta(deltaYaw: number, deltaPitch: number): void {
+    const bounds = this.getWallrunYawBounds();
+    if (bounds) {
+      const [minRel, maxRel] = bounds;
+      const rel = PlayerController.wrapAngle(this.yaw - this.wallBaseYaw);
+      let weight = 1.0;
+
+      // Turning outward toward the neck limit progressively increases resistance (1.0 -> 0.14);
+      // returning back toward torso center stays crisp and effortless!
+      if (deltaYaw > 0 && rel >= 0 && maxRel > 0.01) {
+        const edgeFrac = THREE.MathUtils.clamp(rel / maxRel, 0, 1);
+        const tension = THREE.MathUtils.smoothstep(edgeFrac, 0.40, 1.0);
+        weight = 1.0 - tension * 0.86;
+      } else if (deltaYaw < 0 && rel <= 0 && minRel < -0.01) {
+        const edgeFrac = THREE.MathUtils.clamp(rel / minRel, 0, 1);
+        const tension = THREE.MathUtils.smoothstep(edgeFrac, 0.40, 1.0);
+        weight = 1.0 - tension * 0.86;
+      }
+
+      const nextRel = THREE.MathUtils.clamp(rel + deltaYaw * weight, minRel, maxRel);
+      this.yaw = this.wallBaseYaw + nextRel;
+
+      // Subtle organic neck-strain head roll when pushing close to the extreme angle
+      const sideRatio =
+        nextRel >= 0 && maxRel > 0.01
+          ? nextRel / maxRel
+          : nextRel < 0 && minRel < -0.01
+          ? -nextRel / Math.abs(minRel)
+          : 0;
+      const strain = THREE.MathUtils.smoothstep(Math.abs(sideRatio), 0.65, 1.0);
+      this.neckStrainRoll = Math.sign(sideRatio) * strain * 0.032;
+
+      const minPitch = this.phase === 'wallrun_vert' ? -0.62 : -0.98;
+      const maxPitch = this.phase === 'wallrun_vert' ? 1.24 : 1.12;
+      this.pitch = THREE.MathUtils.clamp(this.pitch + deltaPitch, minPitch, maxPitch);
+      return;
+    }
+
+    this.yaw += deltaYaw;
+    const maxPitch = Math.PI * 0.485;
+    this.pitch = THREE.MathUtils.clamp(this.pitch + deltaPitch, -maxPitch, maxPitch);
   }
 
   /**
@@ -466,7 +656,11 @@ export class PlayerController {
     this.velocity.set(0, 0, 0);
     this.yaw = yaw; this.pitch = pitch;
     this.grounded = true;
-    this.hasJumpedInAir = false; this.springboardArmed = false; this.jumpFromGround = false; this.hasVertWallranInAir = false;
+    this.hasJumpedInAir = false;
+    this.spaceHoldTime = 0;
+    this.eHoldTime = 0;
+    this.resetTransientParkourState();
+    this.hasVertWallranInAir = false;
     this.isCrouching = false; this.isSliding = false;
     this.currentEyeHeight = STAND_EYE_HEIGHT;
     this.fallPeakY = position.y; this.landingDip = 0;
@@ -501,8 +695,9 @@ export class PlayerController {
     this.pitch = -0.05;
     this.grounded = true;
     this.hasJumpedInAir = false;
-    this.springboardArmed = false;
-    this.jumpFromGround = false;
+    this.spaceHoldTime = 0;
+    this.eHoldTime = 0;
+    this.resetTransientParkourState();
     this.hasVertWallranInAir = false;
     this.isCrouching = false;
     this.isSliding = false;
@@ -561,7 +756,14 @@ export class PlayerController {
     return true;
   }
 
-  private findMantleTarget(): THREE.Vector3 | null {
+  private isThinRailingCollider(c: AABBCollider): boolean {
+    const sizeX = c.maxX - c.minX;
+    const sizeZ = c.maxZ - c.minZ;
+    const height = c.topY - c.minY;
+    return Math.min(sizeX, sizeZ) <= 0.28 && height <= 1.35;
+  }
+
+  private findMantleTarget(ignoreCollider: AABBCollider | null = null): { target: THREE.Vector3; collider: AABBCollider } | null {
     if (this.velocity.y < -15.5) return null;
 
     this.world.queryNearbyColliders(this.position.x, this.position.z, this.nearbyColliders);
@@ -569,58 +771,169 @@ export class PlayerController {
     const forwardX = -Math.sin(this.yaw);
     const forwardZ = -Math.cos(this.yaw);
     const feetY = this.position.y;
+    const horizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+    const holdingForward = this.keys.has('KeyW') || this.keys.has('ArrowUp');
+    const holdingSpringKey = this.keys.has('Space') || this.keys.has('KeyE');
+    const inWallrun = this.phase === 'wallrun_vert' || this.phase === 'wallrun_horiz';
 
     let bestTarget: THREE.Vector3 | null = null;
-    let bestDist = 999;
+    let bestCollider: AABBCollider | null = null;
+    let bestScore = 999;
 
     for (let i = 0; i < this.nearbyColliders.length; i++) {
       const c = this.nearbyColliders[i];
-      const deltaTop = c.topY - feetY;
-      // Keep low obstacles in a normal jump (tap) or springboard (hold),
-      // rather than silently converting either into an automatic ledge grab.
-      const fromTakeoff = c.topY - this.springboardStartY;
-      if (this.jumpFromGround && this.springboardTime <= SPRINGBOARD_LIFETIME &&
-          fromTakeoff >= SPRINGBOARD_MIN_HEIGHT && fromTakeoff <= SPRINGBOARD_MAX_HEIGHT + 1e-6) continue;
+      if (c === ignoreCollider) continue;
+      if (c === this.lastMantleCollider && this.mantleSameCooldown > 0) continue;
 
-      // Shelf roof must be above feet (+0.26m .. +2.15m), belong to this vertical span, and be clear overhead
-      if (deltaTop < 0.26 || deltaTop > 2.15) continue;
+      const deltaTop = c.topY - feetY;
+      if (deltaTop < 0.24 || deltaTop > 2.15) continue;
       if (c.minY > feetY + STAND_PLAYER_HEIGHT) continue;
       if (this.fallPeakY - c.topY >= FATAL_FALL_HEIGHT) continue;
 
-      const clampedX = Math.max(c.minX + 0.20, Math.min(c.maxX - 0.20, this.position.x));
-      const clampedZ = Math.max(c.minZ + 0.20, Math.min(c.maxZ - 0.20, this.position.z));
+      const isThinRailing = this.isThinRailingCollider(c);
+      const isLowProp =
+        isThinRailing ||
+        this.isSpringboardProp(c) ||
+        (deltaTop <= 1.08 && c.topY - c.minY <= 1.25);
+      const isIntentionalLowSpring =
+        isLowProp && deltaTop <= SPRINGBOARD_MAX_HEIGHT + 0.05 && holdingSpringKey;
+
+      // Prevent accidental auto-grabs on tiny curbs/props when not intentionally springboarding:
+      // - Normal jump easily clears or lands on low lips without snapping into a mantle.
+      // - Descending toward a real non-railing platform edge still allows saving a short jump.
+      if (!isIntentionalLowSpring) {
+        const minNonSpringHeight = !isThinRailing && this.velocity.y < -0.45 ? 0.30 : 0.58;
+        if (deltaTop < minNonSpringHeight) continue;
+        if (isLowProp) {
+          // Require active forward intent and avoid hijacking a normal upward jump over low books/railings
+          if (!holdingForward) continue;
+          if (this.velocity.y > 2.8 && deltaTop < 0.88) continue;
+        }
+      }
+
+      // Don't snag low railings/book stacks when staring straight at the ceiling or floor
+      if (isLowProp && (this.pitch > 1.05 || this.pitch < -1.12)) continue;
+
+      // Safe edge inset: tight front-lip inset when approaching low springboard props
+      const maxInset = isIntentionalLowSpring ? 0.015 : 0.20;
+      const insetX = Math.min(maxInset, Math.max(0, (c.maxX - c.minX) * 0.35));
+      const insetZ = Math.min(maxInset, Math.max(0, (c.maxZ - c.minZ) * 0.35));
+      const clampedX = Math.max(c.minX + insetX, Math.min(c.maxX - insetX, this.position.x));
+      const clampedZ = Math.max(c.minZ + insetZ, Math.min(c.maxZ - insetZ, this.position.z));
 
       const dx = clampedX - this.position.x;
       const dz = clampedZ - this.position.z;
       const horizDist = Math.hypot(dx, dz);
 
-      if (horizDist > PLAYER_RADIUS + 0.54 || horizDist < 0.01) continue;
+      // Tighter horizontal reach thresholds so railings/books beside a catwalk never magnetize the player.
+      // When intentionally holding Space/E while looking & moving straight into a springboard prop,
+      // preserve enough forward reach to catch the front edge before sprinting right over it.
+      const maxReach = isThinRailing
+        ? PLAYER_RADIUS + (isIntentionalLowSpring ? 0.36 : 0.22)
+        : isLowProp
+        ? PLAYER_RADIUS + (isIntentionalLowSpring ? 0.52 : 0.26)
+        : PLAYER_RADIUS + 0.42;
+      if (horizDist > maxReach || horizDist < 0.01) continue;
 
-      const dot = (dx * forwardX + dz * forwardZ) / horizDist;
-      if (dot < 0.18) continue;
+      const dirX = dx / horizDist;
+      const dirZ = dz / horizDist;
+
+      // Require looking much more directly toward the surface (especially thin railings & book stacks)
+      const dot = dirX * forwardX + dirZ * forwardZ;
+      const minGazeDot = isThinRailing
+        ? 0.86 // ~30 deg half-cone: must look straight at the railing
+        : isLowProp
+        ? 0.80 // ~37 deg half-cone: must look clearly toward book stack / low obstacle
+        : inWallrun
+        ? 0.58 // ~54 deg during wallrun climb
+        : 0.68; // ~47 deg half-cone for tall shelves & platforms
+      if (dot < minGazeDot) continue;
+
+      // Require horizontal travel velocity to actually move toward the ledge (prevents side-snagging
+      // railings or props while running/jumping parallel along bridges and narrow catwalks!)
+      if (!inWallrun) {
+        if (horizSpeed > 0.75) {
+          const velDot = (this.velocity.x * dirX + this.velocity.z * dirZ) / horizSpeed;
+          const minVelDot = isThinRailing ? 0.50 : isLowProp ? 0.42 : horizSpeed > 1.1 ? 0.24 : 0.0;
+          if (velDot < minVelDot) continue;
+        } else if (isThinRailing && !holdingForward) {
+          continue;
+        }
+      }
 
       if (!this.isShelfTopClear(clampedX, clampedZ, c.topY, c)) continue;
 
-      if (horizDist < bestDist) {
-        bestDist = horizDist;
+      // Prefer surfaces centered directly in front of the crosshair over slightly closer side railings
+      const score = horizDist - dot * 0.38 + (isThinRailing ? 0.16 : 0);
+      if (score < bestScore) {
+        bestScore = score;
         bestTarget = new THREE.Vector3(clampedX, c.topY, clampedZ);
+        bestCollider = c;
       }
     }
 
-    return bestTarget;
+    return bestTarget && bestCollider ? { target: bestTarget, collider: bestCollider } : null;
   }
 
-  private startMantle(target: THREE.Vector3): void {
+  private startMantle(target: THREE.Vector3, collider: AABBCollider | null = null): void {
+    const baseY = this.jumpFromGround ? this.springboardStartY : this.position.y;
+    const rise = target.y - baseY;
+    const isLowObstacle =
+      (rise >= SPRINGBOARD_MIN_HEIGHT && rise <= SPRINGBOARD_MAX_HEIGHT + 0.05) ||
+      (collider !== null && this.isSpringboardProp(collider));
+
     this.phase = 'mantling';
     this.mantleTimer = 0;
+    // Low springboardable obstacles (book stacks, railings, tables) use a clear Catalyst pull-up beat!
+    this.mantleDuration = isLowObstacle ? 0.21 : 0.36;
     this.mantleStart.copy(this.position);
     this.mantleEnd.copy(target);
+    this.mantleCollider = collider;
+    this.mantleRise = rise;
+    this.mantleEntrySpeed = Math.hypot(this.velocity.x, this.velocity.z);
     this.isSliding = false;
     this.isCrouching = false;
+    this.isRolling = false;
     this.targetCameraRoll = 0;
     this.lateralEyeOffset = 0;
     this.audio.playMantle();
     this.onLocalActionSfx?.('mantle', this.currentSurface);
+  }
+
+  /** Mirror's Edge Quickturn (Q) on wallruns:
+   * - Vertical wallrun: fast smooth 180 deg turn away from wall with apex hang + pitch slightly above horizon.
+   * - Horizontal wallrun: smooth ~76 deg turn opposite the wall (within the 90 deg neck arc) + pitch slightly above horizon. */
+  private startWallQuickturn(): void {
+    this.quickturnActive = true;
+    this.quickturnTimer = 0;
+    this.quickturnStartYaw = this.yaw;
+    this.quickturnStartPitch = this.pitch;
+    this.quickturnTargetPitch = QUICKTURN_TARGET_PITCH;
+    this.wallQuickturned = true;
+
+    if (this.phase === 'wallrun_horiz') {
+      const awaySign = this.wallOnRight ? 1 : -1;
+      const curAwayRel = PlayerController.wrapAngle(this.yaw - this.wallBaseYaw) * awaySign;
+      // Turn ~76 deg away from wall (if player already manually turned > 58 deg away, push to ~84 deg, never backward)
+      const targetAngle = curAwayRel > THREE.MathUtils.degToRad(58)
+        ? THREE.MathUtils.degToRad(84)
+        : QUICKTURN_HORIZ_ANGLE_RAD;
+      const desiredYaw = this.wallBaseYaw + awaySign * targetAngle;
+      const delta = PlayerController.wrapAngle(desiredYaw - this.yaw);
+      this.quickturnDir = delta >= 0 ? 1 : -1;
+      this.quickturnTargetYaw = this.yaw + delta;
+      this.quickturnDuration = QUICKTURN_HORIZ_DURATION;
+    } else {
+      this.quickturnDir = 1;
+      this.quickturnTargetYaw = this.yaw + Math.PI;
+      this.quickturnDuration = QUICKTURN_DURATION;
+      // Re-center vertical wallrun neck tether on the outward-facing direction after 180 turn
+      this.wallBaseYaw = PlayerController.wrapAngle(this.wallBaseYaw + Math.PI);
+      // Brief Mirror's Edge apex hang window so player can press Space right as the 180 turn completes
+      this.wallApexHangTimer = WALLRUN_QUICKTURN_HANG;
+      this.velocity.y = Math.max(this.velocity.y, 1.35);
+    }
+    this.audio.playQuickturn();
   }
 
   /**
@@ -723,6 +1036,15 @@ export class PlayerController {
       this.wallTimer = 0;
       this.wallStepTimer = 0.19;
       this.vertSwayPhase = 0;
+      this.wallQuickturned = false;
+      this.wallApexHangTimer = 0;
+      this.wallBaseYaw = Math.atan2(cand.nx, cand.nz); // facing straight into wall = (-nx, -nz)
+      this.yaw = this.wallBaseYaw + THREE.MathUtils.clamp(
+        PlayerController.wrapAngle(this.yaw - this.wallBaseYaw),
+        -WALLRUN_VERT_MAX_YAW,
+        WALLRUN_VERT_MAX_YAW
+      );
+      this.neckStrainRoll = 0;
       this.isSliding = false;
       this.isCrouching = false;
 
@@ -778,6 +1100,8 @@ export class PlayerController {
         this.wallMaxDuration = 0.85 + 0.48 * this.wallSpeedRatio;
         this.wallTimer = 0;
         this.wallStepTimer = 0.18;
+        this.wallQuickturned = false;
+        this.wallApexHangTimer = 0;
         this.isSliding = false;
         this.isCrouching = false;
 
@@ -786,6 +1110,18 @@ export class PlayerController {
         const rightX = Math.cos(this.yaw);
         const rightZ = -Math.sin(this.yaw);
         this.wallOnRight = (-cand.nx * rightX + -cand.nz * rightZ) >= 0;
+
+        // Anchor neck-tethered look cone to wall tangent direction (hard 90 deg max away from wall!)
+        this.wallBaseYaw = Math.atan2(-tx, -tz);
+        const [minRel, maxRel] = this.wallOnRight
+          ? [-WALLRUN_HORIZ_WALL_MAX_YAW, WALLRUN_HORIZ_AWAY_MAX_YAW]
+          : [-WALLRUN_HORIZ_AWAY_MAX_YAW, WALLRUN_HORIZ_WALL_MAX_YAW];
+        this.yaw = this.wallBaseYaw + THREE.MathUtils.clamp(
+          PlayerController.wrapAngle(this.yaw - this.wallBaseYaw),
+          minRel,
+          maxRel
+        );
+        this.neckStrainRoll = 0;
 
         // Upward parabolic entry kick proportional to player's speed -> smooth curved arc!
         const upwardArcKick = 2.35 + 1.85 * this.wallSpeedRatio;
@@ -819,13 +1155,68 @@ export class PlayerController {
   public update(dt: number): void {
     const clampedDt = Math.min(0.05, dt);
     this.springboardVisualTime = Math.max(0, this.springboardVisualTime - clampedDt);
-    if (this.phase !== 'normal') this.cancelSpringboardVisual();
+
+    // Track continuous hold durations for Space (upward springboard) and E (forward springboard)
+    // so quick taps stay normal jumps while real holds trigger Catalyst springboards!
+    if (this.keys.has('Space')) {
+      this.spaceHoldTime += clampedDt;
+    } else {
+      this.spaceHoldTime = 0;
+    }
+    if (this.keys.has('KeyE')) {
+      this.eHoldTime += clampedDt;
+    } else {
+      this.eHoldTime = 0;
+    }
+    if (this.rollBufferTimer > 0) {
+      this.rollBufferTimer = Math.max(0, this.rollBufferTimer - clampedDt);
+    }
+    if (this.mantleSameCooldown > 0) {
+      this.mantleSameCooldown = Math.max(0, this.mantleSameCooldown - clampedDt);
+      if (this.mantleSameCooldown <= 0) {
+        this.lastMantleCollider = null;
+      }
+    }
+
+    // Mirror's Edge Quickturn camera interpolation (runs smoothly even across wall jump-off!)
+    if (this.quickturnActive) {
+      this.quickturnTimer += clampedDt;
+      const t = Math.min(1, this.quickturnTimer / Math.max(0.05, this.quickturnDuration));
+      const ease = 1 - Math.pow(1 - t, 3);
+      this.yaw = THREE.MathUtils.lerp(this.quickturnStartYaw, this.quickturnTargetYaw, ease);
+      this.pitch = THREE.MathUtils.lerp(this.quickturnStartPitch, this.quickturnTargetPitch, ease);
+      this.quickturnRollOffset = Math.sin(t * Math.PI) * 0.10 * this.quickturnDir;
+      if (t >= 1) {
+        this.quickturnActive = false;
+        this.yaw = this.quickturnTargetYaw;
+        this.pitch = this.quickturnTargetPitch;
+        this.quickturnRollOffset = 0;
+      }
+    } else {
+      this.quickturnRollOffset = THREE.MathUtils.lerp(this.quickturnRollOffset, 0, clampedDt * 18);
+    }
+
+    if (this.phase !== 'wallrun_horiz' && this.phase !== 'wallrun_vert') {
+      this.neckStrainRoll = THREE.MathUtils.lerp(this.neckStrainRoll, 0, clampedDt * 14);
+    }
+
+    if (this.forwardSpringBoostTimer > 0) {
+      this.forwardSpringBoostTimer = Math.max(0, this.forwardSpringBoostTimer - clampedDt);
+      if (this.grounded || this.phase !== 'normal') this.forwardSpringBoostTimer = 0;
+    }
+    if (this.springboardGraceTimer > 0) {
+      this.springboardGraceTimer = Math.max(0, this.springboardGraceTimer - clampedDt);
+      if (this.springboardGraceTimer <= 0 || !this.grounded || this.phase !== 'normal') {
+        this.springboardGraceTimer = 0;
+        this.springboardGraceCollider = null;
+      }
+    }
+    if (this.phase !== 'normal' && this.phase !== 'springboard_plant') this.cancelSpringboardVisual();
     else this.springboardView.update(clampedDt);
-    if (this.jumpFromGround) {
+    if (this.jumpFromGround && this.phase === 'normal') {
       this.springboardTime += clampedDt;
-      if (!this.keys.has('Space')) this.springboardArmed = false;
-      if (this.springboardTime > SPRINGBOARD_LIFETIME || this.phase !== 'normal') {
-        this.springboardArmed = false;
+      if (this.springboardTime > SPRINGBOARD_LIFETIME) {
+        this.springboardReady = false;
         this.jumpFromGround = false;
       }
     }
@@ -873,7 +1264,7 @@ export class PlayerController {
     }
 
     // -------------------------------------------------------------------------
-    // STATE: LEDGE MANTLING (Smooth pull-up onto carved bookcase cornice)
+    // STATE: LEDGE MANTLING (Standard pull-up -> Catalyst Springboard if Space/E held on low prop!)
     // -------------------------------------------------------------------------
     if (this.phase === 'mantling') {
       this.mantleTimer += clampedDt;
@@ -896,15 +1287,50 @@ export class PlayerController {
       this.landingDip = Math.sin(t * Math.PI) * 0.09;
 
       if (ease >= 0.999) {
+        const mCol = this.mantleCollider;
+        const mRise = this.mantleRise;
+        const mSpeed = this.mantleEntrySpeed;
         this.position.copy(this.mantleEnd);
         this.velocity.set(0, 0, 0);
         this.grounded = true;
         this.hasJumpedInAir = false;
         this.hasVertWallranInAir = false;
         this.fallPeakY = this.position.y;
-        this.currentSurface = 'wood';
+        this.currentSurface = mCol?.surface ?? 'wood';
         this.phase = 'normal';
         this.targetCameraRoll = 0;
+        this.lastMantleCollider = mCol;
+        this.mantleSameCooldown = 0.24;
+        this.mantleCollider = null;
+
+        // Catalyst springboard AFTER standard ledge pull-up on a suitable low surface!
+        const hasMoveIntent =
+          mSpeed >= SPRINGBOARD_MIN_SPEED ||
+          this.keys.has('KeyW') || this.keys.has('ArrowUp') ||
+          this.keys.has('KeyA') || this.keys.has('KeyD') || this.keys.has('KeyS');
+        const eligibleLow =
+          mCol !== null &&
+          ((mRise >= SPRINGBOARD_MIN_HEIGHT && mRise <= SPRINGBOARD_MAX_HEIGHT + 0.05) ||
+            this.isSpringboardProp(mCol));
+        const heldMode = this.getHeldSpringboardMode();
+        if (
+          eligibleLow &&
+          heldMode &&
+          !this.springboardUsed &&
+          hasMoveIntent &&
+          this.hasSpringboardHeadroom(mCol, this.position.x, this.position.z)
+        ) {
+          // Brief Catalyst weight-load beat right after ledge pull-up before springing!
+          const postMantleDelay =
+            heldMode === 'forward'
+              ? SPRINGBOARD_POST_MANTLE_FWD_DURATION
+              : SPRINGBOARD_POST_MANTLE_UP_DURATION;
+          this.startSpringboardPlant(mCol, heldMode, postMantleDelay, mSpeed);
+        } else {
+          this.springboardReady = false;
+          this.springboardUsed = false;
+          this.jumpFromGround = false;
+        }
       }
 
       this.syncCamera(clampedDt, activeSquatOffset);
@@ -912,14 +1338,78 @@ export class PlayerController {
     }
 
     // -------------------------------------------------------------------------
-    // STATE: MIRROR'S EDGE 1 VERTICAL WALLRUN -> AUTO LEDGE GRAB!
+    // STATE: CATALYST SPRINGBOARD PLANT (Deliberate tactile beat on obstacle before launch!)
+    // -------------------------------------------------------------------------
+    if (this.phase === 'springboard_plant') {
+      this.springboardPlantTimer += clampedDt;
+      const t = Math.min(1, this.springboardPlantTimer / this.springboardPlantDuration);
+      const ease = 1 - Math.pow(1 - t, 2);
+
+      this.position.x = THREE.MathUtils.lerp(this.springboardPlantStart.x, this.springboardPlantEnd.x, ease);
+      this.position.z = THREE.MathUtils.lerp(this.springboardPlantStart.z, this.springboardPlantEnd.z, ease);
+      this.position.y = THREE.MathUtils.lerp(this.springboardPlantStart.y, this.springboardPlantEnd.y, ease);
+
+      // Subtle downward weight compression before explosive takeoff (camera-only, no body!)
+      this.landingDip = Math.sin(t * Math.PI) * 0.13;
+      this.cameraRoll = THREE.MathUtils.lerp(
+        this.cameraRoll,
+        this.springboardPlantMode === 'forward' ? 0.032 : -0.022,
+        clampedDt * 18
+      );
+
+      // Allow seamlessly switching from Space to E during the brief plant beat
+      if (this.keys.has('KeyE')) {
+        this.springboardPlantMode = 'forward';
+      }
+
+      if (t >= 1) {
+        const plantCol = this.springboardPlantCollider;
+        const finalMode: 'up' | 'forward' | null = this.keys.has('KeyE')
+          ? 'forward'
+          : this.keys.has('Space')
+          ? 'up'
+          : null;
+        const carrySpd = Math.max(
+          Math.hypot(this.springboardPlantVelX, this.springboardPlantVelZ),
+          this.springboardPlantCarrySpeed
+        );
+        this.position.copy(this.springboardPlantEnd);
+        this.phase = 'normal';
+        this.springboardPlantCollider = null;
+        this.springboardPlantCarrySpeed = 0;
+
+        if (plantCol && finalMode && this.hasSpringboardHeadroom(plantCol, this.position.x, this.position.z)) {
+          this.velocity.set(this.springboardPlantVelX, 0, this.springboardPlantVelZ);
+          this.launchSpringboard(plantCol, finalMode, carrySpd);
+        } else {
+          // Player released Space/E during the plant beat -> settle cleanly on top!
+          this.velocity.set(this.springboardPlantVelX * 0.45, 0, this.springboardPlantVelZ * 0.45);
+          this.grounded = true;
+          this.hasJumpedInAir = false;
+          this.springboardReady = false;
+          this.springboardUsed = false;
+          this.jumpFromGround = false;
+          this.fallPeakY = this.position.y;
+        }
+      }
+
+      this.syncCamera(clampedDt, activeSquatOffset);
+      return;
+    }
+
+    // -------------------------------------------------------------------------
+    // STATE: MIRROR'S EDGE 1 VERTICAL WALLRUN -> AUTO LEDGE GRAB OR Q QUICKTURN!
     // -------------------------------------------------------------------------
     if (this.phase === 'wallrun_vert') {
       this.wallTimer += clampedDt;
       this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - clampedDt);
+      if (this.wallApexHangTimer > 0) {
+        this.wallApexHangTimer = Math.max(0, this.wallApexHangTimer - clampedDt);
+      }
 
-      // Upward climb decelerating naturally under gravity
-      this.velocity.y -= 6.35 * clampedDt;
+      // Upward climb decelerating naturally under gravity (gentle apex hang after Q quickturn)
+      const vertGravity = this.wallApexHangTimer > 0 ? 2.6 : 6.35;
+      this.velocity.y -= vertGravity * clampedDt;
       this.position.y += this.velocity.y * clampedDt;
       this.fallPeakY = Math.max(this.fallPeakY, this.position.y);
 
@@ -934,60 +1424,73 @@ export class PlayerController {
         this.velocity.y = Math.min(0, this.velocity.y);
       }
 
-      // Rhythmic shoe-on-wood push-off sounds + VERY subtle left-right camera sway ("совсем чуть-чуть влево-вправо")!
+      // Rhythmic shoe-on-wood push-off sounds + VERY subtle left-right camera sway!
       this.wallStepTimer += clampedDt;
-      if (this.wallStepTimer >= 0.21 && this.velocity.y > 0.6) {
+      if (this.wallStepTimer >= 0.21 && this.velocity.y > 0.6 && !this.wallQuickturned) {
         this.wallStepTimer = 0;
         this.audio.playWallStep(true);
       }
       this.vertSwayPhase += clampedDt * 21.0;
-      this.targetCameraRoll = Math.sin(this.vertSwayPhase) * 0.025; // ~1.4 degrees subtle sway!
-      this.lateralEyeOffset = Math.sin(this.vertSwayPhase) * 0.020; // ±2cm subtle head shift!
+      this.targetCameraRoll = this.wallQuickturned ? 0 : Math.sin(this.vertSwayPhase) * 0.025;
+      this.lateralEyeOffset = this.wallQuickturned ? 0 : Math.sin(this.vertSwayPhase) * 0.020;
 
-      // 1) Automatic Ledge Grab as soon as hands reach the top cornice of the shelf!
-      const c = this.wallClimbCollider;
-      if (c) {
-        const deltaTop = c.topY - this.position.y;
-        if (deltaTop >= 0.22 && deltaTop <= 1.72) {
-          const targetX = Math.max(c.minX + 0.22, Math.min(c.maxX - 0.22, this.position.x - this.wallNormalX * 0.32));
-          const targetZ = Math.max(c.minZ + 0.22, Math.min(c.maxZ - 0.22, this.position.z - this.wallNormalZ * 0.32));
-          if (this.isShelfTopClear(targetX, targetZ, c.topY, c)) {
-            this.startMantle(new THREE.Vector3(targetX, c.topY, targetZ));
-            this.syncCamera(clampedDt, activeSquatOffset);
-            return;
+      // 1) Automatic Ledge Grab (skip grabbing the wall behind us after pressing Q quickturn!)
+      if (!this.wallQuickturned) {
+        const c = this.wallClimbCollider;
+        if (c) {
+          const deltaTop = c.topY - this.position.y;
+          if (deltaTop >= 0.22 && deltaTop <= 1.72) {
+            const insetX = Math.min(0.22, Math.max(0, (c.maxX - c.minX) * 0.35));
+            const insetZ = Math.min(0.22, Math.max(0, (c.maxZ - c.minZ) * 0.35));
+            const targetX = Math.max(c.minX + insetX, Math.min(c.maxX - insetX, this.position.x - this.wallNormalX * 0.32));
+            const targetZ = Math.max(c.minZ + insetZ, Math.min(c.maxZ - insetZ, this.position.z - this.wallNormalZ * 0.32));
+            if (this.isShelfTopClear(targetX, targetZ, c.topY, c)) {
+              this.startMantle(new THREE.Vector3(targetX, c.topY, targetZ), c);
+              this.syncCamera(clampedDt, activeSquatOffset);
+              return;
+            }
           }
         }
-      }
-      // Also check general mantle target just in case of adjacent stepped shelf
-      const fallbackMantle = this.findMantleTarget();
-      if (fallbackMantle) {
-        this.startMantle(fallbackMantle);
-        this.syncCamera(clampedDt, activeSquatOffset);
-        return;
+        const fallbackMantle = this.findMantleTarget();
+        if (fallbackMantle) {
+          this.startMantle(fallbackMantle.target, fallbackMantle.collider);
+          this.syncCamera(clampedDt, activeSquatOffset);
+          return;
+        }
       }
 
-      // 2) Optional Wall Kick-Back Jump if player presses Space mid-vertical-climb
-      if (this.wallTimer > 0.18 && this.jumpBufferTimer > 0) {
+      // 2) Wall Kick-Back Jump (especially powerful right after Q 180-deg quickturn!)
+      const minKickTime = this.wallQuickturned ? 0.06 : 0.18;
+      if (this.wallTimer > minKickTime && this.jumpBufferTimer > 0) {
         this.jumpBufferTimer = 0;
         const lookFX = -Math.sin(this.yaw);
         const lookFZ = -Math.cos(this.yaw);
-        this.velocity.x = this.wallNormalX * 4.5 + lookFX * 1.8;
-        this.velocity.z = this.wallNormalZ * 4.5 + lookFZ * 1.8;
-        this.velocity.y = 6.35;
+        const kickOut = this.wallQuickturned ? 5.85 : 4.5;
+        const kickLook = this.wallQuickturned ? 2.45 : 1.8;
+        this.velocity.x = this.wallNormalX * kickOut + lookFX * kickLook;
+        this.velocity.z = this.wallNormalZ * kickOut + lookFZ * kickLook;
+        this.velocity.y = this.wallQuickturned ? 7.65 : 6.35;
         this.phase = 'normal';
         this.targetCameraRoll = 0;
         this.lateralEyeOffset = 0;
+        this.sameWallLockTimer = 0.55;
+        this.wallQuickturned = false;
+        this.wallApexHangTimer = 0;
         this.audio.playJump('wood');
+        this.onLocalActionSfx?.('jump', 'wood');
         this.syncCamera(clampedDt, activeSquatOffset);
         return;
       }
 
       // 3) End vertical climb smoothly at apex if wall reaches all the way to the ceiling
       const stillOnWall = this.isWallStillPresent();
-      if (!stillOnWall || this.velocity.y <= 0.15 || this.wallTimer >= 0.92) {
+      const maxVertTime = this.wallQuickturned ? 1.18 : 0.92;
+      if (!stillOnWall || (this.velocity.y <= 0.15 && this.wallApexHangTimer <= 0) || this.wallTimer >= maxVertTime) {
         this.phase = 'normal';
         this.targetCameraRoll = 0;
         this.lateralEyeOffset = 0;
+        this.wallQuickturned = false;
+        this.wallApexHangTimer = 0;
         this.velocity.x = this.wallNormalX * 0.9;
         this.velocity.z = this.wallNormalZ * 0.9;
       }
@@ -998,14 +1501,14 @@ export class PlayerController {
     }
 
     // -------------------------------------------------------------------------
-    // STATE: MIRROR'S EDGE 1 CURVED HORIZONTAL WALLRUN!
+    // STATE: MIRROR'S EDGE 1 CURVED HORIZONTAL WALLRUN (supports Q 180° Quickturn!)
     // -------------------------------------------------------------------------
     if (this.phase === 'wallrun_horiz') {
       this.wallTimer += clampedDt;
       this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - clampedDt);
 
       // Curved parabolic arc: upward entry velocity smoothly pulled over crest by speed-scaled gravity!
-      const arcGravity = 9.35 - 1.55 * this.wallSpeedRatio;
+      const arcGravity = this.quickturnActive ? 5.2 : 9.35 - 1.55 * this.wallSpeedRatio;
       this.velocity.y -= arcGravity * clampedDt;
 
       // Slight natural speed taper along the end of the arc
@@ -1017,7 +1520,7 @@ export class PlayerController {
       this.fallPeakY = Math.max(this.fallPeakY, this.position.y);
 
       // Camera tilt away from the wall (+roll when wall is on RIGHT, -roll when wall is on LEFT!)
-      this.targetCameraRoll = this.wallOnRight ? 0.23 : -0.23;
+      this.targetCameraRoll = this.wallQuickturned ? 0 : (this.wallOnRight ? 0.23 : -0.23);
       this.cameraRoll = THREE.MathUtils.lerp(this.cameraRoll, this.targetCameraRoll, clampedDt * 13);
 
       // Rhythmic wallrun footstep pushes along the wooden bookcase
@@ -1031,36 +1534,44 @@ export class PlayerController {
       this.bobPhase += clampedDt * 13.0;
       this.bobAmount = THREE.MathUtils.lerp(this.bobAmount, 0.038, clampedDt * 10);
 
-      // 1) Directional Wall-Jump Kickoff on Space!
+      // 1) Directional Wall-Jump Kickoff on Space (after Q quickturn kicks strongly toward new facing!)
       if (this.jumpBufferTimer > 0) {
         this.jumpBufferTimer = 0;
         const lookFX = -Math.sin(this.yaw);
         const lookFZ = -Math.cos(this.yaw);
-        this.velocity.x = this.wallTangentX * (this.wallSpeed * 0.72) + this.wallNormalX * 4.55 + lookFX * 1.65;
-        this.velocity.z = this.wallTangentZ * (this.wallSpeed * 0.72) + this.wallNormalZ * 4.55 + lookFZ * 1.65;
-        this.velocity.y = 6.90;
+        if (this.wallQuickturned) {
+          this.velocity.x = this.wallNormalX * 5.25 + lookFX * 3.85;
+          this.velocity.z = this.wallNormalZ * 5.25 + lookFZ * 3.85;
+          this.velocity.y = 7.35;
+        } else {
+          this.velocity.x = this.wallTangentX * (this.wallSpeed * 0.72) + this.wallNormalX * 4.55 + lookFX * 1.65;
+          this.velocity.z = this.wallTangentZ * (this.wallSpeed * 0.72) + this.wallNormalZ * 4.55 + lookFZ * 1.65;
+          this.velocity.y = 6.90;
+        }
         this.phase = 'normal';
         this.targetCameraRoll = 0;
         this.sameWallLockTimer = 0.55;
+        this.wallQuickturned = false;
         this.audio.playJump('wood');
+        this.onLocalActionSfx?.('jump', 'wood');
         this.syncCamera(clampedDt, activeSquatOffset);
         return;
       }
 
       // 2) Seamless Ledge Grab if the wallrun carries us up to a reachable shelf lip!
-      const mantleTarget = this.findMantleTarget();
-      if (mantleTarget && this.wallTimer > 0.12) {
-        this.startMantle(mantleTarget);
+      const mantleHit = this.findMantleTarget();
+      if (mantleHit && this.wallTimer > 0.12 && !this.wallQuickturned) {
+        this.startMantle(mantleHit.target, mantleHit.collider);
         this.syncCamera(clampedDt, activeSquatOffset);
         return;
       }
 
-      // 3) Exit wallrun if landed on a shelf, ran past end of wall, released W, or finished arc
+      // 3) Exit wallrun if landed on a shelf, ran past end of wall, released W (unless quickturning), or finished arc
       const holdingForward = this.keys.has('KeyW') || this.keys.has('ArrowUp');
       const wallStillHere = this.isWallStillPresent();
       if (
         this.grounded ||
-        !holdingForward ||
+        (!holdingForward && !this.quickturnActive && !this.wallQuickturned) ||
         !wallStillHere ||
         this.wallTimer >= this.wallMaxDuration ||
         this.velocity.y < -5.2
@@ -1068,6 +1579,7 @@ export class PlayerController {
         this.phase = 'normal';
         this.targetCameraRoll = 0;
         this.sameWallLockTimer = 0.45;
+        this.wallQuickturned = false;
       }
 
       this.syncCamera(clampedDt, activeSquatOffset);
@@ -1090,9 +1602,9 @@ export class PlayerController {
       this.fallPeakY = Math.max(this.fallPeakY, this.position.y);
     }
 
-    // Manage crouch release & sprint-slide lifecycle
+    // Manage crouch release, landing roll & sprint-slide lifecycle
     const crouchHeld = this.isCrouchKeyHeld();
-    if (!crouchHeld && !this.isSliding && this.isCrouching) {
+    if (!crouchHeld && !this.isSliding && !this.isRolling && this.isCrouching) {
       if (this.canStandUp()) {
         this.isCrouching = false;
       }
@@ -1105,7 +1617,7 @@ export class PlayerController {
       (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
       (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
     const sprinting =
-      !this.isCrouching && (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight'));
+      !this.isCrouching && !this.isRolling && (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight'));
 
     const sinY = Math.sin(this.yaw);
     const cosY = Math.cos(this.yaw);
@@ -1118,7 +1630,30 @@ export class PlayerController {
       wishZ /= wishLen;
     }
 
-    if (this.isSliding) {
+    if (this.isRolling) {
+      this.rollTimer += clampedDt;
+      const u = Math.min(1, this.rollTimer / ROLL_DURATION);
+      const smoothU = u * u * (3 - 2 * u);
+      this.rollPitchOffset = -Math.PI * 2 * smoothU;
+      this.rollCamRollOffset = Math.sin(u * Math.PI) * 0.24;
+      this.rollEyeDip = Math.sin(u * Math.PI) * 0.94;
+
+      const curRollSpd = THREE.MathUtils.lerp(this.rollSpeed, Math.max(4.35, this.rollSpeed * 0.78), u);
+      this.velocity.x = this.rollDirX * curRollSpd;
+      this.velocity.z = this.rollDirZ * curRollSpd;
+      this.targetCameraRoll = 0;
+
+      if (u >= 1) {
+        this.isRolling = false;
+        this.rollTimer = 0;
+        this.rollPitchOffset = 0;
+        this.rollCamRollOffset = 0;
+        this.rollEyeDip = 0;
+        if (!crouchHeld && this.canStandUp()) {
+          this.isCrouching = false;
+        }
+      }
+    } else if (this.isSliding) {
       this.slideTimer += clampedDt;
       // Smooth friction decay during power-slide
       this.slideSpeed = Math.max(CROUCH_SPEED, this.slideSpeed - 6.8 * clampedDt);
@@ -1142,7 +1677,12 @@ export class PlayerController {
         ? SPRINT_SPEED
         : WALK_SPEED;
       const targetSpeed = baseSpeed * squatSlowdown * (wishLen > 0 ? 1 : 0);
-      const accel = this.grounded ? 26.0 : 8.5;
+      const curHorizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+      const reversingBoost = wishLen > 0 && curHorizSpeed > 0.1 &&
+        ((this.velocity.x * wishX + this.velocity.z * wishZ) / curHorizSpeed) < -0.25;
+      const preserveForwardBoost = !this.grounded && this.forwardSpringBoostTimer > 0 &&
+        curHorizSpeed > targetSpeed && !reversingBoost;
+      const accel = this.grounded ? 26.0 : (preserveForwardBoost ? 1.35 : 8.5);
 
       this.velocity.x = THREE.MathUtils.lerp(
         this.velocity.x,
@@ -1156,12 +1696,65 @@ export class PlayerController {
       );
     }
 
-    // Jump execution (supports Slide-Jump boost, coyote time & input buffering!)
-    if (this.jumpBufferTimer > 0 && this.coyoteTimer > 0) {
-      this.jumpFromGround = this.grounded;
-      this.springboardArmed = this.jumpFromGround && this.keys.has('Space');
+    // Dying Light 2 / Catalyst grace window right after landing on a raised surface:
+    // holding E or Space enters the brief plant beat and fires the springboard!
+    if (
+      this.grounded &&
+      this.springboardGraceTimer > 0 &&
+      this.springboardGraceCollider &&
+      !this.isCrouching &&
+      !this.isSliding &&
+      !this.isRolling &&
+      (Math.hypot(this.velocity.x, this.velocity.z) >= SPRINGBOARD_MIN_SPEED || wishLen > 0)
+    ) {
+      const graceMode = this.keys.has('KeyE')
+        ? 'forward'
+        : this.keys.has('Space') && this.spaceHoldTime >= SPRINGBOARD_HOLD_THRESHOLD
+        ? 'up'
+        : null;
+      if (graceMode) {
+        const graceCol = this.springboardGraceCollider;
+        this.springboardGraceTimer = 0;
+        this.springboardGraceCollider = null;
+        if (this.hasSpringboardHeadroom(graceCol, this.position.x, this.position.z)) {
+          this.startSpringboardPlant(graceCol, graceMode);
+          this.syncCamera(clampedDt, activeSquatOffset);
+          return;
+        }
+      }
+    }
+
+    // Hold-based surface-under-feet probe: while holding Space (up) or E (forward),
+    // gently check if a real springboard surface (book stack, railing, table, low ledge)
+    // is beneath our feet and trigger a Catalyst plant + push-off!
+    if (
+      this.grounded &&
+      !this.isCrouching &&
+      !this.isSliding &&
+      !this.isRolling &&
+      !this.springboardUsed &&
+      (wishLen > 0 || Math.hypot(this.velocity.x, this.velocity.z) >= SPRINGBOARD_MIN_SPEED)
+    ) {
+      const heldUnderMode = this.getHeldSpringboardMode();
+      if (heldUnderMode) {
+        const underCol = this.findSpringboardUnderFeet();
+        if (underCol && this.hasSpringboardHeadroom(underCol, this.position.x, this.position.z)) {
+          this.startSpringboardPlant(underCol, heldUnderMode);
+          this.syncCamera(clampedDt, activeSquatOffset);
+          return;
+        }
+      }
+    }
+
+    // Jump execution (supports Slide-Jump & Roll-exit jump, coyote time & input buffering!)
+    if (this.jumpBufferTimer > 0 && this.coyoteTimer > 0 && !this.isRolling) {
+      this.jumpFromGround = true;
+      this.springboardReady = true;
+      this.springboardUsed = false;
       this.springboardStartY = this.position.y;
       this.springboardTime = 0;
+      this.springboardGraceTimer = 0;
+      this.springboardGraceCollider = null;
       this.velocity.y = JUMP_VELOCITY;
       if (this.isSliding) {
         // Slide-jump preserves forward momentum cleanly!
@@ -1183,28 +1776,32 @@ export class PlayerController {
       this.onLocalActionSfx?.('jump', this.currentSurface);
     }
 
-    // Gravity
+    // Gravity (preserve reverse-gravity float cap separately from upward springboard speed!)
     const gravity = this.hazardEffects.gravityScale < 0
       ? this.hazardEffects.gravityScale
       : this.world.getGravityMultiplierAt(this.position.x, this.position.y, this.position.z) * this.hazardEffects.gravityScale;
-    this.velocity.y = Math.max(-26.5, Math.min(11, this.velocity.y - GRAVITY * gravity * clampedDt));
+    const maxUpVelocity = gravity < 0 ? 11.0 : 16.0;
+    this.velocity.y = Math.max(-26.5, Math.min(maxUpVelocity, this.velocity.y - GRAVITY * gravity * clampedDt));
 
     // 1. Auto Ledge Grab / Mantle while airborne (works across ALL infinite tiers!)
+    // Require intentional forward climb/movement and never snag on pure sideways strafes.
     const lookFX = -sinY;
     const lookFZ = -cosY;
     const movingForwardSpeed = this.velocity.x * lookFX + this.velocity.z * lookFZ;
+    const pureStrafe = forward <= 0 && strafe !== 0;
     const wantsAutoClimb =
       forward >= 0 &&
+      !pureStrafe &&
       (forward > 0 ||
-        this.hasJumpedInAir ||
         this.keys.has('Space') ||
+        this.keys.has('KeyE') ||
         this.jumpBufferTimer > 0 ||
-        movingForwardSpeed > 1.05);
+        movingForwardSpeed > 1.45);
 
     if (!this.grounded && this.phase === 'normal' && wantsAutoClimb) {
-      const mantleTarget = this.findMantleTarget();
-      if (mantleTarget) {
-        this.startMantle(mantleTarget);
+      const mantleHit = this.findMantleTarget();
+      if (mantleHit) {
+        this.startMantle(mantleHit.target, mantleHit.collider);
         this.syncCamera(clampedDt, activeSquatOffset);
         return;
       }
@@ -1218,7 +1815,7 @@ export class PlayerController {
 
     // 3. Collide & slide against nearby bookshelves & stone balcony across all tiers
     this.moveAndCollide(clampedDt);
-    if ((this.phase as DreamPhase) === 'dead_blackout') {
+    if ((this.phase as DreamPhase) === 'dead_blackout' || (this.phase as DreamPhase) === 'springboard_plant') {
       this.syncCamera(clampedDt, 0);
       return;
     }
@@ -1227,7 +1824,7 @@ export class PlayerController {
     if (!this.grounded && this.phase === 'normal' && wantsAutoClimb) {
       const postMoveMantle = this.findMantleTarget();
       if (postMoveMantle) {
-        this.startMantle(postMoveMantle);
+        this.startMantle(postMoveMantle.target, postMoveMantle.collider);
         this.syncCamera(clampedDt, activeSquatOffset);
         return;
       }
@@ -1256,7 +1853,7 @@ export class PlayerController {
 
     // Footstep cadence & headbob on ground
     const horizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
-    if (this.grounded && !this.isSliding && horizSpeed > 0.45) {
+    if (this.grounded && !this.isSliding && !this.isRolling && horizSpeed > 0.45) {
       const stepFreq = sprinting ? 11.2 : this.isCrouching ? 6.0 : 8.2;
       const refSpeed = sprinting ? SPRINT_SPEED : this.isCrouching ? CROUCH_SPEED : WALK_SPEED;
       const previousHalfCycle = Math.floor(this.bobPhase / Math.PI);
@@ -1276,19 +1873,28 @@ export class PlayerController {
     this.cameraRoll = THREE.MathUtils.lerp(this.cameraRoll, this.targetCameraRoll, clampedDt * 12);
     this.lateralEyeOffset = THREE.MathUtils.lerp(this.lateralEyeOffset, 0, clampedDt * 14);
 
-    const desiredEye = this.isSliding
+    const desiredEye = this.isRolling
+      ? CROUCH_EYE_HEIGHT
+      : this.isSliding
       ? SLIDE_EYE_HEIGHT
       : this.isCrouching
       ? CROUCH_EYE_HEIGHT
       : STAND_EYE_HEIGHT;
     this.currentEyeHeight = THREE.MathUtils.lerp(this.currentEyeHeight, desiredEye, clampedDt * 13.5);
 
-    // Dynamic FOV (sprint, power-slide & high freefall rush!)
+    // Dynamic FOV (sprint, power-slide, landing roll, forward springboard & high freefall rush!)
     const activeDrop = !this.grounded ? Math.max(0, this.fallPeakY - this.position.y) : 0;
     let targetFov = this.baseFov;
     if (activeDrop > 9.0 && this.velocity.y < -9.0) {
       const fallT = Math.min(1, Math.max(0, (-this.velocity.y - 9) / 17));
       targetFov = this.baseFov + fallT * 13.0;
+    } else if (this.forwardSpringBoostTimer > 0 && !this.grounded) {
+      const boostT = Math.min(1, this.forwardSpringBoostTimer / SPRINGBOARD_FWD_BOOST_TIME);
+      targetFov = this.baseFov + 3.5 + boostT * 6.5;
+    } else if (this.springboardVisualTime > 0 && !this.grounded) {
+      targetFov = this.baseFov + 3.2;
+    } else if (this.isRolling) {
+      targetFov = this.baseFov + 4.5;
     } else if (this.isSliding) {
       targetFov = this.baseFov + 5.5;
     } else if (sprinting && horizSpeed > 4.5) {
@@ -1302,36 +1908,230 @@ export class PlayerController {
     this.syncCamera(clampedDt, activeSquatOffset);
   }
 
-  /** A held initial jump may rebound once, and only from a real low support. */
-  private canSpringboard(c: AABBCollider, x: number, z: number): boolean {
-    const rise = c.topY - this.springboardStartY;
-    if (!this.springboardArmed || !this.keys.has('Space') || this.phase !== 'normal' ||
-        !this.hasJumpedInAir || this.isCrouching || this.isSliding ||
-        rise < SPRINGBOARD_MIN_HEIGHT || rise > SPRINGBOARD_MAX_HEIGHT + 1e-6 ||
-        Math.hypot(this.velocity.x, this.velocity.z) < SPRINGBOARD_MIN_SPEED) return false;
-    // The centre of the foot must be on the support (not merely graze it),
-    // and the player must fit on top with some room for the upward impulse.
-    if (x < c.minX || x > c.maxX || z < c.minZ || z > c.maxZ) return false;
-    if (this.world.getOverheadCeilingLimitY(x, c.topY, z) < c.topY + STAND_PLAYER_HEIGHT + 0.35) return false;
-    return this.isShelfTopClear(x, z, c.topY, c);
+  /** True if collider represents a distinct low parkour springboard object
+   * (book stack, railing, table, bench, low crate) rather than a broad flat floor slab. */
+  private isSpringboardProp(c: AABBCollider): boolean {
+    const height = c.topY - c.minY;
+    const widthX = c.maxX - c.minX;
+    const widthZ = c.maxZ - c.minZ;
+    if (height < 0.24 || height > 1.18) return false;
+    // Narrow railings (<= 0.48m in one axis) or compact stacks/tables (< 1.95m in at least one axis)
+    return Math.min(widthX, widthZ) <= 1.85 && Math.max(widthX, widthZ) <= 4.5;
   }
 
-  private launchSpringboard(c: AABBCollider): void {
-    this.springboardArmed = false; // no repeated bouncing while Space stays down
+  /** Returns active springboard mode ONLY when Space or E has been genuinely held (never a quick tap). */
+  private getHeldSpringboardMode(): 'up' | 'forward' | null {
+    if (this.keys.has('KeyE') && this.eHoldTime >= SPRINGBOARD_HOLD_THRESHOLD) return 'forward';
+    if (this.keys.has('Space') && this.spaceHoldTime >= SPRINGBOARD_HOLD_THRESHOLD) return 'up';
+    return null;
+  }
+
+  /** Checks the surface directly beneath the player's feet when holding Space / E
+   * to see if there is a book stack, railing, table, or raised step edge to springboard off. */
+  private findSpringboardUnderFeet(): AABBCollider | null {
+    this.world.queryNearbyColliders(this.position.x, this.position.z, this.nearbyColliders);
+    let support: AABBCollider | null = null;
+    for (let i = 0; i < this.nearbyColliders.length; i++) {
+      const c = this.nearbyColliders[i];
+      if (Math.abs(c.topY - this.position.y) > 0.14) continue;
+      const cx = Math.max(c.minX, Math.min(c.maxX, this.position.x));
+      const cz = Math.max(c.minZ, Math.min(c.maxZ, this.position.z));
+      if ((this.position.x - cx) ** 2 + (this.position.z - cz) ** 2 > 0.26 * 0.26) continue;
+      if (this.isSpringboardProp(c)) {
+        support = c;
+        break;
+      }
+      // Also allow pushing off a raised step/podium that sits 0.12..1.05m above a neighbouring floor
+      const hasLowerFloorNeighbor = this.nearbyColliders.some(
+        (other) =>
+          other !== c &&
+          c.topY - other.topY >= SPRINGBOARD_MIN_HEIGHT &&
+          c.topY - other.topY <= SPRINGBOARD_MAX_HEIGHT + 0.05 &&
+          Math.max(other.minX, Math.min(other.maxX, this.position.x)) - this.position.x < 1.35 &&
+          Math.hypot(
+            Math.max(other.minX, Math.min(other.maxX, this.position.x)) - this.position.x,
+            Math.max(other.minZ, Math.min(other.maxZ, this.position.z)) - this.position.z
+          ) <= 1.25
+      );
+      if (hasLowerFloorNeighbor) {
+        support = c;
+      }
+    }
+    return support;
+  }
+
+  private hasSpringboardHeadroom(c: AABBCollider, x: number, z: number): boolean {
+    const fx = Math.max(c.minX, Math.min(c.maxX, x));
+    const fz = Math.max(c.minZ, Math.min(c.maxZ, z));
+    if (Math.hypot(x - fx, z - fz) > PLAYER_RADIUS + 0.03) return false;
+    if (this.world.getOverheadCeilingLimitY(fx, c.topY, fz) < c.topY + STAND_PLAYER_HEIGHT + 0.35) return false;
+    return this.isShelfTopClear(fx, fz, c.topY, c);
+  }
+
+  /** Returns 'forward' (holding E) or 'up' (holding Space) when landing/stepping onto
+   * a real low raised support (book stack, step, table, railing). */
+  private getSpringboardMode(c: AABBCollider, x: number, z: number): 'up' | 'forward' | null {
+    const rise = c.topY - this.springboardStartY;
+    if (!this.springboardReady || this.springboardUsed || this.phase !== 'normal' ||
+        !this.hasJumpedInAir || this.isCrouching || this.isSliding || this.isRolling ||
+        this.springboardTime > SPRINGBOARD_LIFETIME ||
+        rise < SPRINGBOARD_MIN_HEIGHT || rise > SPRINGBOARD_MAX_HEIGHT + 1e-6) return null;
+    const mode: 'up' | 'forward' | null = this.keys.has('KeyE')
+      ? 'forward'
+      : this.keys.has('Space')
+      ? 'up'
+      : null;
+    if (!mode) return null;
+    const horizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+    if (horizSpeed < SPRINGBOARD_MIN_SPEED) return null;
+    if (!this.hasSpringboardHeadroom(c, x, z)) return null;
+    return mode;
+  }
+
+  /** Catalyst-style deliberate foot plant / compression beat before springboard takeoff! */
+  private startSpringboardPlant(
+    c: AABBCollider,
+    mode: 'up' | 'forward',
+    durationOverride?: number,
+    carrySpeedOverride?: number
+  ): void {
+    this.phase = 'springboard_plant';
+    this.springboardPlantTimer = 0;
+    this.springboardPlantDuration =
+      durationOverride ??
+      (mode === 'forward' ? SPRINGBOARD_PLANT_FWD_DURATION : SPRINGBOARD_PLANT_UP_DURATION);
+    this.springboardPlantMode = mode;
+    this.springboardPlantCollider = c;
+    this.springboardPlantStart.copy(this.position);
+    let fx = Math.max(c.minX + 0.001, Math.min(c.maxX - 0.001, this.position.x));
+    let fz = Math.max(c.minZ + 0.001, Math.min(c.maxZ - 0.001, this.position.z));
+    const carrySpd = carrySpeedOverride ?? Math.hypot(this.velocity.x, this.velocity.z);
+    if (mode === 'forward') {
+      // Natural forward weight-transfer step across the prop during the forward springboard beat
+      const rawSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+      const dirX = rawSpeed > 0.25 ? this.velocity.x / rawSpeed : -Math.sin(this.yaw);
+      const dirZ = rawSpeed > 0.25 ? this.velocity.z / rawSpeed : -Math.cos(this.yaw);
+      const stepDist = Math.min(0.45, Math.max(carrySpd, 3.2) * this.springboardPlantDuration * 0.72);
+      const gx = Math.max(c.minX + 0.04, Math.min(c.maxX - 0.04, fx + dirX * stepDist));
+      const gz = Math.max(c.minZ + 0.04, Math.min(c.maxZ - 0.04, fz + dirZ * stepDist));
+      if (this.isShelfTopClear(gx, gz, c.topY, c)) {
+        fx = gx;
+        fz = gz;
+      }
+    }
+    this.springboardPlantEnd.set(fx, c.topY, fz);
+    this.springboardPlantVelX = this.velocity.x;
+    this.springboardPlantVelZ = this.velocity.z;
+    this.springboardPlantCarrySpeed = carrySpd;
+    this.velocity.set(0, 0, 0);
+    this.grounded = true;
+    this.currentSurface = c.surface;
+    this.audio.playFootstep(c.surface, true);
+  }
+
+  private launchSpringboard(c: AABBCollider, mode: 'up' | 'forward', entryHorizSpeed?: number): void {
+    this.springboardReady = false;
+    this.springboardUsed = true; // no repeated bouncing while Space/E stays down
     this.jumpFromGround = false;
+    this.springboardGraceTimer = 0;
+    this.springboardGraceCollider = null;
     this.position.y = c.topY;
-    this.velocity.y = SPRINGBOARD_JUMP_VELOCITY;
+
+    const sinY = Math.sin(this.yaw);
+    const cosY = Math.cos(this.yaw);
+    const forwardIn =
+      (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
+      (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
+    const strafeIn =
+      (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
+      (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
+    let dirX = -sinY * forwardIn + cosY * strafeIn;
+    let dirZ = -cosY * forwardIn - sinY * strafeIn;
+    const dirLen = Math.hypot(dirX, dirZ);
+    if (dirLen > 0.01) {
+      dirX /= dirLen;
+      dirZ /= dirLen;
+    } else {
+      const curSpd = Math.hypot(this.velocity.x, this.velocity.z);
+      if (curSpd > 0.25) {
+        dirX = this.velocity.x / curSpd;
+        dirZ = this.velocity.z / curSpd;
+      } else {
+        dirX = -sinY;
+        dirZ = -cosY;
+      }
+    }
+
+    const horizSpeed = Math.max(Math.hypot(this.velocity.x, this.velocity.z), entryHorizSpeed ?? 0);
+    if (mode === 'forward') {
+      // Dying Light 2 far-jump vault: explosive forward carry + clean vault arc.
+      const launchSpeed = Math.min(12.6, Math.max(SPRINGBOARD_FWD_SPEED, horizSpeed * 1.48));
+      this.velocity.x = dirX * launchSpeed;
+      this.velocity.z = dirZ * launchSpeed;
+      this.velocity.y = SPRINGBOARD_FWD_UP_VELOCITY;
+      this.forwardSpringBoostTimer = SPRINGBOARD_FWD_BOOST_TIME;
+    } else {
+      // Catalyst vertical springboard: strong upward focus, capping horizontal carry so you rise cleanly onto upper tiers!
+      const carrySpeed = Math.min(SPRINGBOARD_UP_MAX_CARRY, Math.max(1.75, horizSpeed * 0.46));
+      this.velocity.x = dirX * carrySpeed;
+      this.velocity.z = dirZ * carrySpeed;
+      this.velocity.y = SPRINGBOARD_UP_VELOCITY;
+      this.forwardSpringBoostTimer = 0;
+    }
+
     this.grounded = false;
+    this.hasJumpedInAir = true;
     this.coyoteTimer = 0;
     this.jumpBufferTimer = 0;
     this.fallPeakY = c.topY;
     this.currentSurface = c.surface;
     if (this.coopSharedWorldMode) this.onSharedShelfTouch?.(c);
     else this.world.tryTriggerShelfTip(c);
+    this.springboardVisualMode = mode;
     this.springboardVisualTime = SPRINGBOARD_ANIMATION_DURATION;
-    this.springboardView.play();
-    this.audio.playSpringboard(c.surface);
-    this.onLocalActionSfx?.('springboard', c.surface);
+    this.springboardView.play(mode);
+    if (mode === 'forward') {
+      this.audio.playSpringboardForward(c.surface);
+      this.onLocalActionSfx?.('springboard_forward', c.surface);
+    } else {
+      this.audio.playSpringboard(c.surface);
+      this.onLocalActionSfx?.('springboard', c.surface);
+    }
+  }
+
+  /** Executes a Mirror's Edge landing skill roll (Ctrl / C), absorbing heavy drop impact
+   * up to ROLL_SURVIVAL_MAX_HEIGHT without landing squat or speed loss. */
+  private startLandingRoll(surface: SurfaceMaterial, dropHeight: number): void {
+    this.isRolling = true;
+    this.isCrouching = true;
+    this.isSliding = false;
+    this.rollTimer = 0;
+    this.rollBufferTimer = 0;
+    this.rollPitchOffset = 0;
+    this.rollCamRollOffset = 0;
+    this.rollEyeDip = 0;
+    this.squatTimer = 0;
+    this.squatDuration = 0;
+    this.squatAmplitude = 0;
+    this.landingDip = 0;
+
+    const curSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+    if (curSpeed > 0.65) {
+      this.rollDirX = this.velocity.x / curSpeed;
+      this.rollDirZ = this.velocity.z / curSpeed;
+    } else {
+      this.rollDirX = -Math.sin(this.yaw);
+      this.rollDirZ = -Math.cos(this.yaw);
+    }
+    this.rollSpeed = Math.min(7.6, Math.max(curSpeed, 5.55));
+    this.velocity.x = this.rollDirX * this.rollSpeed;
+    this.velocity.z = this.rollDirZ * this.rollSpeed;
+
+    if (dropHeight >= FATAL_FALL_HEIGHT) {
+      this.veilMistPulse = Math.max(this.veilMistPulse, 0.28);
+    }
+    this.audio.playRoll(surface);
+    this.onLocalActionSfx?.('roll', surface);
   }
 
   private moveAndCollide(dt: number, suppressNormalLandSfx = false): void {
@@ -1351,7 +2151,7 @@ export class PlayerController {
       // Ensure chunks for the current vertical tier are always streamed in ahead of fast freefall
       this.world.updateAroundPlayer(this.position.x, this.position.y, this.position.z);
       this.moveAndCollideStep(subDt, suppressNormalLandSfx);
-      if (this.phase === 'dead_blackout') return;
+      if (this.phase === 'dead_blackout' || this.phase === 'springboard_plant') return;
     }
     const restoreComponent = (old: number, effective: number, after: number, adjustment: number): number => {
       if (adjustment === 0) return after;
@@ -1388,17 +2188,18 @@ export class PlayerController {
       const distSq = dx * dx + dz * dz;
 
       if (distSq < PLAYER_RADIUS * PLAYER_RADIUS) {
-        // On approach, let a foot plant on a low top instead of first hitting
-        // its vertical face. Only snap the tiny final overlap, never a gap.
-        if (!this.grounded && this.velocity.y > 0 && this.position.y <= c.topY + 0.03 &&
+        // On approach (ascending OR early descent), plant foot onto a low
+        // obstacle top for Catalyst springboard instead of bouncing off its vertical face.
+        if (!this.grounded && this.velocity.y > -6.5 && this.position.y <= c.topY + 0.08 &&
             c.topY - this.position.y <= SPRINGBOARD_MAX_HEIGHT && distSq > 1e-6) {
           const dist = Math.sqrt(distSq), nx = dx / dist, nz = dz / dist;
           const inward = -(this.velocity.x * nx + this.velocity.z * nz);
           const footX = Math.max(c.minX + 0.001, Math.min(c.maxX - 0.001, this.position.x));
           const footZ = Math.max(c.minZ + 0.001, Math.min(c.maxZ - 0.001, this.position.z));
-          if (inward > 1 && this.canSpringboard(c, footX, footZ)) {
+          const springMode = inward > 0.65 ? this.getSpringboardMode(c, footX, footZ) : null;
+          if (springMode) {
             this.position.x = footX; this.position.z = footZ;
-            this.launchSpringboard(c);
+            this.startSpringboardPlant(c, springMode);
             return;
           }
         }
@@ -1492,13 +2293,29 @@ export class PlayerController {
     }
 
     if (landedCollider !== null) {
-      if (!wasGrounded && !suppressNormalLandSfx &&
-          this.canSpringboard(landedCollider, this.position.x, this.position.z)) {
-        this.launchSpringboard(landedCollider);
-        return;
+      if (!wasGrounded && !suppressNormalLandSfx) {
+        const springMode = this.getSpringboardMode(landedCollider, this.position.x, this.position.z);
+        if (springMode) {
+          this.startSpringboardPlant(landedCollider, springMode);
+          return;
+        }
+        // If we just landed from a jump onto a valid low raised obstacle, open a
+        // brief grace window so holding E/Space right on touchdown still enters
+        // the Catalyst plant and springboards cleanly.
+        const rise = landedCollider.topY - this.springboardStartY;
+        if (this.springboardReady && !this.springboardUsed && this.hasJumpedInAir &&
+            rise >= SPRINGBOARD_MIN_HEIGHT && rise <= SPRINGBOARD_MAX_HEIGHT + 1e-6) {
+          this.springboardGraceTimer = SPRINGBOARD_GRACE_TIME;
+          this.springboardGraceCollider = landedCollider;
+        } else {
+          this.springboardGraceTimer = 0;
+          this.springboardGraceCollider = null;
+        }
       }
-      this.springboardArmed = false;
+      this.springboardReady = false;
+      this.springboardUsed = false;
       this.jumpFromGround = false;
+      this.forwardSpringBoostTimer = 0;
       if (!wasGrounded) this.cancelSpringboardVisual();
       this.position.y = THREE.MathUtils.lerp(
         this.position.y,
@@ -1511,17 +2328,25 @@ export class PlayerController {
 
       if (!wasGrounded && !suppressNormalLandSfx) {
         const dropHeight = Math.max(0, this.fallPeakY - highestSupportY);
+        const wantsSkillRoll =
+          (this.isCrouchKeyHeld() || this.rollBufferTimer > 0) && !this.isRolling;
 
-        // Fatal impact ONLY when falling from an excessive height (>= FATAL_FALL_HEIGHT)!
+        // Fatal impact: >= 13.8m without roll, or >= 20.5m even WITH a landing roll (abyss remains deadly!)
         if (dropHeight >= FATAL_FALL_HEIGHT) {
-          this.position.y = highestSupportY;
-          this.velocity.set(0, 0, 0);
-          this.triggerFatalFallDeath(dropHeight);
-          return;
-        }
-
-        if (dropHeight >= MIN_SQUAT_DROP) {
-          // Height-scaled shock-absorption knee squat with strict MIN & MAX thresholds (NO forward roll!)
+          if (wantsSkillRoll && dropHeight < ROLL_SURVIVAL_MAX_HEIGHT) {
+            this.position.y = highestSupportY;
+            this.startLandingRoll(landedCollider.surface, dropHeight);
+          } else {
+            this.position.y = highestSupportY;
+            this.velocity.set(0, 0, 0);
+            this.triggerFatalFallDeath(dropHeight);
+            return;
+          }
+        } else if (dropHeight >= ROLL_MIN_DROP && wantsSkillRoll) {
+          // Skill roll absorbs landing shock completely (zero squat, zero slowdown!)
+          this.startLandingRoll(landedCollider.surface, dropHeight);
+        } else if (dropHeight >= MIN_SQUAT_DROP) {
+          // Height-scaled shock-absorption knee squat when player didn't roll
           const squatT = THREE.MathUtils.clamp(
             (dropHeight - MIN_SQUAT_DROP) / (MAX_SQUAT_DROP - MIN_SQUAT_DROP),
             0.0,
@@ -1605,8 +2430,14 @@ export class PlayerController {
     }
 
     const eyeY = Math.max(
-      0.42,
-      this.currentEyeHeight + bobY - this.landingDip - squatOffset + shakeY
+      0.34,
+      this.currentEyeHeight +
+        bobY -
+        this.landingDip -
+        squatOffset -
+        this.rollEyeDip -
+        this.springboardView.dipOffset +
+        shakeY
     );
 
     this.camera.position.set(
@@ -1624,8 +2455,25 @@ export class PlayerController {
         this.pitch = Math.atan2(dy, Math.hypot(dx, dz));
       }
     }
-    const euler = new THREE.Euler(this.pitch, this.yaw, this.cameraRoll, 'YXZ');
-    this.camera.quaternion.setFromEuler(euler);
+
+    const totalPitch = THREE.MathUtils.clamp(
+      this.pitch + this.springboardView.pitchOffset,
+      -Math.PI * 0.49,
+      Math.PI * 0.49
+    );
+    const totalRoll =
+      this.cameraRoll +
+      this.springboardView.rollOffset +
+      this.quickturnRollOffset +
+      this.neckStrainRoll +
+      this.rollCamRollOffset;
+    this.camBaseEuler.set(totalPitch, this.yaw, totalRoll, 'YXZ');
+    this.camBaseQuat.setFromEuler(this.camBaseEuler);
+    if (Math.abs(this.rollPitchOffset) > 1e-4) {
+      this.rollScratchQuat.setFromAxisAngle(this.localXAxis, this.rollPitchOffset);
+      this.camBaseQuat.multiply(this.rollScratchQuat);
+    }
+    this.camera.quaternion.copy(this.camBaseQuat);
 
     // Exact optical-axis lock: flashlight circle center matches the screen center reticle 1:1!
     this.flashQuat.copy(this.camera.quaternion);

@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 
+export const PROBE_ENVIRONMENT_INTENSITY = 0.20;
+
 /** Amortized local environment capture, not hardware RT or screen-space
  * reflection. The visible probe is never written while it is in use: a second
  * cube is filled face-by-face and published only when all six faces are ready. */
@@ -38,7 +40,7 @@ export class RealtimeReflections {
       this.scene.environmentIntensity = this.originalIntensity;
     } else if (enabled && this.activeIndex !== null) {
       this.scene.environment = this.targets[this.activeIndex].texture;
-      this.scene.environmentIntensity = 0.55;
+      this.scene.environmentIntensity = PROBE_ENVIRONMENT_INTENSITY;
     }
   }
 
@@ -83,7 +85,7 @@ export class RealtimeReflections {
       this.activeIndex = this.captureIndex;
       this.captureIndex = 1 - this.captureIndex;
       this.scene.environment = target.texture;
-      this.scene.environmentIntensity = 0.55;
+      this.scene.environmentIntensity = PROBE_ENVIRONMENT_INTENSITY;
     }
   }
 

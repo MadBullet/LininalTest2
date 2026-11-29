@@ -553,10 +553,35 @@ class LiminalLibraryGame {
   private buildSoundCatalogUI(): void {
     this.categoriesContainer.innerHTML = '';
 
+    const parkourCats = new Set<SoundCategoryId>([
+      'jump',
+      'springboard',
+      'springboard_forward',
+      'wallrun_vert',
+      'wallrun_horiz',
+      'land',
+      'roll',
+      'slide',
+      'mantle',
+      'freefall',
+    ]);
+    const presenceCats = new Set<SoundCategoryId>([
+      'presence_whisper',
+      'presence_breath',
+      'presence_steps',
+      'presence_retreat',
+      'presence_dread',
+    ]);
+
     for (const cat of SOUND_CATALOG) {
       const block = document.createElement('div');
       block.className = 'sound-cat-block sound-cat-card';
       block.dataset.catId = cat.id;
+      block.dataset.group = parkourCats.has(cat.id)
+        ? 'parkour'
+        : presenceCats.has(cat.id)
+          ? 'presence'
+          : 'world';
 
       const header = document.createElement('div');
       header.className = 'sound-cat-title';
@@ -624,6 +649,23 @@ class LiminalLibraryGame {
       block.appendChild(sub);
       block.appendChild(variantsWrap);
       this.categoriesContainer.appendChild(block);
+    }
+
+    const filterBar = document.getElementById('sound-filter-bar');
+    if (filterBar) {
+      const filterBtns = filterBar.querySelectorAll<HTMLButtonElement>('.sound-filter-btn');
+      filterBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const filter = btn.dataset.filter ?? 'all';
+          filterBtns.forEach((b) => b.classList.toggle('active', b === btn));
+          const blocks = this.categoriesContainer.querySelectorAll<HTMLElement>('.sound-cat-block');
+          blocks.forEach((blk) => {
+            const show = filter === 'all' || blk.dataset.group === filter;
+            blk.classList.toggle('hidden', !show);
+          });
+          this.categoriesContainer.scrollTop = 0;
+        });
+      });
     }
   }
 
@@ -761,8 +803,38 @@ class LiminalLibraryGame {
     const optSens = document.getElementById('opt-sens') as HTMLInputElement;
     const optFov = document.getElementById('opt-fov') as HTMLInputElement;
     const optVol = document.getElementById('opt-vol') as HTMLInputElement;
+    const optRenderDist = document.getElementById('opt-render-dist') as HTMLInputElement | null;
+    const optRenderDistVal = document.getElementById('opt-render-dist-val') as HTMLElement | null;
     const optPerformance = document.getElementById('opt-performance') as HTMLInputElement;
     try { optPerformance.checked = localStorage.getItem('liminal-performance-mode') === '1'; } catch { /* storage is optional */ }
+    const applyRenderDistance = (chunks: number, immediate = false) => {
+      this.world.setRenderDistance(chunks, immediate);
+      const actual = this.world.getRenderDistance();
+      const meters = this.world.getRenderDistanceMeters();
+      if (optRenderDist) optRenderDist.value = String(actual);
+      if (optRenderDistVal) {
+        const unit = actual === 1 ? 'чанк' : actual >= 2 && actual <= 4 ? 'чанка' : 'чанков';
+        optRenderDistVal.textContent = `${actual} ${unit} (~${meters} м)`;
+      }
+      // Keep camera.far >= 600 so the radius-240 sky dome (voidSphere) is never clipped!
+      this.camera.far = Math.max(600, meters * 3.0);
+      this.camera.updateProjectionMatrix();
+      try { localStorage.setItem('liminal-render-distance', String(actual)); } catch { /* storage is optional */ }
+    };
+    if (optRenderDist) {
+      let savedDist = this.world.getRenderDistance();
+      try {
+        const raw = localStorage.getItem('liminal-render-distance');
+        if (raw !== null) {
+          const parsed = Number.parseInt(raw, 10);
+          if (Number.isFinite(parsed)) savedDist = parsed;
+        }
+      } catch { /* storage is optional */ }
+      applyRenderDistance(savedDist, true);
+      optRenderDist.addEventListener('input', () => {
+        applyRenderDistance(Number.parseInt(optRenderDist.value, 10), false);
+      });
+    }
     const applyPerformance = () => {
       this.performanceMode = optPerformance.checked;
       this.atmosphere.setPerformanceMode(optPerformance.checked);
@@ -1110,6 +1182,13 @@ class LiminalLibraryGame {
         }
       }
     } else {
+      if (this.world.getPendingChunkCount() > 0) {
+        this.world.updateAroundPlayer(
+          this.player.position.x,
+          this.player.position.y,
+          this.player.position.z
+        );
+      }
       const idleBaseY = this.player.position.y;
       this.camera.position.set(
         this.player.position.x + Math.sin(this.elapsed * 0.32) * 0.06,

@@ -38,13 +38,13 @@ export class AtmosphereAndPost {
   private dustPositions: Float32Array;
   private dustCount = 1350;
 
-  private readonly archiveTop = new THREE.Color('#162126');
-  private readonly archiveHoriz = new THREE.Color('#22343c');
-  private readonly archiveAbyss = new THREE.Color('#0b151a');
+  private readonly archiveTop = new THREE.Color('#070d12');
+  private readonly archiveHoriz = new THREE.Color('#0f1b22');
+  private readonly archiveAbyss = new THREE.Color('#030609');
 
-  private readonly desolTop = new THREE.Color('#181f20');
-  private readonly desolHoriz = new THREE.Color('#293638');
-  private readonly desolAbyss = new THREE.Color('#101819');
+  private readonly desolTop = new THREE.Color('#0a0f10');
+  private readonly desolHoriz = new THREE.Color('#131b1d');
+  private readonly desolAbyss = new THREE.Color('#050809');
 
   constructor(
     renderer: THREE.WebGLRenderer,
@@ -55,20 +55,20 @@ export class AtmosphereAndPost {
     this.renderer = renderer;
     this.camera = camera;
     this.reflections = new RealtimeReflections(renderer, scene);
-    renderer.setClearColor('#22343c', 1);
+    renderer.setClearColor('#0f1b22', 1);
 
-    // 1. Balanced, Readable Moody Liminal Lighting (smoothly shifts in Concrete Desolation!)
-    this.hemiLight = new THREE.HemisphereLight('#778c97', '#655749', 0.27);
+    // 1. Deep, Moody Liminal Lighting — cold dark blue-slate shadows so lamps & flashlight truly carve the space!
+    this.hemiLight = new THREE.HemisphereLight('#4f6470', '#3d342c', 0.16);
     scene.add(this.hemiLight);
 
-    const ambient = new THREE.AmbientLight('#756657', 0.13);
+    const ambient = new THREE.AmbientLight('#4d4640', 0.065);
     scene.add(ambient);
 
-    this.dirMain = new THREE.DirectionalLight('#d4bea2', 0.10);
+    this.dirMain = new THREE.DirectionalLight('#9aaeb8', 0.06);
     this.dirMain.position.set(16, 15, -26);
     scene.add(this.dirMain);
 
-    this.ceilingBounce = new THREE.DirectionalLight('#a89278', 0.05);
+    this.ceilingBounce = new THREE.DirectionalLight('#7a6c5a', 0.03);
     this.ceilingBounce.position.set(-8, -14, 18);
     scene.add(this.ceilingBounce);
 
@@ -104,7 +104,7 @@ export class AtmosphereAndPost {
           if (y >= 0.0) {
             col = mix(uHorizonColor, uTopColor, smoothstep(0.0, 0.38, y));
           } else {
-            col = mix(uHorizonColor, uAbyssColor, smoothstep(0.0, -0.42, y));
+            col = mix(uHorizonColor, uAbyssColor, smoothstep(0.0, 0.42, -y));
           }
           gl_FragColor = vec4(col, 1.0);
         }
@@ -154,9 +154,9 @@ export class AtmosphereAndPost {
 
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(window.innerWidth, window.innerHeight),
-      0.13,
-      0.28,
-      1.28
+      0.11,
+      0.26,
+      1.38
     );
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(new OutputPass());
@@ -319,26 +319,26 @@ export class AtmosphereAndPost {
     this.renderer.setClearColor(this.domeUniforms.uHorizonColor.value, 1);
 
     this.hemiLight.color.setRGB(
-      THREE.MathUtils.lerp(0.37, 0.40, db),
-      THREE.MathUtils.lerp(0.46, 0.45, db),
-      THREE.MathUtils.lerp(0.51, 0.44, db)
+      THREE.MathUtils.lerp(0.22, 0.26, db),
+      THREE.MathUtils.lerp(0.30, 0.29, db),
+      THREE.MathUtils.lerp(0.36, 0.29, db)
     );
     this.dirMain.color.setRGB(
-      THREE.MathUtils.lerp(0.48, 0.55, db),
-      THREE.MathUtils.lerp(0.58, 0.60, db),
-      THREE.MathUtils.lerp(0.63, 0.60, db)
+      THREE.MathUtils.lerp(0.34, 0.40, db),
+      THREE.MathUtils.lerp(0.43, 0.44, db),
+      THREE.MathUtils.lerp(0.49, 0.44, db)
     );
     this.ceilingBounce.color.setRGB(
-      THREE.MathUtils.lerp(0.659, 0.58, db),
-      THREE.MathUtils.lerp(0.573, 0.59, db),
-      THREE.MathUtils.lerp(0.471, 0.57, db)
+      THREE.MathUtils.lerp(0.44, 0.40, db),
+      THREE.MathUtils.lerp(0.38, 0.40, db),
+      THREE.MathUtils.lerp(0.31, 0.38, db)
     );
     this.dustMat.color.setRGB(
-      THREE.MathUtils.lerp(0.65, 0.74, db),
-      THREE.MathUtils.lerp(0.58, 0.71, db),
-      THREE.MathUtils.lerp(0.49, 0.63, db)
+      THREE.MathUtils.lerp(0.56, 0.66, db),
+      THREE.MathUtils.lerp(0.50, 0.63, db),
+      THREE.MathUtils.lerp(0.42, 0.55, db)
     );
-    this.dustMat.opacity = THREE.MathUtils.lerp(0.24, 0.36, db);
+    this.dustMat.opacity = THREE.MathUtils.lerp(0.18, 0.28, db);
 
     const fallSpeed = THREE.MathUtils.lerp(0.11, 0.85, db);
     const halfXZ = 20;

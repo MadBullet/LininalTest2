@@ -112,6 +112,7 @@ export class RemoteCharacterAvatar {
   private idlePhase = Math.random() * Math.PI * 2;
   private mantleProgress = 0;
   private springboardProgress = 0;
+  private rollProgress = 0;
   private rigMeshes: THREE.Object3D[] = [];
 
   constructor(name: string, modelId: CharacterArchetypeId) {
@@ -406,8 +407,11 @@ export class RemoteCharacterAvatar {
     if (anim === 'mantle' && this.animState !== 'mantle') {
       this.mantleProgress = 0;
     }
-    if (anim === 'springboard' && this.animState !== 'springboard') {
+    if ((anim === 'springboard' || anim === 'springboard_forward') && this.animState !== anim) {
       this.springboardProgress = 0;
+    }
+    if (anim === 'roll' && this.animState !== 'roll') {
+      this.rollProgress = 0;
     }
     this.animState = anim;
     this.wallOnRight = wallRight;
@@ -583,6 +587,23 @@ export class RemoteCharacterAvatar {
         break;
       }
 
+      case 'springboard_forward': {
+        // Forward far-jump vault lunge: deep forward torso lean, extended kick & both arms driving forward/back.
+        this.springboardProgress = Math.min(1, this.springboardProgress + clampedDt / 0.46);
+        const kick = Math.sin(this.springboardProgress * Math.PI);
+        targetHipsY = 0.94 + 0.06 * kick;
+        targetSpinePitch = -0.44 - 0.12 * kick;
+        hipLX = 0.72 * kick;
+        kneeLX = -0.95 * kick;
+        hipRX = -0.38 * kick;
+        kneeRX = -0.42;
+        shLX = -0.55 + 1.15 * kick;
+        shRX = -0.55 + 1.15 * kick;
+        elLX = 0.45;
+        elRX = 0.45;
+        break;
+      }
+
       case 'fall': {
         this.stridePhase += clampedDt * 7.5;
         const flail = Math.sin(this.stridePhase) * 0.18;
@@ -665,11 +686,43 @@ export class RemoteCharacterAvatar {
         kneeRX = -0.95 * m;
         break;
       }
+
+      case 'roll': {
+        // Tucked parkour shoulder roll (external third-person animation for co-op peers!)
+        this.rollProgress = Math.min(1, this.rollProgress + clampedDt / 0.56);
+        const u = this.rollProgress;
+        const smooth = u * u * (3 - 2 * u);
+        const tuck = Math.sin(u * Math.PI);
+        targetHipsY = 0.96 - 0.46 * tuck;
+        targetBodyPitch = -Math.PI * 2 * smooth;
+        targetBodyRoll = 0.24 * tuck;
+        targetSpinePitch = -0.68 * tuck;
+
+        hipLX = 1.15 * tuck;
+        hipRX = 1.05 * tuck;
+        kneeLX = -1.65 * tuck;
+        kneeRX = -1.55 * tuck;
+
+        shLX = 1.35 * tuck;
+        shRX = 1.15 * tuck;
+        elLX = 1.15 * tuck;
+        elRX = 1.15 * tuck;
+        break;
+      }
     }
 
     const poseRate = 1 - Math.exp(-15 * clampedDt);
     this.bodyTilt.rotation.z = THREE.MathUtils.lerp(this.bodyTilt.rotation.z, targetBodyRoll, poseRate);
-    this.bodyTilt.rotation.x = THREE.MathUtils.lerp(this.bodyTilt.rotation.x, targetBodyPitch, poseRate);
+    // During an active 360-degree landing roll, drive body pitch directly so it tumbles smoothly without lag-damping back!
+    if (this.animState === 'roll') {
+      this.bodyTilt.rotation.x = targetBodyPitch;
+    } else {
+      // Wrap bodyTilt.rotation.x back near 0 after a completed -2*PI roll so it never unwinds backwards!
+      if (Math.abs(this.bodyTilt.rotation.x) > Math.PI) {
+        this.bodyTilt.rotation.x = ((this.bodyTilt.rotation.x + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+      }
+      this.bodyTilt.rotation.x = THREE.MathUtils.lerp(this.bodyTilt.rotation.x, targetBodyPitch, poseRate);
+    }
     this.hips.position.y = THREE.MathUtils.lerp(this.hips.position.y, targetHipsY, poseRate);
     this.spine.rotation.x = THREE.MathUtils.lerp(this.spine.rotation.x, targetSpinePitch, poseRate);
 

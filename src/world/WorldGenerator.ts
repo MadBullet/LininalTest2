@@ -2,7 +2,13 @@ import * as THREE from 'three';
 import { fbm2D, hash2i, hash3i } from '../utils/noise';
 import { LibraryTextureSet } from '../graphics/ProceduralTextures';
 import { SurfaceMaterial } from '../audio/AudioEngine';
-import { PLAQUE_LORE_ENTRIES } from './PlaqueLore';
+import {
+  PLAQUE_LORE_ENTRIES,
+  INTRO_LORE_INDEX,
+  ANCIENT_LORE_RANGE,
+  ANOMALY_LORE_RANGE,
+  PRECIPICE_LORE_INDEX,
+} from './PlaqueLore';
 import { FallingShelfPhysics, FallingShelfSnapshot, StaticBox } from './FallingShelfPhysics';
 import { CollapseArea, CollapseEvent, COLLAPSE_AREA_RADIUS, COLLAPSE_WARNING_SECONDS, COLLAPSE_BLOCK_SECONDS } from './MajorCollapse';
 import { architectureCell, itemFloorHeight, CELL_PITCH } from './BlockArchitecture';
@@ -21,7 +27,12 @@ export const UPPER_TIER_BOTTOM_Y = TIER_BOTTOM_OFFSET;
 export const ABYSS_DEPTH = 38.0;
 
 const CHUNK_CELLS = 8;                // 16.8m x 16.8m per chunk
-const ACTIVE_RADIUS = 4;              // 9×9 streamed chunks in each of three vertical bands
+export const MIN_RENDER_DISTANCE = 2;
+export const MAX_RENDER_DISTANCE = 6;
+export const DEFAULT_RENDER_DISTANCE = 4;
+const MAX_CHUNKS_PER_FRAME = 3;       // Minecraft-style budgeted radial streaming (zero hitching!)
+const STREAM_FRAME_BUDGET_MS = 5.5;
+const REBUILD_THROTTLE_MS = 85;
 
 export function getTierIndexAtY(y: number): number {
   return Math.floor((y - TIER_BOTTOM_OFFSET) / TIER_STRIDE);
@@ -49,7 +60,9 @@ export type SectorKind =
   | 'ceiling_gallery'
   | 'intertwined_rift'
   | 'desolation_zone'
-  | 'anomaly_chamber';
+  | 'anomaly_chamber'
+  | 'ancient_vault'
+  | 'precipice';
 
 export const SECTOR_NAMES_RU: Record<SectorKind, string> = {
   threshold: 'ВХОДНОЙ КАСКАД',
@@ -60,6 +73,8 @@ export const SECTOR_NAMES_RU: Record<SectorKind, string> = {
   intertwined_rift: 'ПЕРЕПЛЕТЁННЫЙ РУБЕЖ',
   desolation_zone: 'ЗОНА ОПУСТЕНИЯ',
   anomaly_chamber: 'ЗАМКНУТАЯ КАМЕРА АНОМАЛИИ',
+  ancient_vault: 'ЗАЛ ЗАБЫТЫХ ДРЕВНИХ КНИГ',
+  precipice: 'ОБРЫВ АРХИВА',
 };
 
 export interface AABBCollider {
@@ -220,6 +235,12 @@ export class WorldGenerator {
   private lastCenterChunkX = 999999;
   private lastCenterChunkZ = 999999;
   private lastCenterTier = 999999;
+  private renderDistanceChunks = DEFAULT_RENDER_DISTANCE;
+  private pendingChunkQueue: Array<{ key: string; cx: number; cz: number; tier: number; distSq: number }> = [];
+  private pendingChunkSet = new Set<string>();
+  private instanceBuffersDirty = false;
+  private lastInstanceRebuildMs = 0;
+  private lastStreamTickMs = -1000;
 
   private entranceGroup = new THREE.Group();
   private entranceColliders: AABBCollider[] = [];
@@ -307,19 +328,21 @@ export class WorldGenerator {
   private losBuf: AABBCollider[] = [];
   private overheadBuf: AABBCollider[] = [];
 
-  private readonly warmFogNear = new THREE.Color('#162126');
-  private readonly warmFogHorizon = new THREE.Color('#22343c');
-  private readonly warmFogAbyss = new THREE.Color('#0b151a');
+  private readonly warmFogNear = new THREE.Color('#091116');
+  private readonly warmFogHorizon = new THREE.Color('#0f1b22');
+  private readonly warmFogAbyss = new THREE.Color('#030609');
 
-  private readonly coldFogNear = new THREE.Color('#181f20');
-  private readonly coldFogHorizon = new THREE.Color('#293638');
-  private readonly coldFogAbyss = new THREE.Color('#101819');
+  private readonly coldFogNear = new THREE.Color('#0b1011');
+  private readonly coldFogHorizon = new THREE.Color('#131b1d');
+  private readonly coldFogAbyss = new THREE.Color('#050809');
 
   public fogUniforms = {
-    uFogNearColor: { value: new THREE.Color('#162126') },
-    uFogHorizonColor: { value: new THREE.Color('#22343c') },
-    uFogAbyssColor: { value: new THREE.Color('#0b151a') },
-    uFogDensity: { value: 0.021 },
+    uFogNearColor: { value: new THREE.Color('#091116') },
+    uFogHorizonColor: { value: new THREE.Color('#0f1b22') },
+    uFogAbyssColor: { value: new THREE.Color('#030609') },
+    uFogDensity: { value: 0.0175 },
+    uFogFadeStart: { value: 44.0 },
+    uFogFadeEnd: { value: 66.0 },
     uCameraPos: { value: new THREE.Vector3() },
   };
 
@@ -329,9 +352,11 @@ export class WorldGenerator {
     this.worldSeed = seed;
     const existingSceneObjects = new Set(scene.children);
 
+    this.applyRenderDistanceFog();
     this.loadSavedNotes();
-    // Chamber effects are conveyed through refraction, not glowing cores or markers.
-    this.anomalyGroup.visible = false;
+    // Anomaly rooms show levitating ancient books + subtle refraction haze,
+    // while keeping glowing geometric cores hidden.
+    this.anomalyGroup.visible = true;
     this.scene.add(this.anomalyGroup);
 
     this.buildEntranceBalcony();
@@ -341,6 +366,53 @@ export class WorldGenerator {
 
     this.updateAroundPlayer(0, 0, 2.35, true);
     this.worldObjects = scene.children.filter(object => !existingSceneObjects.has(object));
+  }
+
+  /** Computes uniform circular fog fade bounds that always reach 100% smoothly
+   * inside the circular loaded chunk rim — identical visibility in all 360° directions. */
+  private applyRenderDistanceFog(): void {
+    const chunkSpan = CHUNK_CELLS * GRID_PITCH;
+    const maxVisibleMeters = (this.renderDistanceChunks - 0.1) * chunkSpan;
+    this.fogUniforms.uFogFadeStart.value = Math.max(20.0, maxVisibleMeters * 0.64);
+    this.fogUniforms.uFogFadeEnd.value = Math.max(30.0, maxVisibleMeters * 0.96);
+    this.fogUniforms.uFogDensity.value = THREE.MathUtils.clamp(
+      0.0175 * (DEFAULT_RENDER_DISTANCE / this.renderDistanceChunks),
+      0.0125,
+      0.030
+    );
+  }
+
+  public getRenderDistance(): number {
+    return this.renderDistanceChunks;
+  }
+
+  public getRenderDistanceMeters(): number {
+    return Math.round((this.renderDistanceChunks + 0.55) * CHUNK_CELLS * GRID_PITCH);
+  }
+
+  public getPendingChunkCount(): number {
+    return this.pendingChunkQueue.length;
+  }
+
+  /** Adjusts circular chunk render distance (2–6 chunks) and aligns distance fog uniformly. */
+  public setRenderDistance(chunks: number, immediate = false): void {
+    const clamped = Math.max(
+      MIN_RENDER_DISTANCE,
+      Math.min(MAX_RENDER_DISTANCE, Math.round(chunks))
+    );
+    if (clamped === this.renderDistanceChunks && !immediate) return;
+    this.renderDistanceChunks = clamped;
+    this.applyRenderDistanceFog();
+
+    if (this.lastCenterChunkX !== 999999 && this.lastCenterChunkZ !== 999999) {
+      const span = CHUNK_CELLS * GRID_PITCH;
+      const px = (this.lastCenterChunkX + 0.5) * span;
+      const pz = (this.lastCenterChunkZ + 0.5) * span;
+      const py = this.lastCenterTier * TIER_STRIDE;
+      // Force re-evaluation of circular chunk set around current center
+      this.lastCenterChunkX = 999999;
+      this.updateAroundPlayer(px, py, pz, immediate);
+    }
   }
 
   /** Switch only this client's rendered geometry and collision queries. Shared
@@ -579,6 +651,18 @@ export class WorldGenerator {
 
   public getSectorAtWorldPos(wx: number, wz: number, wy = 0): SectorKind {
     if (Math.abs(wx) < 7 && Math.abs(wz) < 10 && Math.abs(wy)<5 && !this.isAlternateAbyssRealm) return 'threshold';
+    const gx = Math.round(wx / GRID_PITCH);
+    const gz = Math.round(wz / GRID_PITCH);
+    const band = getArchitectureBandAtY(wy);
+    const cell = architectureCell(gx, gz, band, this.worldSeed);
+    const localY = wy - band * TIER_STRIDE;
+    const activeRoom = cell.rooms.find(r => localY >= r.y - 0.8 && localY <= r.y + (r.blockHeight ?? 6.5));
+    if (activeRoom?.special === 'anomaly_room') return 'anomaly_chamber';
+    if (activeRoom?.special === 'ancient_vault') return 'ancient_vault';
+    const activeDeck = cell.decks.find(d => Math.abs(localY - d.y) < 3.6 && d.special);
+    if (activeDeck?.special === 'anomaly_room') return 'anomaly_chamber';
+    if (activeDeck?.special === 'ancient_vault') return 'ancient_vault';
+    if (activeDeck?.special === 'precipice') return 'precipice';
     const concrete = this.getDesolationFactorAtWorldPos(wx, wy, wz);
     return concrete >= 0.72 ? 'desolation_zone' : concrete >= 0.24 ? 'intertwined_rift' : 'dense_stacks';
   }
@@ -615,6 +699,9 @@ export class WorldGenerator {
     this.collapseGeometryKey = '';
     this.markedEchoShelf = null;
     this.chunks.clear();
+    this.pendingChunkQueue.length = 0;
+    this.pendingChunkSet.clear();
+    this.instanceBuffersDirty = false;
     this.lastCenterChunkX = 999999;
     this.lastCenterChunkZ = 999999;
     this.lastCenterTier = 999999;
@@ -729,6 +816,8 @@ export class WorldGenerator {
       shader.uniforms.uFogHorizonColor = this.fogUniforms.uFogHorizonColor;
       shader.uniforms.uFogAbyssColor = this.fogUniforms.uFogAbyssColor;
       shader.uniforms.uFogDensity = this.fogUniforms.uFogDensity;
+      shader.uniforms.uFogFadeStart = this.fogUniforms.uFogFadeStart;
+      shader.uniforms.uFogFadeEnd = this.fogUniforms.uFogFadeEnd;
       shader.uniforms.uCameraPos = this.fogUniforms.uCameraPos;
       shader.uniforms.uShelfHeight = { value: heightMap };
 
@@ -787,6 +876,8 @@ export class WorldGenerator {
            uniform vec3 uFogHorizonColor;
            uniform vec3 uFogAbyssColor;
            uniform float uFogDensity;
+           uniform float uFogFadeStart;
+           uniform float uFogFadeEnd;
            uniform vec3 uCameraPos;
            varying vec3 vWorldPosShelf;
            varying vec4 vInstanceMeta;
@@ -796,26 +887,41 @@ export class WorldGenerator {
         )
         .replace(
           '#include <map_fragment>',
-          `// Trace a short ray into the height atlas: the back of each bay,
-           // books and the projecting front boards occupy different depths.
-           // It is a visual relief approximation; the shelf itself remains solid.
+          `// Optimized distance-LOD parallax relief for both wooden and concrete shelves:
+           // - Distant (>= 13.5m) or cap faces: 0 extra fetches
+           // - Mid-range (6.8..13.5m): crisp 1-tap depth offset
+           // - Close-up (< 6.8m): 6-step relief march against a 512px non-anisotropic
+           //   height atlas, smoothly cross-fading into mid-range with zero hard angle cutoffs.
            vec2 shelfUV = vMapUv;
-           float viewDistance = length(uCameraPos - vWorldPosShelf);
-           if (vIsCapFace < 0.5 && viewDistance < 14.0) {
-             vec3 viewWorld = normalize(uCameraPos - vWorldPosShelf);
+           vec3 toCamShelf = uCameraPos - vWorldPosShelf;
+           float viewDistSq = dot(toCamShelf, toCamShelf);
+           if (vIsCapFace < 0.5 && viewDistSq < 182.25) {
+             float viewDistance = sqrt(viewDistSq);
+             vec3 viewWorld = toCamShelf / max(viewDistance, 0.0001);
              vec3 face = normalize(vShelfFaceNormal);
-             float facing = max(abs(dot(viewWorld, face)), 0.28);
+             float facing = max(abs(dot(viewWorld, face)), 0.30);
              vec2 sideways = abs(face.x) > abs(face.z)
                ? vec2(viewWorld.z * 0.303, viewWorld.y * 0.3472)
                : vec2(viewWorld.x * 0.303, viewWorld.y * 0.3472);
-             vec2 ray = clamp(sideways / facing, vec2(-1.8), vec2(1.8)) * 0.18;
-             ray *= 1.0 - smoothstep(9.0, 14.0, viewDistance);
-             float depth = 0.0;
-             for (int stepIndex = 0; stepIndex < 8; stepIndex++) {
-               float surfaceDepth = 1.0 - texture2D(uShelfHeight, shelfUV).r;
-               if (depth >= surfaceDepth) break;
-               depth += 0.125;
-               shelfUV = vMapUv - ray * depth;
+             vec2 ray = clamp(sideways / facing, vec2(-1.65), vec2(1.65)) * 0.175;
+             ray *= 1.0 - smoothstep(8.5, 13.5, viewDistance);
+             if (viewDistance >= 6.8) {
+               float midDepth = 1.0 - texture2D(uShelfHeight, shelfUV).r;
+               shelfUV = vMapUv - ray * (midDepth * 0.72);
+             } else {
+               float depth = 0.0;
+               for (int stepIndex = 0; stepIndex < 6; stepIndex++) {
+                 float surfaceDepth = 1.0 - texture2D(uShelfHeight, shelfUV).r;
+                 if (depth >= surfaceDepth) break;
+                 depth += 0.1666667;
+                 shelfUV = vMapUv - ray * depth;
+               }
+               float lodBlend = smoothstep(5.5, 6.8, viewDistance);
+               if (lodBlend > 0.001) {
+                 float midDepth = 1.0 - texture2D(uShelfHeight, vMapUv).r;
+                 vec2 midUV = vMapUv - ray * (midDepth * 0.72);
+                 shelfUV = mix(shelfUV, midUV, lodBlend);
+               }
              }
            }
            #ifdef USE_MAP
@@ -837,11 +943,11 @@ export class WorldGenerator {
           `float distS = length(vWorldPosShelf - uCameraPos);
            float distFog = max(
              1.0 - exp(-pow(distS * uFogDensity, 1.32)),
-             smoothstep(74.0, 106.0, distS)
+             smoothstep(uFogFadeStart, uFogFadeEnd, distS)
            );
            float relDrop = uCameraPos.y - vWorldPosShelf.y;
            float abyssT = smoothstep(38.0, 68.0, relDrop);
-           vec3 upperFog = mix(uFogNearColor, uFogHorizonColor, smoothstep(12.0, 96.0, distS));
+           vec3 upperFog = mix(uFogNearColor, uFogHorizonColor, smoothstep(10.0, uFogFadeEnd, distS));
            vec3 targetFog = mix(upperFog, uFogAbyssColor, abyssT * 0.85);
            float totalFog = clamp(max(distFog, abyssT * 0.84), 0.0, 1.0);
            gl_FragColor.rgb = mix(gl_FragColor.rgb, targetFog, totalFog);`
@@ -850,17 +956,17 @@ export class WorldGenerator {
   }
 
   private buildInstancedPools(): void {
-    const MAX_SHELVES = 56000;
-    const MAX_PILASTERS = 72000;
-    const MAX_DESOL_SHELVES = 34000;
-    const MAX_DESOL_PILASTERS = 46000;
-    const MAX_TENDRILS = 6400;
-    const MAX_SAND_DRIFTS = 9000;
-    const MAX_SAND_STREAMS = 1800;
-    const MAX_LAMPS = 2600;
-    const MAX_FOLIOS = 4800;
-    const MAX_PAGES = 3200;
-    const MAX_PLAQUES = 760;
+    const MAX_SHELVES = 82000;
+    const MAX_PILASTERS = 98000;
+    const MAX_DESOL_SHELVES = 50000;
+    const MAX_DESOL_PILASTERS = 66000;
+    const MAX_TENDRILS = 9600;
+    const MAX_SAND_DRIFTS = 13500;
+    const MAX_SAND_STREAMS = 2600;
+    const MAX_LAMPS = 7600;
+    const MAX_FOLIOS = 52000;
+    const MAX_PAGES = 14000;
+    const MAX_PLAQUES = 2000;
 
     const unitBox = new THREE.BoxGeometry(1, 1, 1);
 
@@ -908,7 +1014,7 @@ export class WorldGenerator {
 
     // Thin planks and support stringers are separate from the blocky shelf
     // atlas, but share the same inexpensive world-space wood material.
-    this.bridgePartsInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), topWoodMat, 20000);
+    this.bridgePartsInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), topWoodMat, 40000);
     this.bridgePartsInst.castShadow = true;
     this.bridgePartsInst.receiveShadow = true;
     this.bridgePartsInst.frustumCulled = false;
@@ -916,7 +1022,7 @@ export class WorldGenerator {
     this.scene.add(this.bridgePartsInst);
     const ironMat = new THREE.MeshStandardMaterial({ color: '#514b43', metalness: 0.72, roughness: 0.7 });
     this.applyAtmosphericFogShader(ironMat);
-    this.bridgeSupportsInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), ironMat, 45000);
+    this.bridgeSupportsInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), ironMat, 110000);
     this.bridgeSupportsInst.castShadow = true;
     this.bridgeSupportsInst.receiveShadow = true;
     this.bridgeSupportsInst.frustumCulled = false;
@@ -1075,6 +1181,8 @@ export class WorldGenerator {
         uFogNearColor: this.fogUniforms.uFogNearColor,
         uFogHorizonColor: this.fogUniforms.uFogHorizonColor,
         uFogDensity: this.fogUniforms.uFogDensity,
+        uFogFadeStart: this.fogUniforms.uFogFadeStart,
+        uFogFadeEnd: this.fogUniforms.uFogFadeEnd,
         uCameraPos: this.fogUniforms.uCameraPos,
       },
       vertexShader: `
@@ -1096,6 +1204,8 @@ export class WorldGenerator {
         uniform vec3 uFogNearColor;
         uniform vec3 uFogHorizonColor;
         uniform float uFogDensity;
+        uniform float uFogFadeStart;
+        uniform float uFogFadeEnd;
         uniform vec3 uCameraPos;
         varying vec2 vUv;
         varying vec3 vWP;
@@ -1108,7 +1218,7 @@ export class WorldGenerator {
 
         void main() {
           float edgeFade = sin(vUv.x * 3.14159265);
-          float vertFade = smoothstep(0.0, 0.14, vUv.y) * smoothstep(1.0, 0.78, vUv.y);
+          float vertFade = smoothstep(0.0, 0.14, vUv.y) * (1.0 - smoothstep(0.78, 1.0, vUv.y));
           float streak1 = h12(vec2(floor(vUv.x * 26.0), floor(vUv.y * 18.0 + uTime * 7.5)));
           float streak2 = 0.5 + 0.5 * sin(vUv.x * 42.0 + sin(vUv.y * 8.0 + uTime * 4.2));
           float alpha = edgeFade * edgeFade * vertFade * (0.09 + streak1 * 0.14) * streak2;
@@ -1116,12 +1226,12 @@ export class WorldGenerator {
 
           float dist = length(vWP - uCameraPos);
           float fogF = clamp(
-            max(1.0 - exp(-pow(dist * uFogDensity, 1.32)), smoothstep(74.0, 106.0, dist)),
+            max(1.0 - exp(-pow(dist * uFogDensity, 1.32)), smoothstep(uFogFadeStart, uFogFadeEnd, dist)),
             0.0,
             1.0
           );
           vec3 sandCol = vec3(0.64, 0.60, 0.52);
-          vec3 fogCol = mix(uFogNearColor, uFogHorizonColor, smoothstep(12.0, 96.0, dist));
+          vec3 fogCol = mix(uFogNearColor, uFogHorizonColor, smoothstep(10.0, uFogFadeEnd, dist));
           gl_FragColor = vec4(mix(sandCol, fogCol, fogF), alpha * (1.0 - fogF * 0.85));
         }
       `,
@@ -1274,7 +1384,7 @@ export class WorldGenerator {
     this.anomalyOrbitBooks = new THREE.InstancedMesh(
       new THREE.BoxGeometry(0.28, 0.065, 0.21),
       orbitMat,
-      120
+      180
     );
     this.anomalyOrbitBooks.frustumCulled = false;
     this.anomalyOrbitBooks.count = 0;
@@ -1288,6 +1398,8 @@ export class WorldGenerator {
       shader.uniforms.uFogHorizonColor = this.fogUniforms.uFogHorizonColor;
       shader.uniforms.uFogAbyssColor = this.fogUniforms.uFogAbyssColor;
       shader.uniforms.uFogDensity = this.fogUniforms.uFogDensity;
+      shader.uniforms.uFogFadeStart = this.fogUniforms.uFogFadeStart;
+      shader.uniforms.uFogFadeEnd = this.fogUniforms.uFogFadeEnd;
       shader.uniforms.uCameraPos = this.fogUniforms.uCameraPos;
 
       shader.vertexShader = shader.vertexShader
@@ -1323,6 +1435,8 @@ export class WorldGenerator {
            uniform vec3 uFogHorizonColor;
            uniform vec3 uFogAbyssColor;
            uniform float uFogDensity;
+           uniform float uFogFadeStart;
+           uniform float uFogFadeEnd;
            uniform vec3 uCameraPos;
            varying vec3 vWPWood;`
         )
@@ -1331,10 +1445,10 @@ export class WorldGenerator {
           `float distW = length(vWPWood - uCameraPos);
            float fW = max(
              1.0 - exp(-pow(distW * uFogDensity, 1.32)),
-             smoothstep(74.0, 106.0, distW)
+             smoothstep(uFogFadeStart, uFogFadeEnd, distW)
            );
            float abW = smoothstep(38.0, 68.0, uCameraPos.y - vWPWood.y);
-           vec3 uFogW = mix(uFogNearColor, uFogHorizonColor, smoothstep(12.0, 96.0, distW));
+           vec3 uFogW = mix(uFogNearColor, uFogHorizonColor, smoothstep(10.0, uFogFadeEnd, distW));
            vec3 tFogW = mix(uFogW, uFogAbyssColor, abW * 0.85);
            gl_FragColor.rgb = mix(gl_FragColor.rgb, tFogW, clamp(max(fW, abW * 0.84), 0.0, 1.0));`
         );
@@ -1347,6 +1461,8 @@ export class WorldGenerator {
       shader.uniforms.uFogHorizonColor = this.fogUniforms.uFogHorizonColor;
       shader.uniforms.uFogAbyssColor = this.fogUniforms.uFogAbyssColor;
       shader.uniforms.uFogDensity = this.fogUniforms.uFogDensity;
+      shader.uniforms.uFogFadeStart = this.fogUniforms.uFogFadeStart;
+      shader.uniforms.uFogFadeEnd = this.fogUniforms.uFogFadeEnd;
       shader.uniforms.uCameraPos = this.fogUniforms.uCameraPos;
 
       shader.vertexShader = shader.vertexShader
@@ -1370,6 +1486,8 @@ export class WorldGenerator {
            uniform vec3 uFogHorizonColor;
            uniform vec3 uFogAbyssColor;
            uniform float uFogDensity;
+           uniform float uFogFadeStart;
+           uniform float uFogFadeEnd;
            uniform vec3 uCameraPos;
            varying vec3 vWorldPosCustom;`
         )
@@ -1378,10 +1496,10 @@ export class WorldGenerator {
           `float distP = length(vWorldPosCustom - uCameraPos);
            float distFogP = max(
              1.0 - exp(-pow(distP * uFogDensity, 1.32)),
-             smoothstep(74.0, 106.0, distP)
+             smoothstep(uFogFadeStart, uFogFadeEnd, distP)
            );
            float abyssTP = smoothstep(38.0, 68.0, uCameraPos.y - vWorldPosCustom.y);
-           vec3 upperFogP = mix(uFogNearColor, uFogHorizonColor, smoothstep(12.0, 96.0, distP));
+           vec3 upperFogP = mix(uFogNearColor, uFogHorizonColor, smoothstep(10.0, uFogFadeEnd, distP));
            vec3 targetFogP = mix(upperFogP, uFogAbyssColor, abyssTP * 0.85);
            gl_FragColor.rgb = mix(gl_FragColor.rgb, targetFogP, clamp(max(distFogP, abyssTP * 0.84), 0.0, 1.0));`
         );
@@ -1399,7 +1517,8 @@ export class WorldGenerator {
   /** Rasterize a cell of the 3D feature plan into its owning stream chunk. */
   private appendArchitectureCell(chunk: ChunkData, gx: number, gz: number, tier: number): void {
     const plan=architectureCell(gx,gz,tier,this.worldSeed),wx=gx*GRID_PITCH,wz=gz*GRID_PITCH,base=tier*TIER_STRIDE;
-    const concrete=this.getDesolationFactorAtWorldPos(wx,base,wz)>0.55;
+    const desol=this.getDesolationFactorAtWorldPos(wx,base,wz);
+    const concrete=desol>0.55;
     const key=`${tier}:${gx}:${gz}`,half=GRID_PITCH/2;
     const rand=(salt:number)=>hash3i(gx,tier,gz,this.worldSeed+Math.round(salt));
     const addSlab=(x:number,z:number,sx:number,sz:number,top:number,thickness:number,cellKey?:string,stone=false)=>{
@@ -1414,21 +1533,105 @@ export class WorldGenerator {
       chunk.colliders.push({minX:x-sx/2,maxX:x+sx/2,minZ:z-sz/2,maxZ:z+sz/2,minY:y-sy/2,topY:y+sy/2,
         surface:'wood',canTip:false,railing:true});
     };
+    // Sturdy climbable stack of books with a physical collider (0.46..0.60m high)
+    // specifically usable for upward (Space) and forward (E) springboard vaults!
+    const addBookStep=(bx:number,top:number,bz:number,layers:number,saltBase:number,ancient=false)=>{
+      const stepH=layers*0.072+0.03;
+      for(let i=0;i<layers;i++){
+        const jitX=(rand(saltBase+i*13)-.5)*0.045;
+        const jitZ=(rand(saltBase+i*17+5)-.5)*0.045;
+        const col=concrete?6+(i%2):ancient?(i%2===0?8:9):Math.floor(rand(saltBase+i*23)*6);
+        chunk.bookStacks.push({
+          x:bx+jitX,y:top+0.036+i*0.072,z:bz+jitZ,
+          rotY:rand(saltBase+i*29)*Math.PI,rotZ:0,
+          scale:1.42+(layers-i)*0.035,colorIdx:col,
+        });
+      }
+      // Small flanking base stack for natural, grounded visual weight
+      const sideAng=rand(saltBase+91)*Math.PI*2;
+      for(let j=0;j<2;j++){
+        const col=concrete?7:ancient?9:Math.floor(rand(saltBase+97+j*7)*6);
+        chunk.bookStacks.push({
+          x:bx+Math.cos(sideAng)*0.34,y:top+0.036+j*0.072,z:bz+Math.sin(sideAng)*0.34,
+          rotY:sideAng+j*0.25,rotZ:0,scale:0.95,colorIdx:col,
+        });
+      }
+      chunk.colliders.push({
+        minX:bx-0.36,maxX:bx+0.36,minZ:bz-0.36,maxZ:bz+0.36,
+        minY:top,topY:top+stepH,surface:'wood',canTip:false,
+      });
+    };
+    const addReadingTable=(tx:number,top:number,tz:number,saltBase:number,ancient=false)=>{
+      const tw=ancient?1.62:1.45,td=ancient?1.12:1.05;
+      addSlab(tx,tz,tw,td,top+.85,.12);
+      const lx=tw/2-0.18,lz=td/2-0.16;
+      for(const dx of [-lx,lx])for(const dz of [-lz,lz]){
+        chunk.bridgeSupports.push({x:tx+dx,y:top+.36,z:tz+dz,sx:.10,sy:.72,sz:.10});
+        chunk.colliders.push({minX:tx+dx-.05,maxX:tx+dx+.05,minZ:tz+dz-.05,maxZ:tz+dz+.05,minY:top,topY:top+.72,surface:'wood'});
+      }
+      const stackCount=ancient?6:4;
+      for(let i=0;i<stackCount;i++){
+        const col=concrete?6:ancient?(i%2===0?8:9):Math.floor(rand(saltBase+19+i)*6);
+        chunk.bookStacks.push({x:tx-.28,y:top+.89+i*.074,z:tz+(ancient?-.12:0),rotY:rand(saltBase+31+i)*.5,rotZ:0,scale:ancient?1.12:.92,colorIdx:col});
+      }
+      if(ancient){
+        for(let i=0;i<3;i++)chunk.bookStacks.push({x:tx+.22,y:top+.89+i*.074,z:tz+.22,rotY:rand(saltBase+43+i)*.8,rotZ:0,scale:1.04,colorIdx:i%2===0?9:8});
+        for(let i=0;i<3;i++)chunk.pages.push({x:tx+(rand(saltBase+59+i)-.5)*1.2,y:top+.862,z:tz+(rand(saltBase+67+i)-.5)*.8,rotY:rand(saltBase+71+i)*Math.PI*2});
+      }
+      chunk.lamps.push({x:tx+.38,y:top+.85,z:tz-(ancient?.14:0),intensity:concrete?4.2:ancient?5.8:5.0,unstable:false,phase:rand(saltBase+83)*20,coldConcrete:concrete});
+    };
     const itemY=(isYellowShelf(key,this.worldSeed)||isRecordShelf(key,this.worldSeed))
       ? itemFloorHeight(gx,gz,tier,this.worldSeed) : undefined;
     for(const d of plan.decks) {
       const top=base+d.y,salt=Math.round(d.y*4);
+      const free=!plan.shelves.some(s=>s.y<=d.y+.01&&s.y+s.height>d.y+.01);
+      const hasFlightHere=plan.flights.some(f=>Math.abs(f.y-d.y)<.001||Math.abs(f.y+f.rise-d.y)<.001);
+      const hasRoomHere=plan.rooms.some(r=>Math.abs(r.y-d.y)<.001);
+      const hasDoorHere=plan.rooms.some(r=>r.role==='door'&&Math.abs(r.y-d.y)<.001);
+      const canRailDeck=!d.bridge&&!plan.spawn&&!hasFlightHere&&free;
+
+      // Determine exposed edges & line-coherent railings BEFORE chipping so
+      // railed platform sides stay perfectly straight and aligned end-to-end!
+      const exposedEdges:Array<{dx:number;dz:number;wantsRail:boolean;isCliffFace:boolean}>=[];
+      let adjWallDir:[number,number]|null=null;
+      let hasAdjBridge=false;
+      let hasAdjFlight=false;
+      if(!d.bridge){
+        for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]] as const) {
+          const n=architectureCell(gx+dx,gz+dz,tier,this.worldSeed);
+          if(n.decks.some(q=>q.bridge&&Math.abs(q.y-d.y)<.001))hasAdjBridge=true;
+          const adjFlightAtLevel=n.flights.some(f=>Math.abs(f.y-d.y)<.001||Math.abs(f.y+f.rise-d.y)<.001);
+          if(adjFlightAtLevel)hasAdjFlight=true;
+          if(n.shelves.some(s=>s.y<=d.y+.5&&s.y+s.height>d.y+1.8))adjWallDir=[dx,dz];
+          if(n.decks.some(q=>Math.abs(q.y-d.y)<.001)||adjFlightAtLevel)continue;
+          const isCliffFace=d.special==='precipice'&&Boolean(d.cliffAxis&&d.cliffSide&&
+            ((d.cliffAxis==='x'&&dx===d.cliffSide)||(d.cliffAxis==='z'&&dz===d.cliffSide)));
+          let wantsRail=false;
+          if(canRailDeck&&!isCliffFace&&!hasDoorHere){
+            // Coherent 4-cell runs along the same edge line instead of jagged per-cell coin flips.
+            const runIdx=Math.floor((dx?gz:gx)/4);
+            const lineRoll=dx
+              ? hash3i(gx*5+dx,tier*127+salt,runIdx,this.worldSeed+5211)
+              : hash3i(runIdx,tier*127+salt,gz*5+dz,this.worldSeed+5211);
+            wantsRail=lineRoll>0.38;
+          }
+          exposedEdges.push({dx,dz,wantsRail,isCliffFace});
+        }
+      }
+
       let sx=GRID_PITCH,sz=GRID_PITCH,x=wx,z=wz;
       if(d.bridge){
         const span=GRID_PITCH-(d.brokenEdge?0.4:0);
         if(d.axis==='x'){sx=span;sz=1.76;x-=d.brokenEdge*.2;}else{sz=span;sx=1.76;z-=d.brokenEdge*.2;}
-      } else if(!plan.spawn && !plan.rooms.some(r=>Math.abs(r.y-d.y)<.001) &&
-          !plan.shelves.some(s=>s.y<=d.y+.01&&s.y+s.height>d.y+.01) && !plan.flights.some(f=>Math.abs(f.y-d.y)<.001)) {
-        for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]]) {
-          const n=architectureCell(gx+dx,gz+dz,tier,this.worldSeed);
-          if(n.decks.some(q=>Math.abs(q.y-d.y)<.001)||n.flights.some(f=>Math.abs(f.y-d.y)<.001))continue;
-          const roll=hash3i(gx*7+dx,tier*127+salt,gz*7+dz,this.worldSeed+5369),chip=roll>.28?.15+Math.floor(roll*4)*.13:0;
-          if(dx){sx-=chip;x-=dx*chip/2;}else{sz-=chip;z-=dz*chip/2;}
+      } else if(!plan.spawn&&!hasRoomHere&&free&&!hasFlightHere) {
+        for(const edge of exposedEdges) {
+          // Never chip edges that carry an aligned railing! Only weather open unrailed edges.
+          if(edge.wantsRail)continue;
+          const roll=hash3i(gx*7+edge.dx,tier*127+salt,gz*7+edge.dz,this.worldSeed+5369);
+          const chip=edge.isCliffFace
+            ? (roll>.20?.16+Math.floor(roll*4)*.12:0)
+            : (roll>.45?.12+Math.floor(roll*3)*.11:0);
+          if(edge.dx){sx-=chip;x-=edge.dx*chip/2;}else{sz-=chip;z-=edge.dz*chip/2;}
         }
       }
       if(!d.bridge)addSlab(x,z,sx,sz,top,.42,itemY!==undefined&&Math.abs(itemY-d.y)<.001?key:undefined);
@@ -1443,9 +1646,11 @@ export class WorldGenerator {
         }
         for(const side of [-1,1]) {
           if(d.style==='rope') {
-            const rx=x+(d.axis==='z'?side*.79:0),rz=z+(d.axis==='x'?side*.79:0);
-            rail(rx,top+.92,rz,d.axis==='x'?sx:.08,.08,d.axis==='z'?sz:.08);
-            if((d.spanIndex??0)%2===0)rail(rx,top+.47,rz,.09,.94,.09);
+            // Aligned with platform balustrade height (top + 0.94 handrail, top + 0.48 mid rail, flush posts).
+            const rx=x+(d.axis==='z'?side*.80:0),rz=z+(d.axis==='x'?side*.80:0);
+            rail(rx,top+.94,rz,d.axis==='x'?sx:.06,.06,d.axis==='z'?sz:.06);
+            rail(rx,top+.48,rz,d.axis==='x'?sx:.045,.045,d.axis==='z'?sz:.045);
+            if((d.spanIndex??0)%2===0)rail(rx,top+.47,rz,.08,.94,.08);
           }
           chunk.bridgeSupports.push({x:x+(d.axis==='z'?side*.70:0),y:top-.18,z:z+(d.axis==='x'?side*.70:0),
             sx:d.axis==='x'?sx:.10,sy:.16,sz:d.axis==='z'?sz:.10});
@@ -1468,32 +1673,112 @@ export class WorldGenerator {
             minZ:pz-(d.axis==='z'?span:thick)/2,maxZ:pz+(d.axis==='z'?span:thick)/2,minY:py-high/2,topY:py+high/2,surface:'concrete',arch:true});
         }
       }
-      const free=!plan.shelves.some(s=>s.y<=d.y+.01&&s.y+s.height>d.y+.01);
-      if(!d.bridge && !plan.spawn && !plan.flights.some(f=>Math.abs(f.y-d.y)<.001) && free && rand(5211+salt)>.48) {
-        for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]]){
-          const n=architectureCell(gx+dx,gz+dz,tier,this.worldSeed);
-          if(n.decks.some(q=>Math.abs(q.y-d.y)<.001)||n.flights.some(f=>Math.abs(f.y-d.y)<.001))continue;
-          const full=dx?sz:sx,damage=hash3i(gx*7+dx,tier*127+salt,gz*7+dz,this.worldSeed+5393);
-          const length=damage>.72?full*.58:full,shift=damage>.72?(damage>.86?1:-1)*(full-length)/2:0;
-          const ex=x+dx*(sx/2-.06)+(dz?shift:0),ez=z+dz*(sz/2-.06)+(dx?shift:0);
-          rail(ex,top+.95,ez,dx?.08:length,.08,dz?.08:length);
-          for(const side of [-1,1])rail(ex+(dz?side*(length/2-.09):0),top+.49,ez+(dx?side*(length/2-.09):0),.09,.98,.09);
+
+      // Build straight, flush, aligned platform railings (top rail + mid rail + flush joint posts)
+      // and dramatic protruding broken cliff beams on precipice edges!
+      let hasCliffEdgeHere=false;
+      for(const edge of exposedEdges) {
+        if(edge.wantsRail){
+          const full=edge.dx?sz:sx;
+          const ex=x+edge.dx*(sx/2-.045),ez=z+edge.dz*(sz/2-.045);
+          rail(ex,top+.94,ez,edge.dx?.06:full,.06,edge.dz?.06:full);
+          rail(ex,top+.48,ez,edge.dx?.045:full,.045,edge.dz?.045:full);
+          for(const side of [-1,1]){
+            rail(ex+(edge.dz?side*(full/2-.045):0),top+.47,ez+(edge.dx?side*(full/2-.045):0),.08,.94,.08);
+          }
+        } else if(edge.isCliffFace) {
+          hasCliffEdgeHere=true;
+          // Dramatic precipice overhang: snapped timber planks & tilted steel girders jutting into the void!
+          const beamRoll=hash3i(gx*11+edge.dx,tier*73+salt,gz*11+edge.dz,this.worldSeed+7411);
+          const jut=0.55+beamRoll*0.55;
+          const bx=x+edge.dx*(sx/2+jut*0.35),bz=z+edge.dz*(sz/2+jut*0.35);
+          chunk.bridgeSupports.push({
+            x:bx,y:top-0.22-beamRoll*0.10,z:bz,
+            sx:edge.dx?jut:.12,sy:.10,sz:edge.dz?jut:.12,
+            rotX:edge.dz?edge.dz*0.18:0,rotZ:edge.dx?-edge.dx*0.18:0,
+          });
+          if(beamRoll>.42){
+            chunk.bridgeParts.push({
+              x:x+edge.dx*(sx/2+0.26),y:top-.04,z:z+edge.dz*(sz/2+0.26),
+              sx:edge.dx?0.78:0.32,sy:.07,sz:edge.dz?0.78:0.32,
+            });
+          }
+        }
+        // Gnarled creeping roots along exposed edges in the Intertwined Frontier!
+        if(desol>=0.24&&desol<=0.76&&rand(5953+salt+edge.dx*3+edge.dz*7)>.78){
+          const rx=x+edge.dx*(sx/2),rz=z+edge.dz*(sz/2);
+          chunk.rootTendrils.push({
+            x:rx,y:top-0.35,z:rz,
+            len:1.2+rand(5963+salt)*1.4,thick:0.06+rand(5971+salt)*0.05,
+            rotX:(rand(5981+salt)-.5)*0.7,rotY:rand(5987+salt)*Math.PI,rotZ:(rand(5993+salt)-.5)*0.7,
+          });
         }
       }
-      if(!d.bridge&&free&&!plan.spawn&&rand(5231+salt)>.965)
-        chunk.lamps.push({x:wx,y:top,z:wz,intensity:concrete?3.4:4.2,unstable:false,phase:rand(5239+salt)*20,coldConcrete:concrete});
-      if(!d.bridge&&free&&!plan.spawn&&rand(5521+salt)>.994){
-        const count=8+Math.floor(rand(5527+salt)*8);
+
+      // Welcoming starter springboard book stack off to the left of the entrance
+      // terrace (clear of the central spawn lanes) so players can try Space/E vaults right away.
+      if(plan.spawn&&!d.bridge&&tier===0&&gx===-2&&gz===-2&&Math.abs(d.y)<.001&&!this.isAlternateAbyssRealm){
+        addBookStep(wx,top,wz,7,5699,true);
+      }
+
+      // Climbable springboard book stacks placed strategically for upward (Space) & forward (E) vaults!
+      let placedFloorProp=false;
+      const safeForProp=!d.bridge&&free&&!plan.spawn&&!hasFlightHere&&!hasAdjFlight&&!hasDoorHere&&itemY===undefined&&!plan.rooms.some(r=>r.table&&Math.abs(r.y-d.y)<.001);
+      if(safeForProp){
+        const isAncient=d.special==='ancient_vault';
+        const isEntranceDemo=Boolean(d.entranceHall&&(hasAdjBridge||(adjWallDir&&rand(5701+salt)>.72)));
+        const nearWallSpot=Boolean(adjWallDir&&rand(5717+salt)>(isAncient?0.68:0.85));
+        const nearLeapSpot=Boolean((hasCliffEdgeHere||hasAdjBridge)&&rand(5723+salt)>0.64);
+        if(isEntranceDemo||nearWallSpot||nearLeapSpot){
+          const offX=adjWallDir?adjWallDir[0]*0.38:(rand(5731+salt)-.5)*0.45;
+          const offZ=adjWallDir?adjWallDir[1]*0.38:(rand(5737+salt)-.5)*0.45;
+          const layers=6+Math.floor(rand(5741+salt)*3);
+          addBookStep(wx+offX,top,wz+offZ,layers,5743+salt,isAncient);
+          placedFloorProp=true;
+        }
+      }
+
+      // Open-hall Ancient Vaults (large grand scriptorium halls) & occasional quiet reading desks!
+      if(safeForProp&&!placedFloorProp&&!hasRoomHere){
+        if(d.special==='ancient_vault'&&d.blockCenter){
+          addReadingTable(wx,top,wz,5801+salt,true);
+          const span=ANCIENT_LORE_RANGE[1]-ANCIENT_LORE_RANGE[0];
+          const loreIdx=ANCIENT_LORE_RANGE[0]+(Math.floor(rand(5813+salt)*span)%span);
+          const [codeText,subText]=PLAQUE_INSCRIPTIONS[loreIdx];
+          chunk.plaques.push({noteId:`${this.worldSeed}:${tier}:${gx}:${gz}:${salt}:av`,loreIdx,
+            x:wx+0.12,y:top+0.85,z:wz+0.26,rotY:rand(5821+salt)*Math.PI*2,variant:0,codeText,subText});
+          placedFloorProp=true;
+        } else if(d.special!=='anomaly_room'&&rand(5783+salt)>0.978){
+          addReadingTable(wx,top,wz,5791+salt,false);
+          placedFloorProp=true;
+        }
+      }
+
+      // Lamps: warm library beacons on walkways, cliff edges, ancient vaults, and quiet corners!
+      if(!d.bridge&&free&&!plan.spawn&&!placedFloorProp){
+        const lampThresh=hasCliffEdgeHere?0.80:d.special==='ancient_vault'?0.89:0.955;
+        if(rand(5231+salt)>lampThresh){
+          chunk.lamps.push({x:wx,y:top,z:wz,intensity:concrete?3.6:hasCliffEdgeHere?5.0:4.6,unstable:false,phase:rand(5239+salt)*20,coldConcrete:concrete});
+        }
+      }
+
+      // Lively decorative scattered books & parchment pages across the archive!
+      if(!d.bridge&&free&&!plan.spawn&&!placedFloorProp&&rand(5521+salt)>(d.special==='ancient_vault'?0.76:0.958)){
+        const isAncient=d.special==='ancient_vault';
+        const count=(isAncient?6:4)+Math.floor(rand(5527+salt)*5);
         for(let i=0;i<count;i++){
-          const angle=rand(5531+i+salt)*Math.PI*2,radius=rand(5563+i+salt)*.75;
-          chunk.bookStacks.push({x:wx+Math.cos(angle)*radius,y:top+.04+(i%3)*.075,z:wz+Math.sin(angle)*radius,
-            rotY:rand(5591+i)*Math.PI,rotZ:0,scale:.8+rand(5617+i)*.55,colorIdx:concrete?6:Math.floor(rand(5639+i)*6)});
+          const angle=rand(5531+i+salt)*Math.PI*2,radius=0.18+rand(5563+i+salt)*.68;
+          const col=concrete?6+(i%2):isAncient?(i%2===0?8:9):Math.floor(rand(5639+i)*6);
+          chunk.bookStacks.push({x:wx+Math.cos(angle)*radius,y:top+.04+(i%3)*.074,z:wz+Math.sin(angle)*radius,
+            rotY:rand(5591+i)*Math.PI,rotZ:0,scale:.85+rand(5617+i)*.52,colorIdx:col});
         }
-        for(let i=0;i<3;i++)chunk.pages.push({x:wx+(rand(5651+i)-.5)*1.6,y:top+.012,z:wz+(rand(5669+i)-.5)*1.6,rotY:rand(5683+i)*Math.PI*2});
+        const pageCount=isAncient?4:2;
+        for(let i=0;i<pageCount;i++)chunk.pages.push({x:wx+(rand(5651+i)-.5)*1.6,y:top+.012,z:wz+(rand(5669+i)-.5)*1.6,rotY:rand(5683+i)*Math.PI*2});
       }
+
       // Sand only accumulates beneath a real overhead slab, never as a
       // free-standing floor decoration. Both objects share a world position.
-      if(concrete&&!d.bridge&&free&&!plan.spawn&&rand(5279+salt)>.994){
+      if(concrete&&!d.bridge&&free&&!plan.spawn&&rand(5279+salt)>.992){
         const upper=plan.decks.filter(q=>!q.bridge&&q.y>d.y+3&&q.y<d.y+11).sort((a,b)=>a.y-b.y)[0];
         if(upper){
           const source=base+upper.y-.42;
@@ -1501,8 +1786,12 @@ export class WorldGenerator {
           chunk.sandDrifts.push({x:wx,y:top-.02,z:wz,sx:.84,sy:.26,sz:.84,rotY:0});
         }
       }
-      if(!d.bridge&&free&&!plan.spawn&&rand(5261+salt)>.997){
-        const loreIdx=Math.floor(rand(5267+salt)*PLAQUE_INSCRIPTIONS.length)%PLAQUE_INSCRIPTIONS.length;
+
+      // Lore plaques/notes — themed on precipices and scattered throughout halls
+      if(!d.bridge&&free&&!plan.spawn&&!placedFloorProp&&(hasCliffEdgeHere?rand(5261+salt)>.965:rand(5261+salt)>.995)){
+        const loreIdx=hasCliffEdgeHere
+          ? PRECIPICE_LORE_INDEX
+          : Math.floor(rand(5267+salt)*PLAQUE_INSCRIPTIONS.length)%PLAQUE_INSCRIPTIONS.length;
         const [codeText,subText]=PLAQUE_INSCRIPTIONS[loreIdx];
         chunk.plaques.push({noteId:`${this.worldSeed}:${tier}:${gx}:${gz}:${salt}`,loreIdx,x:wx,y:top,z:wz,
           rotY:rand(5273+salt)*Math.PI*2,variant:concrete?2:loreIdx%this.textures.plaqueMaps.length,codeText,subText});
@@ -1511,6 +1800,7 @@ export class WorldGenerator {
     for(const room of plan.rooms) {
       const top=base+room.y;
       if(!plan.decks.some(d=>Math.abs(d.y-room.y)<.001))continue;
+      const roomSalt=Math.round(room.y*4);
       if(room.role==='door') {
         // Physical segmented lintel, in addition to the solid header above it.
         const ux=room.axis==='x'?0:1,uz=room.axis==='x'?1:0,thick=.15,segments=6;
@@ -1525,13 +1815,48 @@ export class WorldGenerator {
         }
       }
       if(room.table && !plan.shelves.some(s=>s.y<=room.y+.01&&s.y+s.height>room.y+.01)){
-        addSlab(wx,wz,1.45,1.05,top+.85,.12);
-        for(const dx of [-.54,.54])for(const dz of [-.36,.36]){
-          chunk.bridgeSupports.push({x:wx+dx,y:top+.36,z:wz+dz,sx:.10,sy:.72,sz:.10});
-          chunk.colliders.push({minX:wx+dx-.05,maxX:wx+dx+.05,minZ:wz+dz-.05,maxZ:wz+dz+.05,minY:top,topY:top+.72,surface:'wood'});
+        const isAncient=room.special==='ancient_vault';
+        addReadingTable(wx,top,wz,5420+roomSalt,isAncient);
+        if(isAncient||room.special==='anomaly_room'){
+          const range=isAncient?ANCIENT_LORE_RANGE:ANOMALY_LORE_RANGE;
+          const span=Math.max(1,range[1]-range[0]);
+          const loreIdx=range[0]+(Math.floor(rand(5461+roomSalt)*span)%span);
+          const [codeText,subText]=PLAQUE_INSCRIPTIONS[loreIdx];
+          chunk.plaques.push({noteId:`${this.worldSeed}:${tier}:${gx}:${gz}:${roomSalt}:rm`,loreIdx,
+            x:wx+0.14,y:top+0.85,z:wz+0.24,rotY:rand(5471+roomSalt)*Math.PI*2,variant:concrete?2:0,codeText,subText});
         }
-        for(let i=0;i<4;i++)chunk.bookStacks.push({x:wx-.24,y:top+.89+i*.075,z:wz,rotY:rand(5429+i)*.5,rotZ:0,scale:.9,colorIdx:concrete?6:Math.floor(rand(5437+i)*6)});
-        chunk.lamps.push({x:wx+.36,y:top+.85,z:wz,intensity:concrete?4.2:5,unstable:false,phase:rand(5441)*20,coldConcrete:concrete});
+      }
+      // Anomaly Room centerpiece: orbiting levitating books, spatial heat-haze distortion & tilted floating debris!
+      if(room.special==='anomaly_room'&&room.center){
+        chunk.anomalyChambers.push({
+          id:`${tier}:${gx}:${gz}:${roomSalt}`,
+          cx:wx,cy:top,cz:wz,
+          roofY:top+(room.blockHeight??6.5),
+          kind:room.anomalyKind??'vortex',
+          isConcrete:concrete,
+          phase:rand(5903+roomSalt)*12,
+        });
+        // Eerie suspended / tilted wooden planks drifting above the anomaly room floor
+        for(let i=0;i<4;i++){
+          const ang=i*(Math.PI/2)+rand(5911+i+roomSalt)*0.7;
+          chunk.bridgeSupports.push({
+            x:wx+Math.cos(ang)*1.35,y:top+2.2+i*0.65,z:wz+Math.sin(ang)*1.35,
+            sx:0.75,sy:0.08,sz:0.24,
+            rotX:(rand(5923+i)-.5)*0.45,rotZ:(rand(5931+i)-.5)*0.45,
+          });
+        }
+        for(let i=0;i<5;i++){
+          chunk.pages.push({x:wx+(rand(5941+i)-.5)*1.8,y:top+.012,z:wz+(rand(5947+i)-.5)*1.8,rotY:rand(5951+i)*Math.PI*2});
+        }
+      }
+      // Ancient Forgotten Books Vault interior atmosphere: extra golden tomes & warm sanctuary light!
+      if(room.special==='ancient_vault'&&room.center&&!room.table&&!plan.shelves.some(s=>s.y<=room.y+.01&&s.y+s.height>room.y+.01)){
+        for(let i=0;i<7;i++){
+          const a=(i/7)*Math.PI*2+rand(5861+i)*0.4,r=0.55+(i%2)*0.28;
+          chunk.bookStacks.push({x:wx+Math.cos(a)*r,y:top+0.04+(i%3)*0.074,z:wz+Math.sin(a)*r,
+            rotY:a+0.4,rotZ:0,scale:1.15,colorIdx:i%2===0?8:9});
+        }
+        chunk.lamps.push({x:wx,y:top,z:wz,intensity:concrete?4.2:5.6,unstable:false,phase:rand(5879+roomSalt)*20,coldConcrete:concrete});
       }
     }
     for(const shelf of plan.shelves) {
@@ -1592,7 +1917,7 @@ export class WorldGenerator {
 
     // Place 1 welcoming readable & collectible Note right on the front edge of the Entrance Stone Balcony!
     if (cx === 0 && cz === 0 && tier === 0 && !this.isAlternateAbyssRealm) {
-      const introLoreIdx = PLAQUE_INSCRIPTIONS.length - 3; // «ЗАПИСКА СТРАННИКА №6 // ТИХИЙ ПРИВАЛ»
+      const introLoreIdx = INTRO_LORE_INDEX; // «ЗАПИСКА СТРАННИКА №6 // ТИХИЙ ПРИВАЛ»
       const [codeText, subText] = PLAQUE_INSCRIPTIONS[introLoreIdx];
       chunk.plaques.push({
         noteId: `${this.worldSeed}:balcony:intro`,
@@ -1636,58 +1961,127 @@ export class WorldGenerator {
     const centerTier = getTierIndexAtY(playerY);
     this.entranceGroup.visible = !this.isAlternateAbyssRealm && Math.abs(centerTier) <= 1;
 
-
     const cx = Math.floor(playerX / (CHUNK_CELLS * GRID_PITCH));
     const cz = Math.floor(playerZ / (CHUNK_CELLS * GRID_PITCH));
 
-    if (
-      !force &&
-      cx === this.lastCenterChunkX &&
-      cz === this.lastCenterChunkZ &&
-      centerTier === this.lastCenterTier
-    ) {
-      return;
-    }
-    this.lastCenterChunkX = cx;
-    this.lastCenterChunkZ = cz;
-    this.lastCenterTier = centerTier;
+    const centerMoved =
+      force ||
+      cx !== this.lastCenterChunkX ||
+      cz !== this.lastCenterChunkZ ||
+      centerTier !== this.lastCenterTier;
 
-    const neededKeys = new Set<string>();
-    for (let dt = -1; dt <= 1; dt++) {
-      const t = centerTier + dt;
-      for (let dx = -ACTIVE_RADIUS; dx <= ACTIVE_RADIUS; dx++) {
-        for (let dz = -ACTIVE_RADIUS; dz <= ACTIVE_RADIUS; dz++) {
-          const ncx = cx + dx;
-          const ncz = cz + dz;
-          const key = `${ncx},${ncz},${t}`;
-          neededKeys.add(key);
-          if (!this.chunks.has(key)) {
-            this.chunks.set(key, this.generateChunk(ncx, ncz, t));
+    const r = this.renderDistanceChunks;
+    const loadRadius = r + 0.55;
+    const loadRadiusSq = loadRadius * loadRadius;
+    const unloadRadius = force ? loadRadius : r + 1.15;
+    const unloadRadiusSq = unloadRadius * unloadRadius;
+    const bound = Math.ceil(loadRadius);
+
+    let coreChanged = false;
+    let unloadedAny = false;
+
+    if (centerMoved) {
+      this.lastCenterChunkX = cx;
+      this.lastCenterChunkZ = cz;
+      this.lastCenterTier = centerTier;
+      this.pendingChunkQueue.length = 0;
+      this.pendingChunkSet.clear();
+
+      for (let dt = -1; dt <= 1; dt++) {
+        const t = centerTier + dt;
+        for (let dx = -bound; dx <= bound; dx++) {
+          for (let dz = -bound; dz <= bound; dz++) {
+            const horizDistSq = dx * dx + dz * dz;
+            // Uniform circular radius (identical visibility in N/S/E/W and all diagonals!)
+            if (horizDistSq > loadRadiusSq) continue;
+
+            const ncx = cx + dx;
+            const ncz = cz + dz;
+            const key = `${ncx},${ncz},${t}`;
+            if (this.chunks.has(key)) continue;
+
+            const isImmediateCore =
+              (dt === 0 && horizDistSq <= 2) ||
+              (Math.abs(dt) === 1 && horizDistSq <= 1);
+            if (force || isImmediateCore) {
+              this.chunks.set(key, this.generateChunk(ncx, ncz, t));
+              coreChanged = true;
+            } else {
+              const priority = horizDistSq + dt * dt * 3.5;
+              this.pendingChunkQueue.push({ key, cx: ncx, cz: ncz, tier: t, distSq: priority });
+              this.pendingChunkSet.add(key);
+            }
           }
         }
       }
-    }
 
-    for (const k of this.chunks.keys()) {
-      if (!neededKeys.has(k)) {
-        this.chunks.delete(k);
+      // Minecraft-style radial nearest-first order from the player outward
+      if (this.pendingChunkQueue.length > 1) {
+        this.pendingChunkQueue.sort((a, b) => a.distSq - b.distSq);
       }
-    }
-    // A vanished shelf stays absent while its origin chunk remains loaded;
-    // once that chunk unloads it can be generated anew on a future visit.
-    if (!this.shelfInterestPositions) {
-      for (const collection of [this.spentShelfKeys, this.attemptedShelfKeys]) {
-        for (const key of collection) {
-          const [tier, gx, gz] = key.split(':').map(Number);
-          const chunkKey = `${Math.floor(gx / CHUNK_CELLS)},${Math.floor(gz / CHUNK_CELLS)},${tier}`;
-          if (!neededKeys.has(chunkKey)) collection.delete(key);
+
+      // Unload chunks outside the circular hysteresis radius
+      for (const [k, ch] of this.chunks) {
+        const dx = ch.cx - cx;
+        const dz = ch.cz - cz;
+        const dt = ch.tier - centerTier;
+        if (Math.abs(dt) > 1 || dx * dx + dz * dz > unloadRadiusSq) {
+          this.chunks.delete(k);
+          unloadedAny = true;
         }
       }
-    } else {
-      this.pruneSharedShelfHistory();
+
+      // A vanished shelf stays absent while its origin chunk remains loaded;
+      // once that chunk unloads it can be generated anew on a future visit.
+      if (!this.shelfInterestPositions) {
+        for (const collection of [this.spentShelfKeys, this.attemptedShelfKeys]) {
+          for (const key of collection) {
+            const [tier, gx, gz] = key.split(':').map(Number);
+            const chunkKey = `${Math.floor(gx / CHUNK_CELLS)},${Math.floor(gz / CHUNK_CELLS)},${tier}`;
+            if (!this.chunks.has(chunkKey) && !this.pendingChunkSet.has(chunkKey)) {
+              collection.delete(key);
+            }
+          }
+        }
+      } else {
+        this.pruneSharedShelfHistory();
+      }
     }
 
-    this.rebuildInstanceBuffers();
+    // Drain outer circular rings smoothly within a strict per-frame budget
+    // (at most once per animation frame so physics substeps never stall the frame!)
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    let streamedAny = false;
+    if (!force && this.pendingChunkQueue.length > 0 && nowMs - this.lastStreamTickMs >= 10) {
+      this.lastStreamTickMs = nowMs;
+      const budgetStart = nowMs;
+      let built = 0;
+      while (built < MAX_CHUNKS_PER_FRAME && this.pendingChunkQueue.length > 0) {
+        const next = this.pendingChunkQueue.shift()!;
+        this.pendingChunkSet.delete(next.key);
+        if (!this.chunks.has(next.key)) {
+          this.chunks.set(next.key, this.generateChunk(next.cx, next.cz, next.tier));
+          streamedAny = true;
+          built++;
+        }
+        const elapsedMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - budgetStart;
+        if (elapsedMs >= STREAM_FRAME_BUDGET_MS) break;
+      }
+    }
+
+    if (coreChanged || unloadedAny || streamedAny) {
+      this.instanceBuffersDirty = true;
+    }
+
+    if (this.instanceBuffersDirty) {
+      const queueDone = this.pendingChunkQueue.length === 0;
+      const throttleElapsed = nowMs - this.lastInstanceRebuildMs >= REBUILD_THROTTLE_MS;
+      if (force || coreChanged || queueDone || throttleElapsed) {
+        this.rebuildInstanceBuffers();
+        this.instanceBuffersDirty = false;
+        this.lastInstanceRebuildMs = nowMs;
+      }
+    }
   }
 
   private rebuildInstanceBuffers(): void {
@@ -1701,6 +2095,8 @@ export class WorldGenerator {
       new THREE.Color('#291f24'),
       new THREE.Color('#6b665b'), // Rotting ash-grey Desolation tome
       new THREE.Color('#807868'), // Sand-crusted decayed volume
+      new THREE.Color('#5a1e18'), // Ancient imperial crimson leather tome
+      new THREE.Color('#6e5529'), // Ancient gilded parchment-leather folio
     ];
     const emeraldShadeColor = new THREE.Color('#194d30');
     const concreteShadeColor = new THREE.Color('#5a625e');
@@ -2146,35 +2542,25 @@ export class WorldGenerator {
         const fade = 1.0 - Math.min(1.0, Math.sqrt(d2) / 44.0);
         const coreY = ac.cy + 2.35 + Math.sin(time * 1.45 + ac.phase) * 0.24;
 
-        core.visible = true;
-        core.position.set(ac.cx, coreY, ac.cz);
-        core.rotation.set(time * 0.55 + ac.phase, time * 0.85, time * 0.35);
+        // Keep geometric core markers invisible — convey anomaly rooms purely
+        // through levitating/orbiting books, refraction distortion, and moody dim light.
+        core.visible = false;
 
-        const cMat = core.material as THREE.MeshStandardMaterial;
         if (ac.kind === 'vortex') {
-          core.scale.setScalar(0.55 + Math.sin(time * 2.8 + ac.phase) * 0.06);
-          cMat.color.setHex(0x3a2a1d);
-          cMat.emissive.setHex(0xd4a45e);
-          light.color.setHex(0xe8be7b);
-          light.intensity = 2.8 * fade;
+          light.color.setHex(0xc99c62);
+          light.intensity = 1.15 * fade;
         } else if (ac.kind === 'upward_ash') {
-          core.scale.set(0.68, 1.45, 0.68);
-          cMat.color.setHex(0x282a29);
-          cMat.emissive.setHex(0x8c9692);
-          light.color.setHex(0xcbd4cf);
-          light.intensity = 2.4 * fade;
+          light.color.setHex(0x8e9da0);
+          light.intensity = 0.95 * fade;
         } else {
-          core.scale.setScalar(0.42 + Math.sin(time * 1.9 + ac.phase) * 0.08);
-          cMat.color.setHex(0x26352c);
-          cMat.emissive.setHex(0x6fb38c);
-          light.color.setHex(0x9adbb5);
-          light.intensity = 2.5 * fade;
+          light.color.setHex(0x6e9a84);
+          light.intensity = 1.05 * fade;
         }
         light.position.set(ac.cx, coreY, ac.cz);
 
-        // Orbiting / levitating books inside the chamber!
-        const count = ac.kind === 'vortex' ? 16 : 10;
-        for (let b = 0; b < count && bookIdx < 120; b++) {
+        // Orbiting / levitating books inside the anomaly room!
+        const count = ac.kind === 'vortex' ? 18 : 12;
+        for (let b = 0; b < count && bookIdx < 180; b++) {
           const frac = b / count;
           if (ac.kind === 'vortex') {
             const ang = time * (0.95 + (b % 3) * 0.22) + frac * Math.PI * 2 + ac.phase;
@@ -2246,6 +2632,18 @@ export class WorldGenerator {
     camera.getWorldDirection(fwd);
     const dot = toPt.divideScalar(dist).dot(fwd);
     if (dot <= 0.15) return { strength: 0, ndcX: 0.5, ndcY: 0.5 };
+    if (
+      this.computeAcousticOcclusion(
+        camera.position.x,
+        camera.position.y,
+        camera.position.z,
+        worldPt.x,
+        worldPt.y,
+        worldPt.z
+      ) > 0
+    ) {
+      return { strength: 0, ndcX: 0.5, ndcY: 0.5 };
+    }
 
     const proj = worldPt.project(camera);
     const prox = 1.0 - Math.min(1.0, dist / 13.0);
@@ -2485,14 +2883,16 @@ export class WorldGenerator {
   private pruneSharedShelfHistory(): void {
     if (!this.shelfInterestPositions) return;
     const span = CHUNK_CELLS * GRID_PITCH;
+    const keepRadiusSq = (this.renderDistanceChunks + 1.15) ** 2;
     for (const collection of [this.spentShelfKeys, this.attemptedShelfKeys]) {
       for (const key of collection) {
         const [tier, gx, gz] = key.split(':').map(Number);
         const cx = Math.floor(gx / CHUNK_CELLS), cz = Math.floor(gz / CHUNK_CELLS);
-        const nearby = this.shelfInterestPositions.some(p =>
-          Math.abs(Math.floor(p.x / span) - cx) <= ACTIVE_RADIUS &&
-          Math.abs(Math.floor(p.z / span) - cz) <= ACTIVE_RADIUS &&
-          Math.abs(getTierIndexAtY(p.y) - tier) <= 1);
+        const nearby = this.shelfInterestPositions.some((p) => {
+          const dx = Math.floor(p.x / span) - cx;
+          const dz = Math.floor(p.z / span) - cz;
+          return dx * dx + dz * dz <= keepRadiusSq && Math.abs(getTierIndexAtY(p.y) - tier) <= 1;
+        });
         if (!nearby) collection.delete(key);
       }
     }

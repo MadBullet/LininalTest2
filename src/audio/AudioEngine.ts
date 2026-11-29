@@ -14,7 +14,9 @@ export type RemotePlayerSoundKind =
   | 'step_sprint'
   | 'jump'
   | 'springboard'
+  | 'springboard_forward'
   | 'land'
+  | 'roll'
   | 'slide'
   | 'wallrun'
   | 'mantle'
@@ -925,6 +927,22 @@ export class AudioEngine {
       return;
     }
 
+    if (kind === 'springboard_forward') {
+      const spec = this.springboardForwardSoundSpec(surface, this.selections.springboard_forward);
+      this.playWorld3DBuffer(this.buffers.get(spec.step), wx, wy, wz, {
+        gain: 0.36, wet: 0.12, rate: 1.08, duration: 0.45, lowpassHz: lpHz,
+      });
+      this.playWorld3DBuffer(this.buffers.get(spec.push), wx, wy, wz, {
+        gain: spec.pushGain, wet: 0.08, rate: spec.pushRate, duration: spec.pushDuration,
+        delay: 0.012, lowpassHz: lpHz,
+      });
+      this.playWorld3DBuffer(this.buffers.get(spec.rush), wx, wy, wz, {
+        gain: spec.rushGain, wet: 0.10, rate: spec.rushRate, duration: spec.rushDuration,
+        delay: spec.rushDelay, lowpassHz: lpHz,
+      });
+      return;
+    }
+
     if (kind === 'jump') {
       this.playWorld3DBuffer(this.buffers.get('audio/soft_med_0.ogg'), wx, wy, wz, {
         gain: 0.36,
@@ -941,6 +959,34 @@ export class AudioEngine {
         gain: 0.48,
         wet: 0.20,
         rate: 0.92,
+        lowpassHz: lpHz,
+      });
+      return;
+    }
+
+    if (kind === 'roll') {
+      const spec = this.rollSoundSpec(surface, this.selections.roll);
+      this.playWorld3DBuffer(this.buffers.get(spec.impact), wx, wy, wz, {
+        gain: spec.impactGain,
+        wet: 0.16,
+        rate: spec.impactRate,
+        duration: 0.42,
+        lowpassHz: lpHz,
+      });
+      this.playWorld3DBuffer(this.buffers.get(spec.tuck), wx, wy, wz, {
+        gain: spec.tuckGain,
+        wet: 0.10,
+        rate: spec.tuckRate,
+        duration: spec.tuckDuration,
+        delay: 0.04,
+        lowpassHz: lpHz,
+      });
+      this.playWorld3DBuffer(this.buffers.get(spec.cloth), wx, wy, wz, {
+        gain: spec.clothGain,
+        wet: 0.08,
+        rate: spec.clothRate,
+        duration: spec.clothDuration,
+        delay: 0.11,
         lowpassHz: lpHz,
       });
       return;
@@ -1437,6 +1483,166 @@ export class AudioEngine {
     this.playBufferOneShot(this.buffers.get(spec.accent), {
       gain: spec.gain, wet: 0.08, rate: spec.rate, duration: spec.duration,
       delay: spec.delay, trackPreview: isPreview,
+    });
+  }
+
+  private springboardForwardSoundSpec(surface: SurfaceMaterial, variant: string): {
+    step: string;
+    push: string;
+    pushGain: number;
+    pushRate: number;
+    pushDuration: number;
+    rush: string;
+    rushGain: number;
+    rushRate: number;
+    rushDuration: number;
+    rushDelay: number;
+  } {
+    const step = surface === 'wood' ? 'audio/wood_light_0.ogg'
+      : surface === 'concrete' ? 'audio/step_conc_k0.ogg'
+      : surface === 'sand' ? 'audio/sand_walk_1.ogg' : 'audio/step_stone_fL1.ogg';
+    if (variant === 'fwd_cloth_dash') {
+      return {
+        step,
+        push: 'audio/soft_med_1.ogg',
+        pushGain: 0.34,
+        pushRate: 1.12,
+        pushDuration: 0.35,
+        rush: 'audio/cloth_long.ogg',
+        rushGain: 0.30,
+        rushRate: 1.16,
+        rushDuration: 0.48,
+        rushDelay: 0.025,
+      };
+    }
+    if (variant === 'fwd_heavy_lunge') {
+      return {
+        step,
+        push: 'audio/soft_heavy_0.ogg',
+        pushGain: 0.38,
+        pushRate: 1.04,
+        pushDuration: 0.36,
+        rush: 'audio/slide_air_whoosh.wav',
+        rushGain: 0.30,
+        rushRate: 1.22,
+        rushDuration: 0.52,
+        rushDelay: 0.03,
+      };
+    }
+    return {
+      step,
+      push: 'audio/mantle_grip_leather1.ogg',
+      pushGain: 0.34,
+      pushRate: 1.08,
+      pushDuration: 0.36,
+      rush: 'audio/swing_air.ogg',
+      rushGain: 0.36,
+      rushRate: 1.06,
+      rushDuration: 0.44,
+      rushDelay: 0.02,
+    };
+  }
+
+  public playSpringboardForward(surface: SurfaceMaterial, overrideVariant?: string, isPreview = false): void {
+    const spec = this.springboardForwardSoundSpec(surface, overrideVariant ?? this.selections.springboard_forward);
+    const mult = isPreview ? 1.18 : 1.0;
+    this.playBufferOneShot(this.buffers.get(spec.step), {
+      gain: 0.36 * mult, wet: 0.12, rate: 1.08, duration: 0.45, trackPreview: isPreview,
+    });
+    this.playBufferOneShot(this.buffers.get(spec.push), {
+      gain: spec.pushGain * mult, wet: 0.08, rate: spec.pushRate, duration: spec.pushDuration,
+      delay: 0.012, trackPreview: isPreview,
+    });
+    this.playBufferOneShot(this.buffers.get(spec.rush), {
+      gain: spec.rushGain * mult, wet: 0.10, rate: spec.rushRate, duration: spec.rushDuration,
+      delay: spec.rushDelay, trackPreview: isPreview,
+    });
+  }
+
+  private rollSoundSpec(surface: SurfaceMaterial, variant: string): {
+    impact: string;
+    impactGain: number;
+    impactRate: number;
+    tuck: string;
+    tuckGain: number;
+    tuckRate: number;
+    tuckDuration: number;
+    cloth: string;
+    clothGain: number;
+    clothRate: number;
+    clothDuration: number;
+  } {
+    const surfaceHit = surface === 'wood' ? 'audio/wood_med_0.ogg'
+      : surface === 'concrete' ? 'audio/step_conc_k0.ogg'
+      : surface === 'sand' ? 'audio/sand_walk_1.ogg' : 'audio/step_stone_fL1.ogg';
+    if (variant === 'roll_soft_tumble') {
+      return {
+        impact: 'audio/soft_med_0.ogg',
+        impactGain: 0.42,
+        impactRate: 0.94,
+        tuck: 'audio/cloth_2.ogg',
+        tuckGain: 0.36,
+        tuckRate: 0.98,
+        tuckDuration: 0.45,
+        cloth: 'audio/slide_rush_cloth.wav',
+        clothGain: 0.32,
+        clothRate: 1.05,
+        clothDuration: 0.56,
+      };
+    }
+    if (variant === 'roll_heavy_shoulder') {
+      return {
+        impact: 'audio/imp_body.ogg',
+        impactGain: 0.44,
+        impactRate: 0.96,
+        tuck: 'audio/cloth_belt.ogg',
+        tuckGain: 0.38,
+        tuckRate: 0.95,
+        tuckDuration: 0.48,
+        cloth: 'audio/cloth_1.ogg',
+        clothGain: 0.34,
+        clothRate: 0.92,
+        clothDuration: 0.54,
+      };
+    }
+    return {
+      impact: surfaceHit,
+      impactGain: 0.38,
+      impactRate: 0.92,
+      tuck: 'audio/mantle_drop_leather.ogg',
+      tuckGain: 0.36,
+      tuckRate: 0.96,
+      tuckDuration: 0.42,
+      cloth: 'audio/cloth_long.ogg',
+      clothGain: 0.36,
+      clothRate: 1.04,
+      clothDuration: 0.58,
+    };
+  }
+
+  public playRoll(surface: SurfaceMaterial, overrideVariant?: string, isPreview = false): void {
+    const spec = this.rollSoundSpec(surface, overrideVariant ?? this.selections.roll);
+    const mult = isPreview ? 1.15 : 1.0;
+    this.playBufferOneShot(this.buffers.get(spec.impact), {
+      gain: spec.impactGain * mult, wet: 0.16, rate: spec.impactRate, duration: 0.42, trackPreview: isPreview,
+    });
+    this.playBufferOneShot(this.buffers.get(spec.tuck), {
+      gain: spec.tuckGain * mult, wet: 0.10, rate: spec.tuckRate, duration: spec.tuckDuration,
+      delay: 0.04, trackPreview: isPreview,
+    });
+    this.playBufferOneShot(this.buffers.get(spec.cloth), {
+      gain: spec.clothGain * mult, wet: 0.08, rate: spec.clothRate, duration: spec.clothDuration,
+      delay: 0.11, trackPreview: isPreview,
+    });
+  }
+
+  /** Crisp coat/air whip for the Mirror's Edge 180-degree quickturn (Q) on walls. */
+  public playQuickturn(): void {
+    this.playBufferOneShot(this.buffers.get('audio/swing_air.ogg'), {
+      gain: 0.24, wet: 0.06, rate: 1.24, duration: 0.26,
+    });
+    this.playBufferOneShot(this.buffers.get('audio/cloth_1.ogg'), {
+      gain: 0.22, wet: 0.05, rate: 1.18, duration: 0.28, delay: 0.015,
     });
   }
 
@@ -2063,8 +2269,14 @@ export class AudioEngine {
       case 'springboard':
         this.playSpringboard('wood', variantId, true);
         break;
+      case 'springboard_forward':
+        this.playSpringboardForward('wood', variantId, true);
+        break;
       case 'land':
         this.playLand('wood', 9.5, 4.5, variantId, true);
+        break;
+      case 'roll':
+        this.playRoll('wood', variantId, true);
         break;
       case 'slide':
         this.playSlide('wood', variantId, true);

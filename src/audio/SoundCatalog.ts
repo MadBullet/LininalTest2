@@ -9,7 +9,9 @@ export type SoundCategoryId =
   | 'wallrun_horiz'
   | 'jump'
   | 'springboard'
+  | 'springboard_forward'
   | 'land'
+  | 'roll'
   | 'slide'
   | 'mantle'
   | 'flashlight'
@@ -345,8 +347,8 @@ export const SOUND_CATALOG: SoundCategoryDef[] = [
   {
     id: 'springboard',
     group: 'main',
-    title: '8Б. Прыжок с трамплина',
-    subtitle: 'Звук толчка от низкой поверхности (по умолчанию: Б)',
+    title: '8Б. Отскок вверх от препятствия (Пробел)',
+    subtitle: 'Звук высокого отталкивания вверх от низкой поверхности при удержании Пробела (по умолчанию: Б)',
     defaultVariant: 'spring_soft',
     variants: [
       { id: 'spring_cloth', label: 'Вариант А — Толчок и шорох одежды',
@@ -358,6 +360,33 @@ export const SOUND_CATALOG: SoundCategoryDef[] = [
       { id: 'spring_air', label: 'Вариант В — Толчок с рассечением воздуха',
         desc: 'Акцентированный шаг с коротким воздушным взмахом.',
         files: ['audio/wood_light_0.ogg', 'audio/step_conc_k0.ogg', 'audio/step_stone_fL1.ogg', 'audio/sand_walk_1.ogg', 'audio/swing_air.ogg'] },
+    ],
+  },
+  {
+    id: 'springboard_forward',
+    group: 'main',
+    title: '8В. Отскок вперёд от препятствия (E — дальний прыжок)',
+    subtitle: 'Звук мощного толчка вперёд с низкой поверхности при зажатии E (по умолчанию: А)',
+    defaultVariant: 'fwd_vault_whoosh',
+    variants: [
+      {
+        id: 'fwd_vault_whoosh',
+        label: 'Вариант А — Паркурный упор + рывок воздуха (Vault Whoosh) [По умолчанию]',
+        desc: 'Резкий контакт с поверхностью, толчок перчаткой и мощное рассечение воздуха вперёд.',
+        files: ['audio/wood_light_0.ogg', 'audio/step_conc_k0.ogg', 'audio/step_stone_fL1.ogg', 'audio/sand_walk_1.ogg', 'audio/mantle_grip_leather1.ogg', 'audio/swing_air.ogg'],
+      },
+      {
+        id: 'fwd_cloth_dash',
+        label: 'Вариант Б — Хлёсткий толчок и взмах одежды (Cloth Dash)',
+        desc: 'Быстрый толчок от опоры с длинным шорохом ткани и упругим рывком.',
+        files: ['audio/wood_light_0.ogg', 'audio/step_conc_k0.ogg', 'audio/step_stone_fL1.ogg', 'audio/sand_walk_1.ogg', 'audio/cloth_long.ogg', 'audio/soft_med_1.ogg'],
+      },
+      {
+        id: 'fwd_heavy_lunge',
+        label: 'Вариант В — Плотный толчок + порыв ветра (Heavy Lunge)',
+        desc: 'Увесистый импульс от препятствия и стремительный поток воздуха в полёте.',
+        files: ['audio/wood_light_0.ogg', 'audio/step_conc_k0.ogg', 'audio/step_stone_fL1.ogg', 'audio/sand_walk_1.ogg', 'audio/soft_heavy_0.ogg', 'audio/slide_air_whoosh.wav'],
+      },
     ],
   },
   {
@@ -384,6 +413,33 @@ export const SOUND_CATALOG: SoundCategoryDef[] = [
         label: 'Вариант В — Жёсткий деревянный отклик полки [По умолчанию]',
         desc: 'Отчётливый удар каблуков по пустотелому верху книжного шкафа',
         files: ['audio/wood_heavy_0.ogg', 'audio/wood_plank_0.ogg', 'audio/cloth_2.ogg'],
+      },
+    ],
+  },
+  {
+    id: 'roll',
+    group: 'main',
+    title: '9Б. Перекат при приземлении (Ctrl / C)',
+    subtitle: 'Мягкий паркурный кувырок через плечо для гашения падения (по умолчанию: А)',
+    defaultVariant: 'roll_parkour_tuck',
+    variants: [
+      {
+        id: 'roll_parkour_tuck',
+        label: 'Вариант А — Паркурный перекат с шорохом одежды [По умолчанию]',
+        desc: 'Касание поверхности, плотный перекат через плечо и протяжный шорох ткани.',
+        files: ['audio/wood_med_0.ogg', 'audio/step_conc_k0.ogg', 'audio/step_stone_fL1.ogg', 'audio/sand_walk_1.ogg', 'audio/mantle_drop_leather.ogg', 'audio/cloth_long.ogg'],
+      },
+      {
+        id: 'roll_soft_tumble',
+        label: 'Вариант Б — Мягкий приглушённый кувырок (Soft Tumble)',
+        desc: 'Сглаженный амортизирующий удар с лёгким шелестом плаща и воздуха.',
+        files: ['audio/soft_med_0.ogg', 'audio/cloth_2.ogg', 'audio/slide_rush_cloth.wav'],
+      },
+      {
+        id: 'roll_heavy_shoulder',
+        label: 'Вариант В — Плотный силовой перекат через плечо',
+        desc: 'Весомое приземление с отчётливым перекатом корпуса и хрустом ремней.',
+        files: ['audio/imp_body.ogg', 'audio/cloth_belt.ogg', 'audio/cloth_1.ogg'],
       },
     ],
   },

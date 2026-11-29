@@ -64,6 +64,31 @@ function toRepeatableTexture(
 }
 
 /**
+ * Downsamples a high-res shelf height atlas to a compact 512×512 non-anisotropic
+ * parallax relief map so dependent fragment fetches stay GPU L1-cache-friendly
+ * without sacrificing 2048×2048 albedo/normal sharpness.
+ */
+function toParallaxHeightTexture(
+  sourceCanvas: HTMLCanvasElement,
+  targetSize = 512
+): THREE.CanvasTexture {
+  const [small, ctx] = makeCanvas(targetSize, targetSize);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(sourceCanvas, 0, 0, targetSize, targetSize);
+  const tex = new THREE.CanvasTexture(small);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.anisotropy = 1;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapNearestFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
  * Converts a grayscale heightmap canvas into a crisp RGB Tangent-Space Normal Map via 3x3 Sobel filter.
  */
 function heightCanvasToNormalCanvas(heightCanvas: HTMLCanvasElement, strength: number): HTMLCanvasElement {
@@ -1102,12 +1127,12 @@ export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
 
   return {
     shelfMap: toRepeatableTexture(shelfC, true, aniso),
-    shelfHeight: toRepeatableTexture(shelfHeightC, false, aniso),
+    shelfHeight: toParallaxHeightTexture(shelfHeightC, 512),
     shelfNormal: toRepeatableTexture(shelfNormalC, false, aniso),
     shelfRoughness: toRepeatableTexture(shelfRoughC, false, aniso),
 
     desolationShelfMap: toRepeatableTexture(dShelfC, true, aniso),
-    desolationShelfHeight: toRepeatableTexture(dShelfHeightC, false, aniso),
+    desolationShelfHeight: toParallaxHeightTexture(dShelfHeightC, 512),
     desolationShelfNormal: toRepeatableTexture(dShelfNormalC, false, aniso),
     desolationShelfRoughness: toRepeatableTexture(dShelfRoughC, false, aniso),
 

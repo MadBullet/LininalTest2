@@ -14,9 +14,12 @@ test('flashlight bounce uses the closest physical surface and turns off with the
   const camera = new THREE.PerspectiveCamera(); camera.position.y = 1.7; camera.updateMatrixWorld();
   const light = scene.children[0] as THREE.PointLight;
   bounce.update(0.1, camera, true);
-  assert.ok(light.intensity > 0);
-  assert.ok(Math.abs(light.position.z - (-2.82)) < 1e-8);
-  assert.equal(light.color.getHexString(), 'd7d4bd');
+  assert.ok(light.intensity > 0 && light.intensity <= 0.65, `soft diffuse bounce intensity ${light.intensity}`);
+  // Diffuse standoff stays well clear of the wall surface (>= 0.55m) to avoid bright hotspots/blobs
+  const standoff = light.position.z - (-3);
+  assert.ok(standoff >= 0.54 && standoff <= 1.26, `standoff=${standoff}`);
+  assert.ok(light.decay <= 1.3 && light.distance >= 8.0, `broad soft falloff decay=${light.decay} dist=${light.distance}`);
+  assert.equal(light.color.getHexString(), 'c8c6b2');
   bounce.update(0.1, camera, false); assert.equal(light.intensity, 0);
   obstacles = [];
   bounce.update(0.1, camera, true); assert.equal(light.intensity, 0);
@@ -30,8 +33,8 @@ test('bounce stays on the camera side of a struck face and varies by surface and
   camera.rotation.x = -Math.PI / 2; camera.updateMatrixWorld();
   bounce.update(0.1,camera,true);
   const light=scene.children[0] as THREE.PointLight;
-  assert.ok(Math.abs(light.position.y - 0.18) < 1e-8);
-  assert.equal(light.color.getHexString(), 'd6b78a');
+  assert.ok(light.position.y >= 0.54 && light.position.y <= 1.26, `camera-side diffuse standoff y=${light.position.y}`);
+  assert.equal(light.color.getHexString(), 'cfa878');
   const direct=light.intensity;
   camera.rotation.x=-Math.PI/4;camera.updateMatrixWorld();bounce.update(0.1,camera,true);
   assert.ok(light.intensity>0 && light.intensity<direct);

@@ -136,7 +136,7 @@ export class CoopManager {
 
     // Wire local player's parkour/footstep SFX -> Co-op room broadcast
     this.player.onLocalActionSfx = (kind, surface) => {
-      if (!this.world.isEyeTrialActive() && (kind === 'step_walk' || kind === 'step_sprint' || kind === 'springboard')) {
+      if (!this.world.isEyeTrialActive() && (kind === 'step_walk' || kind === 'step_sprint' || kind === 'springboard' || kind === 'springboard_forward' || kind === 'roll')) {
         this.onFootstep?.(this.player.position.x, this.player.position.y, this.player.position.z);
       }
       if (this.world.isEyeTrialActive() || !this.roomCode || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
@@ -587,7 +587,7 @@ export class CoopManager {
 
       case 'peer_sfx': {
         const peer = this.peers.get(String(msg.id || ''));
-        if (peer?.playing && !peer.eyeTrial && (msg.kind === 'step_walk' || msg.kind === 'step_sprint' || msg.kind === 'springboard') &&
+        if (peer?.playing && !peer.eyeTrial && (msg.kind === 'step_walk' || msg.kind === 'step_sprint' || msg.kind === 'springboard' || msg.kind === 'springboard_forward' || msg.kind === 'roll') &&
             [peer.position.x, peer.position.y, peer.position.z].every(Number.isFinite)) {
           this.onFootstep?.(peer.position.x, peer.position.y, peer.position.z);
         }

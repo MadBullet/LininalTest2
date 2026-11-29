@@ -228,8 +228,15 @@ test('wood and concrete shelves are opaque and use their own bounded relief maps
     assert.match(shader.vertexShader, /\(wpShelf\.y - aInstanceMeta\.x\) \* 0\.3472/);
     assert.match(shader.fragmentShader, /viewWorld\.y \* 0\.3472/g);
     assert.doesNotMatch(shader.fragmentShader, /-viewWorld\.y \* 0\.3472/);
-    assert.match(shader.fragmentShader, /stepIndex < 8/);
-    assert.match(shader.fragmentShader, /viewDistance < 14\.0/);
+    // Optimized distance-LOD bounded parallax relief (<= 6 close steps, smooth 1-tap mid-range, zero hard angle-circle cutoff)
+    assert.match(shader.fragmentShader, /stepIndex < 6/);
+    assert.doesNotMatch(shader.fragmentShader, /stepIndex < 8/);
+    assert.doesNotMatch(shader.fragmentShader, /rawFacing < 0\.9/);
+    assert.match(shader.fragmentShader, /viewDistSq < 182\.25/);
+    assert.match(shader.fragmentShader, /viewDistance >= 6\.8/);
+    assert.match(shader.fragmentShader, /lodBlend/);
+    assert.match(shader.fragmentShader, /uFogFadeStart/);
+    assert.match(shader.fragmentShader, /uFogFadeEnd/);
     assert.match(shader.fragmentShader, /texture2D\(map, shelfUV\)/);
     assert.match(shader.fragmentShader, /texture2D\( normalMap, shelfUV \)/);
     assert.match(shader.fragmentShader, /texture2D\( roughnessMap, shelfUV \)/);

@@ -88,13 +88,15 @@
           <div class="controls-grid">
             <div class="ctrl-row"><kbd>W A S D</kbd><span>Движение</span></div>
             <div class="ctrl-row"><kbd>SHIFT</kbd><span>Бег + разгон</span></div>
-            <div class="ctrl-row"><kbd>ПРОБЕЛ</kbd><span>Прыжок / Бег по стене / Хват; удерживать — отталкивание от низкого препятствия</span></div>
-            <div class="ctrl-row"><kbd>C / CTRL</kbd><span>Присесть / Подкат с разбега</span></div>
+            <div class="ctrl-row"><kbd>ПРОБЕЛ</kbd><span>Прыжок / Бег по стене / Хват; удержание на стопке книг, перилах или столе — высокий вертикальный отскок</span></div>
+            <div class="ctrl-row"><kbd>E (У)</kbd><span>Дальний отскок вперёд (удерживать на стопке книг, перилах или столе) / Взять записку</span></div>
+            <div class="ctrl-row"><kbd>Q (Й)</kbd><span>Быстрый разворот при беге по стене (180° на вертикальном, ~75° от стены на горизонтальном)</span></div>
+            <div class="ctrl-row"><kbd>C / CTRL</kbd><span>Присесть / Подкат с разбега / Перекат при приземлении (спасает падения до ~20 м)</span></div>
             <div class="ctrl-row"><kbd>F / ПКМ</kbd><span>Фонарь</span></div>
             <div class="ctrl-row"><kbd>G</kbd><span>Использовать жёлтую аномалию</span></div>
             <div class="ctrl-row"><kbd>V</kbd><span>Голос (Push-to-Talk)</span></div>
             <div class="ctrl-row"><kbd>K</kbd><span>Кооператив и рация</span></div>
-            <div class="ctrl-row"><kbd>E / J</kbd><span>Взять записку / Журнал</span></div>
+            <div class="ctrl-row"><kbd>J</kbd><span>Журнал записок</span></div>
             <div class="ctrl-row"><kbd>M</kbd><span>Каталог звуков</span></div>
           </div>
 
@@ -110,6 +112,10 @@
             <label class="slider-row">
               <span>Общая громкость</span>
               <input id="opt-vol" type="range" min="0" max="1.5" step="0.05" value="0.9" />
+            </label>
+            <label class="slider-row">
+              <span>Дальность прорисовки <strong id="opt-render-dist-val">4 чанка (~76 м)</strong></span>
+              <input id="opt-render-dist" type="range" min="2" max="6" step="1" value="4" />
             </label>
             <label class="slider-row">
               <span>Экономный режим (без объёмного тумана и отражений света)</span>
@@ -216,7 +222,13 @@
         <!-- TAB 3: INTERACTIVE SOUND CATALOG -->
         <div id="panel-sounds" class="tab-pane sound-lab hidden">
           <div class="sound-studio-bar">
-            Нажмите <b>▶ Прослушать</b>, чтобы оценить реальную аудиозапись прямо сейчас, и <b>Выбрать</b>, чтобы применить её в игре.
+            <span>Нажмите <b>▶ Прослушать</b>, чтобы оценить реальную аудиозапись прямо сейчас, и <b>Выбрать</b>, чтобы применить её в игре.</span>
+            <div id="sound-filter-bar" class="sound-filter-bar" role="tablist" aria-label="Фильтр звуков">
+              <button type="button" class="secondary-btn sound-filter-btn active" data-filter="all">Все</button>
+              <button type="button" class="secondary-btn sound-filter-btn" data-filter="parkour">Паркур и отскок</button>
+              <button type="button" class="secondary-btn sound-filter-btn" data-filter="world">Эмбиент и мир</button>
+              <button type="button" class="secondary-btn sound-filter-btn" data-filter="presence">Присутствие</button>
+            </div>
           </div>
           <div id="sound-categories-list" class="sound-catalog-list"></div>
         </div>

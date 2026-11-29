@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import * as THREE from 'three';
-import { RealtimeReflections } from '../src/graphics/RealtimeReflections';
+import { RealtimeReflections, PROBE_ENVIRONMENT_INTENSITY } from '../src/graphics/RealtimeReflections';
 
 test('local reflection probe amortizes captures and restores renderer state', () => {
   const scene = new THREE.Scene();
@@ -34,7 +34,7 @@ test('local reflection probe amortizes captures and restores renderer state', ()
   assert.deepEqual(faces, [0, 1, 2, 3, 4, 5]);
   assert.notEqual(scene.environment, external);
   assert.ok(scene.environment?.isCubeTexture);
-  assert.equal(scene.environmentIntensity, 0.55);
+  assert.equal(scene.environmentIntensity, PROBE_ENVIRONMENT_INTENSITY);
   assert.equal(currentTarget, originalTarget);
   assert.equal(currentFace, 3); assert.equal(currentMip, 1);
   assert.equal(renderer.xr.enabled, true); assert.equal(renderer.shadowMap.autoUpdate, true);

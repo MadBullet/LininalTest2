@@ -21,3 +21,5 @@ import './block-architecture.test';
 
 import './springboard.test';
 import './springboard-audio.test';
+import './world-landmarks.test';
+import './parkour-and-streaming.test';
