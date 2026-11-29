@@ -13,6 +13,7 @@ export type RemotePlayerSoundKind =
   | 'step_walk'
   | 'step_sprint'
   | 'jump'
+  | 'springboard'
   | 'land'
   | 'slide'
   | 'wallrun'
@@ -912,6 +913,18 @@ export class AudioEngine {
       return;
     }
 
+    if (kind === 'springboard') {
+      const spec = this.springboardSoundSpec(surface, this.selections.springboard);
+      this.playWorld3DBuffer(this.buffers.get(spec.step), wx, wy, wz, {
+        gain: 0.33, wet: 0.12, rate: 1.06, duration: 0.5, lowpassHz: lpHz,
+      });
+      this.playWorld3DBuffer(this.buffers.get(spec.accent), wx, wy, wz, {
+        gain: spec.gain, wet: 0.08, rate: spec.rate, duration: spec.duration,
+        delay: spec.delay, lowpassHz: lpHz,
+      });
+      return;
+    }
+
     if (kind === 'jump') {
       this.playWorld3DBuffer(this.buffers.get('audio/soft_med_0.ogg'), wx, wy, wz, {
         gain: 0.36,
@@ -1402,6 +1415,29 @@ export class AudioEngine {
         });
       }
     }
+  }
+
+  private springboardSoundSpec(surface: SurfaceMaterial, variant: string): {
+    step: string; accent: string; gain: number; rate: number; duration: number; delay: number;
+  } {
+    const step = surface === 'wood' ? 'audio/wood_light_0.ogg'
+      : surface === 'concrete' ? 'audio/step_conc_k0.ogg'
+      : surface === 'sand' ? 'audio/sand_walk_1.ogg' : 'audio/step_stone_fL1.ogg';
+    if (variant === 'spring_cloth') return { step, accent: 'audio/cloth_2.ogg', gain: 0.28, rate: 1.08, duration: 0.45, delay: 0.015 };
+    if (variant === 'spring_air') return { step, accent: 'audio/swing_air.ogg', gain: 0.28, rate: 1.15, duration: 0.38, delay: 0.025 };
+    return { step, accent: 'audio/soft_med_0.ogg', gain: 0.36, rate: 1.05, duration: 0.38, delay: 0.015 };
+  }
+
+  /** Matches the three audition mixes; the initial step changes with material. */
+  public playSpringboard(surface: SurfaceMaterial, overrideVariant?: string, isPreview = false): void {
+    const spec = this.springboardSoundSpec(surface, overrideVariant ?? this.selections.springboard);
+    this.playBufferOneShot(this.buffers.get(spec.step), {
+      gain: 0.33, wet: 0.12, rate: 1.06, duration: 0.5, trackPreview: isPreview,
+    });
+    this.playBufferOneShot(this.buffers.get(spec.accent), {
+      gain: spec.gain, wet: 0.08, rate: spec.rate, duration: spec.duration,
+      delay: spec.delay, trackPreview: isPreview,
+    });
   }
 
   public playJump(surface: SurfaceMaterial, overrideVariant?: string, isPreview = false): void {
@@ -2023,6 +2059,9 @@ export class AudioEngine {
         break;
       case 'jump':
         this.playJump('wood', variantId, true);
+        break;
+      case 'springboard':
+        this.playSpringboard('wood', variantId, true);
         break;
       case 'land':
         this.playLand('wood', 9.5, 4.5, variantId, true);

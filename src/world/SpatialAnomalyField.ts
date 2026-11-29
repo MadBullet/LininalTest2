@@ -1,5 +1,5 @@
 import { hash3i } from '../utils/noise';
-import { isStairShaftCell, megastructureCell, megastructureFloorY, mezzanineHeight, stairCatwalk, stairGallery } from './MegastructureLayout';
+import { architectureCell, clearFloorAtHeight } from './BlockArchitecture';
 
 /** Fixed world-space fields, independently reproducible by every room member. */
 export interface SpatialField {
@@ -13,7 +13,15 @@ const CELL_SIZE = 28;
 const TIER_STRIDE = 30;
 const TIER_BOTTOM = -13.2;
 
+const fieldCache=new Map<string,SpatialField|null>();
 export function spatialFieldForCell(cx: number, cz: number, tier: number, seed: number, roomLayout = false): SpatialField | null {
+  const key=`${seed}:${tier}:${cx}:${cz}:${roomLayout?1:0}`;
+  if(fieldCache.has(key))return fieldCache.get(key)!;
+  const field=computeSpatialFieldForCell(cx,cz,tier,seed,roomLayout);
+  if(fieldCache.size>20000)fieldCache.clear();
+  fieldCache.set(key,field);return field;
+}
+function computeSpatialFieldForCell(cx: number, cz: number, tier: number, seed: number, roomLayout: boolean): SpatialField | null {
   if (hash3i(cx, tier, cz, seed + 8171) < 0.78) return null;
   let x = (cx + 0.2 + hash3i(cx, tier, cz, seed + 8179) * 0.6) * CELL_SIZE;
   let z = (cz + 0.2 + hash3i(cx, tier, cz, seed + 8191) * 0.6) * CELL_SIZE;
@@ -28,10 +36,16 @@ export function spatialFieldForCell(cx: number, cz: number, tier: number, seed: 
         if (Math.max(Math.abs(dx), Math.abs(dz)) !== radius) continue;
         const gx = centerX + dx, gz = centerZ + dz;
         if (Math.floor(gx * pitch / CELL_SIZE) !== cx || Math.floor(gz * pitch / CELL_SIZE) !== cz) continue;
-        if ([[0,0], [1,0], [-1,0], [0,1], [0,-1]].some(([ox,oz]) =>
-          isStairShaftCell(gx + ox, gz + oz) || stairCatwalk(gx + ox, gz + oz, tier) !== null || stairGallery(gx + ox, gz + oz, tier) !== null || mezzanineHeight(gx + ox, gz + oz, tier, seed) !== null ||
-          megastructureCell(gx + ox, gz + oz, tier, seed) !== 'floor')) continue;
-        x = gx * pitch; z = gz * pitch; y = megastructureFloorY(gx, gz, tier) + 1; found = true;
+        const plan=architectureCell(gx,gz,tier,seed);
+        // A block floor is not necessarily at the base of its streaming band.
+        // Keep candidates inside that band so the stable field id remains
+        // discoverable when the player crosses a band boundary.
+        const levels=plan.decks.filter(d=>!d.bridge&&d.y>=0&&d.y<TIER_STRIDE)
+          .map(d=>d.y).sort((a,b)=>a-b);
+        const level=levels.find(l=>[[0,0], [1,0], [-1,0], [0,1], [0,-1]].every(([ox,oz]) =>
+          clearFloorAtHeight(gx+ox,gz+oz,tier,seed,l)));
+        if(level===undefined)continue;
+        x = gx * pitch; z = gz * pitch; y = tier*TIER_STRIDE+level+1; found = true;
       }
     }
     if (!found) return null;
@@ -49,8 +63,8 @@ export function nearbySpatialFields(x: number, y: number, z: number, seed: numbe
   const tier = Math.floor((y - TIER_BOTTOM) / TIER_STRIDE);
   const cx = Math.floor(x / CELL_SIZE), cz = Math.floor(z / CELL_SIZE);
   const result: SpatialField[] = [];
-  for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
-    const field = spatialFieldForCell(cx + dx, cz + dz, tier, seed, roomLayout);
+  for (let dt = -1; dt <= 1; dt++) for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+    const field = spatialFieldForCell(cx + dx, cz + dz, tier + dt, seed, roomLayout);
     if (field && Math.abs(y - field.y) < 8 && Math.hypot(x - field.x, z - field.z) < 18) result.push(field);
   }
   return result;

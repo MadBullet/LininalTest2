@@ -39,22 +39,23 @@ test('fixed fields warn on approach once, rearm on leaving and never make a new 
 });
 
 test('room-layout fields use fixed, accessible floor clear of walls and stair shafts', async () => {
-  const { megastructureCell, megastructureFloorY, isStairShaftCell } = await import('../src/world/MegastructureLayout');
-  let count = 0;
+  const { clearFloorAtHeight } = await import('../src/world/BlockArchitecture');
+  let count = 0, raised=0;
   for (const seed of [1337, 9256]) for (const tier of [-1, 0, 1]) for (let cx=-12;cx<=12;cx++) for (let cz=-12;cz<=12;cz++) {
     const field = spatialFieldForCell(cx,cz,tier,seed,true);
     assert.deepEqual(field, spatialFieldForCell(cx,cz,tier,seed,true));
     if (!field) continue;
     count++;
     const x = Math.round(field.x / 2.1), z = Math.round(field.z / 2.1);
-    assert.ok(Math.abs(field.y - megastructureFloorY(x,z,tier) - 1) < 1e-8);
+    const level=field.y-tier*30-1;
+    if(level>0)raised++;
+    assert.ok(level>=0&&level<30);
     assert.equal(Math.floor(field.x / 28), cx); assert.equal(Math.floor(field.z / 28), cz);
     for (const [dx,dz] of [[0,0],[1,0],[-1,0],[0,1],[0,-1]]) {
-      assert.equal(megastructureCell(x+dx,z+dz,tier,seed), 'floor');
-      assert.equal(isStairShaftCell(x+dx,z+dz), false);
+      assert.equal(clearFloorAtHeight(x+dx,z+dz,tier,seed,level), true);
     }
     assert.ok(nearbySpatialFields(field.x,field.y,field.z,seed,true).some(f => f.id===field.id));
     if (tier === 0) assert.ok(Math.hypot(field.x, field.z - 2.35) >= 85);
   }
-  assert.ok(count > 400, `too few fields: ${count}`);
+  assert.ok(count > 400 && raised>50, `fields total/raised: ${count}/${raised}`);
 });

@@ -9,10 +9,15 @@ import './collapse.test';
 import './yellow.test';
 import './eye-encounter.test';
 
-import './megastructure.test';
 import './record-player.test';
 import './eye-trial-stage.test';
 
 import './reflections.test';
 import './echo-shelf.test';
 import './flashlight-bounce.test';
+
+import './library-architecture.test';
+import './block-architecture.test';
+
+import './springboard.test';
+import './springboard-audio.test';

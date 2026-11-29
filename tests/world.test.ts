@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { CollapseScheduler } from '../src/world/CollapseScheduler';
 import { FallingShelfPhysics } from '../src/world/FallingShelfPhysics';
 import { startLocalCoopHost } from '../src/coop/HostLaunch';
-import { WorldGenerator, GRID_PITCH, mainRouteRow } from '../src/world/WorldGenerator';
+import { WorldGenerator, GRID_PITCH } from '../src/world/WorldGenerator';
 import { hash2i } from '../src/utils/noise';
 
 test('long survival triggers once and events respect the five-minute cooldown', () => {
@@ -59,38 +59,6 @@ test('invalid frame deltas do not advance the scheduler', () => {
   assert.equal(scheduler.advance(479), false);
   assert.equal(scheduler.advance(1), true);
 });
-
-test('deterministic chamber roll is approximately three times rarer than before', () => {
-  const texture = new THREE.Texture();
-  const textures = new Proxy({ plaqueMaps: [texture, texture, texture, texture] }, {
-    get(target, key) { return Reflect.get(target, key) ?? texture; },
-  });
-  const world = new WorldGenerator(new THREE.Scene(), textures as never, 1337) as any;
-  const seed = world.getTierSeed(0);
-  let previous = 0;
-  let current = 0;
-  for (let x = -60; x <= 60; x++) {
-    for (let z = -60; z <= 60; z++) {
-      const gx = x * 24;
-      const gz = z * 24;
-      const roll = hash2i(gx, gz, seed + 6101);
-      if (roll >= 0.46) previous++;
-      if (roll >= 0.82) current++;
-      // For high rolls the remaining entrance and well exclusions apply; for
-      // lower rolls a chamber must never spawn, regardless of location.
-      if (roll < 0.82) {
-        assert.equal(world.getChamberSpecAtCell(gx, gz, gx, gz, 0), null);
-      }
-    }
-  }
-  assert.ok(current / previous > 0.30 && current / previous < 0.37);
-  const chamber = world.activeAnomalyChambers[0];
-  assert.ok(chamber);
-  const colliders: any[] = [];
-  world.queryNearbyColliders(chamber.cx, chamber.cz, colliders, 4);
-  assert.ok(colliders.some(c => c.topY === chamber.cy && c.maxX - c.minX >= GRID_PITCH * 3 - 0.01));
-});
-
 
 test('a shelf rotates physically and lands on a static surface without a fixed angle', () => {
   const shelf = new FallingShelfPhysics({ center: { x: 0, y: 3.01, z: 0 }, width: 1, height: 6, depth: 1 });
@@ -152,7 +120,8 @@ test('world replaces only the selected shelf with moving collision sections', ()
     if (found) { collider = found; chunk = candidate; break; }
   }
   assert.ok(collider);
-  const neighbour = chunk.colliders.find((c: any) => c !== collider && c.cellKey);
+  const neighbour = chunk.colliders.find((c: any) => c !== collider && !c.canTip);
+  assert.ok(neighbour);
   const neighbourTop = neighbour.topY;
   assert.equal(world.tryTriggerShelfTip(collider, true), true);
   assert.equal(world.tippedShelves.size, 1);
@@ -237,132 +206,35 @@ test('shared shelf snapshots create moving geometry, restore late joiners and tr
   guest.clearTippedShelves();
 });
 
-test('turning route has stable connected turns and isolated jump gaps across seeds and tiers', () => {
-  const texture = new THREE.Texture();
-  const textures = new Proxy({ plaqueMaps: [texture, texture, texture, texture] }, {
+test('wood and concrete shelves are opaque and use their own bounded relief maps', () => {
+  const texture = new THREE.Texture(), woodHeight = new THREE.Texture(), concreteHeight = new THREE.Texture();
+  const textures = new Proxy({ plaqueMaps: [texture, texture, texture, texture], shelfHeight: woodHeight, desolationShelfHeight: concreteHeight }, {
     get(target, key) { return Reflect.get(target, key) ?? texture; },
   });
   const world = new WorldGenerator(new THREE.Scene(), textures as never, 1337) as any;
-  for (const seed of [1337, 9256, 55555, -197]) {
-    world.worldSeed = seed;
-    for (const tier of [-2, 0, 3]) {
-      let turns = 0, gaps = 0;
-      for (let gz = -1; gz >= -1200; gz--) {
-        const row = mainRouteRow(gz, tier, seed)!;
-        if (row.minX !== row.maxX) turns++;
-        for (let gx = row.minX; gx <= row.maxX; gx++) {
-          const c = world.getCellWithConnections(gx, gz, tier);
-          assert.equal(c.exists, true, `${seed} ${tier} ${gx}:${gz}`);
-          assert.equal(c.reachesCeiling, false);
-          assert.ok(Math.abs(c.topY - tier * 30) <= 2.16001);
-          if (gx < row.maxX) assert.equal(c.connectPosX, true);
-        }
-        if (gz < -1) {
-          const previous = mainRouteRow(gz + 1, tier, seed)!;
-          const shared = Math.max(row.minX, previous.minX);
-          assert.ok(shared <= Math.min(row.maxX, previous.maxX));
-          const c = world.getCellWithConnections(shared, gz, tier);
-          const next = world.getCellWithConnections(shared, gz + 1, tier);
-          assert.ok(Math.abs(c.topY - next.topY) < 0.08);
-          if (!c.connectPosZ) {
-            gaps++;
-            assert.equal((-gz - 1) % 7, 4);
-            assert.equal(row.minX, row.maxX);
-          }
-        }
-      }
-      assert.ok(turns > 100 && gaps > 100);
-    }
+  for (const [shelf, height] of [[world.shelfBodyInst, woodHeight], [world.desolShelfBodyInst, concreteHeight]] as const) {
+    const material = shelf.material as THREE.MeshStandardMaterial;
+    assert.equal(material.alphaMap, null);
+    assert.equal(material.alphaTest, 0);
+    assert.equal(material.transparent, false);
+    assert.equal(shelf.castShadow, true);
+    assert.equal(shelf.customDepthMaterial, undefined); // solid shadow, no cutout
+    const shader = { uniforms: {} as Record<string, {value: unknown}>, vertexShader: THREE.ShaderLib.standard.vertexShader, fragmentShader: THREE.ShaderLib.standard.fragmentShader };
+    material.onBeforeCompile(shader as never, {} as never);
+    assert.equal(shader.uniforms.uShelfHeight.value, height);
+    assert.match(shader.vertexShader, /vShelfFaceNormal/);
+    // UV height and parallax's vertical ray must face the same way: a book
+    // drawn on the bottom of an atlas bay must sit on the shelf in the world.
+    assert.match(shader.vertexShader, /\(wpShelf\.y - aInstanceMeta\.x\) \* 0\.3472/);
+    assert.match(shader.fragmentShader, /viewWorld\.y \* 0\.3472/g);
+    assert.doesNotMatch(shader.fragmentShader, /-viewWorld\.y \* 0\.3472/);
+    assert.match(shader.fragmentShader, /stepIndex < 8/);
+    assert.match(shader.fragmentShader, /viewDistance < 14\.0/);
+    assert.match(shader.fragmentShader, /texture2D\(map, shelfUV\)/);
+    assert.match(shader.fragmentShader, /texture2D\( normalMap, shelfUV \)/);
+    assert.match(shader.fragmentShader, /texture2D\( roughnessMap, shelfUV \)/);
+    assert.doesNotMatch(shader.fragmentShader, /texture2D\(alphaMap/);
   }
-  assert.equal(world.getCellWithConnections(0, -1, 0).topY, 0);
-});
-
-test('the real movement controller can traverse forward route and jump its gaps', async () => {
-  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
-  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
-  Object.defineProperty(globalThis, 'window', { configurable: true, value: { addEventListener() {} } });
-  Object.defineProperty(globalThis, 'document', { configurable: true, value: { activeElement: null } });
-  try {
-    const { PlayerController } = await import('../src/player/PlayerController');
-    const texture = new THREE.Texture();
-    const textures = new Proxy({ plaqueMaps: [texture, texture, texture, texture] }, {
-      get(target, key) { return Reflect.get(target, key) ?? texture; },
-    });
-    for (const collapsed of [false, true]) {
-      const scene = new THREE.Scene();
-      const world = new WorldGenerator(scene, textures as never, 1337);
-      if (collapsed) world.setCollapseState([{ id: 1, x: 0, y: 0, z: -25, tier: 0 }], null);
-      const audio = new Proxy({}, { get: () => () => {} });
-      const player = new PlayerController(new THREE.PerspectiveCamera(), scene, world, audio as never) as any;
-      player.isPlaying = true;
-      const waypoints: Array<{ x: number; z: number; jump: boolean }> = [];
-      let lastX = 0;
-      for (let gz = -1; gz >= -25; gz--) {
-        const row = mainRouteRow(gz, 0, 1337)!;
-        waypoints.push({ x: lastX * GRID_PITCH, z: gz * GRID_PITCH, jump: (-gz - 1) % 7 === 4 });
-        const step = Math.sign(row.forwardX - lastX);
-        for (let x = lastX + step; step !== 0 && (step > 0 ? x <= row.forwardX : x >= row.forwardX); x += step) {
-          waypoints.push({ x: x * GRID_PITCH, z: gz * GRID_PITCH, jump: false });
-        }
-        lastX = row.forwardX;
-      }
-      let waypoint = 0;
-      for (let i = 0; i < 6000 && waypoint < waypoints.length; i++) {
-        const target = waypoints[waypoint];
-        const dx = target.x - player.position.x, dz = target.z - player.position.z;
-        const distance = Math.hypot(dx, dz);
-        if (distance < 0.25) { waypoint++; continue; }
-        player.yaw = Math.atan2(-dx, -dz);
-        player.keys.add('KeyW');
-        if (target.jump && player.grounded && distance < 1.5) player.jumpBufferTimer = 0.15;
-        player.update(1 / 60);
-        assert.notEqual(player.phase, 'dead_blackout');
-        assert.ok(player.position.y > -4, `fell at waypoint ${waypoint}: ${player.position.toArray()}`);
-      }
-      assert.equal(waypoint, waypoints.length, `blocked at waypoint ${waypoint}: ${player.position.toArray()}`);
-    }
-  } finally {
-    if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
-    else Reflect.deleteProperty(globalThis, 'window');
-    if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument);
-    else Reflect.deleteProperty(globalThis, 'document');
-  }
-});
-
-test('both shelf types use matching visible and shadow cutouts without cutting caps', () => {
-  const texture = new THREE.Texture();
-  const textures = new Proxy({ plaqueMaps: [texture, texture, texture, texture] }, {
-    get(target, key) { return Reflect.get(target, key) ?? texture; },
-  });
-  const world = new WorldGenerator(new THREE.Scene(), textures as never, 1337) as any;
-  const shelf = world.shelfBodyInst as THREE.InstancedMesh;
-  const material = shelf.material as THREE.MeshStandardMaterial;
-  const depth = shelf.customDepthMaterial as THREE.MeshDepthMaterial;
-  assert.equal(material.alphaMap, texture);
-  assert.equal(depth.alphaMap, texture);
-  assert.equal(material.alphaTest, 0.5);
-  assert.equal(depth.alphaTest, 0.5);
-  const surfaceShader = { uniforms: {}, vertexShader: THREE.ShaderLib.standard.vertexShader, fragmentShader: THREE.ShaderLib.standard.fragmentShader };
-  const depthShader = { uniforms: {}, vertexShader: THREE.ShaderLib.depth.vertexShader, fragmentShader: THREE.ShaderLib.depth.fragmentShader };
-  material.onBeforeCompile(surfaceShader as never, {} as never);
-  depth.onBeforeCompile(depthShader as never, {} as never);
-  assert.match(surfaceShader.vertexShader, /vAlphaMapUv = sUV/);
-  assert.match(depthShader.vertexShader, /vAlphaMapUv = vec2\(horiz/);
-  assert.match(surfaceShader.fragmentShader, /vIsCapFace < 0\.5/);
-  assert.match(depthShader.fragmentShader, /vShelfCap < 0\.5/);
-  assert.doesNotMatch(depthShader.vertexShader, /\\n/);
-  assert.doesNotMatch(depthShader.fragmentShader, /\\n/);
-  const desol = world.desolShelfBodyInst as THREE.InstancedMesh;
-  const desolMaterial = desol.material as THREE.MeshStandardMaterial;
-  const desolDepth = desol.customDepthMaterial as THREE.MeshDepthMaterial;
-  assert.equal(desolMaterial.alphaMap, texture);
-  assert.equal(desolDepth.alphaMap, texture);
-  assert.equal(desolMaterial.alphaTest, 0.5);
-  assert.equal(desolDepth.alphaTest, 0.5);
-  const desolShader = { uniforms: {}, vertexShader: THREE.ShaderLib.depth.vertexShader, fragmentShader: THREE.ShaderLib.depth.fragmentShader };
-  desolDepth.onBeforeCompile(desolShader as never, {} as never);
-  assert.match(desolShader.vertexShader, /vAlphaMapUv = vec2\(horiz/);
-  assert.match(desolShader.fragmentShader, /vShelfCap < 0\.5/);
 });
 
 test('overhead clearance follows real geometry instead of a tier-wide ceiling', () => {

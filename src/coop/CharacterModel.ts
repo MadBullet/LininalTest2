@@ -111,6 +111,7 @@ export class RemoteCharacterAvatar {
   private stridePhase = Math.random() * Math.PI * 2;
   private idlePhase = Math.random() * Math.PI * 2;
   private mantleProgress = 0;
+  private springboardProgress = 0;
   private rigMeshes: THREE.Object3D[] = [];
 
   constructor(name: string, modelId: CharacterArchetypeId) {
@@ -405,6 +406,9 @@ export class RemoteCharacterAvatar {
     if (anim === 'mantle' && this.animState !== 'mantle') {
       this.mantleProgress = 0;
     }
+    if (anim === 'springboard' && this.animState !== 'springboard') {
+      this.springboardProgress = 0;
+    }
     this.animState = anim;
     this.wallOnRight = wallRight;
     this.flashlightOn = flashlight;
@@ -558,6 +562,24 @@ export class RemoteCharacterAvatar {
         shRX = 0.45;
         elLX = 0.42;
         elRX = 0.42;
+        break;
+      }
+
+      case 'springboard': {
+        // Visible foot plant then a compact rising stride; synchronized by
+        // the same short-lived state the local controller broadcasts.
+        this.springboardProgress = Math.min(1, this.springboardProgress + clampedDt / 0.46);
+        const kick = Math.sin(this.springboardProgress * Math.PI);
+        targetHipsY = 0.92 + 0.10 * kick;
+        targetSpinePitch = -0.22 + 0.08 * kick;
+        hipLX = 0.45 + 0.60 * kick;
+        kneeLX = -0.55 - 0.60 * kick;
+        hipRX = 0.14 - 0.25 * kick;
+        kneeRX = -0.36 - 0.18 * kick;
+        shLX = 0.35 + 0.45 * kick;
+        shRX = 0.55 - 0.22 * kick;
+        elLX = 0.55;
+        elRX = 0.50;
         break;
       }
 

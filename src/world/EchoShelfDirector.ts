@@ -11,7 +11,7 @@ export function isEchoShelf(key: string, seed: number): boolean {
   if (!/^-?\d{1,7}:-?\d{1,7}:-?\d{1,7}$/.test(key)) return false;
   const [tier, x, z] = key.split(':').map(Number);
   if ([tier, x, z].some(n => !Number.isSafeInteger(n) || Math.abs(n) > 1000000)) return false;
-  return (tier !== 0 || Math.hypot(x, z - 1) >= 45) && hash3i(x, tier, z, seed + 29201) > 0.65;
+  return (Math.abs(tier) > 1 || Math.hypot(x, z - 1) >= 45) && hash3i(x, tier, z, seed + 29201) > 0.65;
 }
 
 /** Host-owned clock for a fixed unstable shelf. Snapshot includes the trigger

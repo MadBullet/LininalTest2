@@ -194,7 +194,7 @@ class LiminalLibraryGame {
 
     const textures = createLibraryTextures();
     this.audio = new AudioEngine();
-    this.world = new WorldGenerator(this.scene, textures, 1337, { experimentalMegastructure: true });
+    this.world = new WorldGenerator(this.scene, textures, 1337);
     this.presence = new PresenceSystem(this.scene, this.world, this.audio);
     this.atmosphere = new AtmosphereAndPost(this.renderer, this.scene, this.camera, textures);
     this.flashlightBounce = new FlashlightBounce(this.scene, this.world);
@@ -798,6 +798,7 @@ class LiminalLibraryGame {
 
   private openPauseOverlay(tab: MenuTabId): void {
     this.player.isPlaying = false;
+    this.player.cancelSpringboardVisual();
     this.menuOverlay.classList.remove('hidden');
     this.switchMenuTab(tab);
     if (document.pointerLockElement) {
@@ -1037,7 +1038,7 @@ class LiminalLibraryGame {
     const allPositions = this.coop.getSharedPlayerLocations(false);
     const running = positions.length > 0;
     const anchor = positions[0];
-    const collapseTarget = anchor ? this.world.findCollapseSiteAhead(anchor.x, anchor.y, anchor.z, anchor.yaw) : null;
+    const collapseTarget = authoritative && anchor ? this.world.findCollapseSiteAhead(anchor.x, anchor.y, anchor.z, anchor.yaw) : null;
     const collapseChanged = running ? this.collapse.advance(dt, authoritative, collapseTarget, allPositions) : false;
     this.world.setCollapseState(this.collapse.getAreas(), this.collapse.getEvent());
     this.collapseVisuals.update(this.collapse.getEvent(), this.collapse.getAreas());
@@ -1056,7 +1057,7 @@ class LiminalLibraryGame {
     const { x, y, z } = this.player.position;
     const trialWind = this.eyeTrial.update(dt);
     const effects = { windX: trialWind.windX, windZ: trialWind.windZ, speedScale: 1, gravityScale: 1, mist: 0 };
-    const fields = this.eyeTrial.isActive() ? [] : nearbySpatialFields(x, y, z, this.world.getSeed(), this.world.isRoomMegastructure());
+    const fields = this.eyeTrial.isActive() ? [] : nearbySpatialFields(x, y, z, this.world.getSeed(), true);
     if (this.player.isPlaying && this.player.phase !== 'dead_blackout') {
       for (const field of this.spatialWarnings.update(fields, x, y, z)) {
         const cue = field.kind === 'breath' ? 'behind_breath' : field.kind === 'frozen_time' ? 'corner_whisper' : 'corner_retreat';
@@ -1186,7 +1187,7 @@ class LiminalLibraryGame {
 
     const chamberAnomaly = this.eyeTrial.isActive() ? { strength: 0, ndcX: 0.5, ndcY: 0.5 } : this.world.getAnomalyChamberDistortion(this.camera);
     let anomaly = { active: chamberAnomaly.strength > 0, strength: chamberAnomaly.strength, uvX: chamberAnomaly.ndcX, uvY: chamberAnomaly.ndcY, radius: 0.25 };
-    const visibleFields = this.eyeTrial.isActive() ? [] : nearbySpatialFields(this.player.position.x, this.player.position.y, this.player.position.z, this.world.getSeed(), this.world.isRoomMegastructure());
+    const visibleFields = this.eyeTrial.isActive() ? [] : nearbySpatialFields(this.player.position.x, this.player.position.y, this.player.position.z, this.world.getSeed(), true);
     for (const field of visibleFields) {
       const point = new THREE.Vector3(field.x, field.y + 1.5, field.z);
       const distance = point.distanceTo(this.camera.position);

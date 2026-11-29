@@ -58,10 +58,10 @@ export class AtmosphereAndPost {
     renderer.setClearColor('#22343c', 1);
 
     // 1. Balanced, Readable Moody Liminal Lighting (smoothly shifts in Concrete Desolation!)
-    this.hemiLight = new THREE.HemisphereLight('#778c97', '#655749', 0.15);
+    this.hemiLight = new THREE.HemisphereLight('#778c97', '#655749', 0.27);
     scene.add(this.hemiLight);
 
-    const ambient = new THREE.AmbientLight('#756657', 0.08);
+    const ambient = new THREE.AmbientLight('#756657', 0.13);
     scene.add(ambient);
 
     this.dirMain = new THREE.DirectionalLight('#d4bea2', 0.10);

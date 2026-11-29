@@ -8,6 +8,7 @@ export type SoundCategoryId =
   | 'wallrun_vert'
   | 'wallrun_horiz'
   | 'jump'
+  | 'springboard'
   | 'land'
   | 'slide'
   | 'mantle'
@@ -339,6 +340,24 @@ export const SOUND_CATALOG: SoundCategoryDef[] = [
         desc: 'Ощутимый воздушный импульс при длинном прыжке через проём',
         files: ['audio/swing_air.ogg', 'audio/soft_med_1.ogg'],
       },
+    ],
+  },
+  {
+    id: 'springboard',
+    group: 'main',
+    title: '8Б. Прыжок с трамплина',
+    subtitle: 'Звук толчка от низкой поверхности (по умолчанию: Б)',
+    defaultVariant: 'spring_soft',
+    variants: [
+      { id: 'spring_cloth', label: 'Вариант А — Толчок и шорох одежды',
+        desc: 'Короткий удар подошвы и движение одежды.',
+        files: ['audio/wood_light_0.ogg', 'audio/step_conc_k0.ogg', 'audio/step_stone_fL1.ogg', 'audio/sand_walk_1.ogg', 'audio/cloth_2.ogg'] },
+      { id: 'spring_soft', label: 'Вариант Б — Мягкий упругий толчок [По умолчанию]',
+        desc: 'Чёткий шаг с мягким акцентом отрыва.',
+        files: ['audio/wood_light_0.ogg', 'audio/step_conc_k0.ogg', 'audio/step_stone_fL1.ogg', 'audio/sand_walk_1.ogg', 'audio/soft_med_0.ogg'] },
+      { id: 'spring_air', label: 'Вариант В — Толчок с рассечением воздуха',
+        desc: 'Акцентированный шаг с коротким воздушным взмахом.',
+        files: ['audio/wood_light_0.ogg', 'audio/step_conc_k0.ogg', 'audio/step_stone_fL1.ogg', 'audio/sand_walk_1.ogg', 'audio/swing_air.ogg'] },
     ],
   },
   {

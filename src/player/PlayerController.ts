@@ -6,6 +6,7 @@ import {
 } from '../world/WorldGenerator';
 import { AudioEngine, RemotePlayerSoundKind, SurfaceMaterial } from '../audio/AudioEngine';
 import { HazardEffects } from '../world/AnomalyHazards';
+import { SpringboardView, SPRINGBOARD_ANIMATION_DURATION } from './SpringboardView';
 
 export type DreamPhase =
   | 'normal'
@@ -22,6 +23,7 @@ export type PlayerAnimState =
   | 'crouch'
   | 'slide'
   | 'jump'
+  | 'springboard'
   | 'fall'
   | 'wallrun_horiz'
   | 'wallrun_vert'
@@ -40,6 +42,13 @@ const CROUCH_SPEED = 2.25;
 const SPRINT_SPEED = 6.85;
 const GRAVITY = 20.5;
 const JUMP_VELOCITY = 7.35;
+// Springboard is deliberately bounded to low raised surfaces, relative to the
+// floor on which this particular jump began, never to arbitrary terrain height.
+const SPRINGBOARD_MAX_HEIGHT = STAND_PLAYER_HEIGHT / 3;
+const SPRINGBOARD_MIN_HEIGHT = 0.08;
+const SPRINGBOARD_MIN_SPEED = 1.8;
+const SPRINGBOARD_LIFETIME = 1.5;
+const SPRINGBOARD_JUMP_VELOCITY = 9.1;
 
 // Automatic landing shock-absorption squat thresholds & Fatal Fall Height!
 const MIN_SQUAT_DROP = 1.75; // meters — drops below this only have tiny normal foot settle
@@ -73,6 +82,7 @@ export class PlayerController {
   public readonly camera: THREE.PerspectiveCamera;
   private world: WorldGenerator;
   private audio: AudioEngine;
+  private readonly springboardView: SpringboardView;
 
   // Input state (tracked via event.code so Russian ЦФЫВ/С works identically to WASD/C!)
   private keys = new Set<string>();
@@ -80,6 +90,11 @@ export class PlayerController {
   private coyoteTimer = 0;
   private grounded = true;
   private hasJumpedInAir = false;
+  private springboardArmed = false;
+  private springboardStartY = 0;
+  private springboardTime = 0;
+  private jumpFromGround = false;
+  private springboardVisualTime = 0;
   private currentSurface: SurfaceMaterial = 'stone';
 
   // Crouch & Sprint Power-Slide state (bound to the SAME crouch key: CtrlLeft / CtrlRight / KeyC)
@@ -180,6 +195,7 @@ export class PlayerController {
     this.camera = camera;
     this.world = world;
     this.audio = audio;
+    this.springboardView = new SpringboardView(camera, scene);
 
     this.setupFlashlight(scene);
     this.bindInputs();
@@ -227,6 +243,7 @@ export class PlayerController {
     if (this.phase === 'wallrun_horiz') return 'wallrun_horiz';
     if (this.phase === 'wallrun_vert') return 'wallrun_vert';
     if (this.isSliding) return 'slide';
+    if (this.springboardVisualTime > 0 && !this.grounded) return 'springboard';
     if (!this.grounded) {
       return this.velocity.y > 0.65 ? 'jump' : 'fall';
     }
@@ -268,12 +285,15 @@ export class PlayerController {
     }
 
     if (resetPosition) {
+      this.cancelSpringboardVisual();
       this.position.set(spawnX, 0.0, 2.35);
       this.velocity.set(0, 0, 0);
       this.yaw = 0;
       this.pitch = -0.05;
       this.grounded = true;
       this.hasJumpedInAir = false;
+      this.springboardArmed = false;
+      this.jumpFromGround = false;
       this.hasVertWallranInAir = false;
       this.isCrouching = false;
       this.isSliding = false;
@@ -346,6 +366,7 @@ export class PlayerController {
 
     window.addEventListener('keyup', (e) => {
       this.keys.delete(e.code);
+      if (e.code === 'Space') this.springboardArmed = false;
     });
 
     window.addEventListener('mousedown', (e) => {
@@ -381,6 +402,7 @@ export class PlayerController {
 
     window.addEventListener('blur', () => {
       this.keys.clear();
+      this.springboardArmed = false;
       draggingFallback = false;
     });
   }
@@ -439,11 +461,12 @@ export class PlayerController {
 
   /** Local realm transition, without resetting the shared dream or inventory. */
   public teleportTo(position: THREE.Vector3, yaw = 0, pitch = -0.05): void {
+    this.cancelSpringboardVisual();
     this.position.copy(position);
     this.velocity.set(0, 0, 0);
     this.yaw = yaw; this.pitch = pitch;
     this.grounded = true;
-    this.hasJumpedInAir = false; this.hasVertWallranInAir = false;
+    this.hasJumpedInAir = false; this.springboardArmed = false; this.jumpFromGround = false; this.hasVertWallranInAir = false;
     this.isCrouching = false; this.isSliding = false;
     this.currentEyeHeight = STAND_EYE_HEIGHT;
     this.fallPeakY = position.y; this.landingDip = 0;
@@ -458,6 +481,7 @@ export class PlayerController {
   }
 
   public respawnOnBalcony(incrementCycle: boolean): void {
+    this.cancelSpringboardVisual();
     if (this.onRespawnOverride?.()) return;
     const spawnOffsets = [-1.25, -0.42, 0.42, 1.25];
     const spawnX = this.coopSharedWorldMode ? (spawnOffsets[this.coopSpawnSlot] ?? 0) : 0;
@@ -477,6 +501,8 @@ export class PlayerController {
     this.pitch = -0.05;
     this.grounded = true;
     this.hasJumpedInAir = false;
+    this.springboardArmed = false;
+    this.jumpFromGround = false;
     this.hasVertWallranInAir = false;
     this.isCrouching = false;
     this.isSliding = false;
@@ -550,6 +576,11 @@ export class PlayerController {
     for (let i = 0; i < this.nearbyColliders.length; i++) {
       const c = this.nearbyColliders[i];
       const deltaTop = c.topY - feetY;
+      // Keep low obstacles in a normal jump (tap) or springboard (hold),
+      // rather than silently converting either into an automatic ledge grab.
+      const fromTakeoff = c.topY - this.springboardStartY;
+      if (this.jumpFromGround && this.springboardTime <= SPRINGBOARD_LIFETIME &&
+          fromTakeoff >= SPRINGBOARD_MIN_HEIGHT && fromTakeoff <= SPRINGBOARD_MAX_HEIGHT + 1e-6) continue;
 
       // Shelf roof must be above feet (+0.26m .. +2.15m), belong to this vertical span, and be clear overhead
       if (deltaTop < 0.26 || deltaTop > 2.15) continue;
@@ -780,8 +811,24 @@ export class PlayerController {
     return false;
   }
 
+  public cancelSpringboardVisual(): void {
+    this.springboardVisualTime = 0;
+    this.springboardView.cancel();
+  }
+
   public update(dt: number): void {
     const clampedDt = Math.min(0.05, dt);
+    this.springboardVisualTime = Math.max(0, this.springboardVisualTime - clampedDt);
+    if (this.phase !== 'normal') this.cancelSpringboardVisual();
+    else this.springboardView.update(clampedDt);
+    if (this.jumpFromGround) {
+      this.springboardTime += clampedDt;
+      if (!this.keys.has('Space')) this.springboardArmed = false;
+      if (this.springboardTime > SPRINGBOARD_LIFETIME || this.phase !== 'normal') {
+        this.springboardArmed = false;
+        this.jumpFromGround = false;
+      }
+    }
 
     if (this.impactFlash > 0) {
       this.impactFlash = Math.max(0, this.impactFlash - clampedDt * 3.8);
@@ -1111,6 +1158,10 @@ export class PlayerController {
 
     // Jump execution (supports Slide-Jump boost, coyote time & input buffering!)
     if (this.jumpBufferTimer > 0 && this.coyoteTimer > 0) {
+      this.jumpFromGround = this.grounded;
+      this.springboardArmed = this.jumpFromGround && this.keys.has('Space');
+      this.springboardStartY = this.position.y;
+      this.springboardTime = 0;
       this.velocity.y = JUMP_VELOCITY;
       if (this.isSliding) {
         // Slide-jump preserves forward momentum cleanly!
@@ -1251,6 +1302,38 @@ export class PlayerController {
     this.syncCamera(clampedDt, activeSquatOffset);
   }
 
+  /** A held initial jump may rebound once, and only from a real low support. */
+  private canSpringboard(c: AABBCollider, x: number, z: number): boolean {
+    const rise = c.topY - this.springboardStartY;
+    if (!this.springboardArmed || !this.keys.has('Space') || this.phase !== 'normal' ||
+        !this.hasJumpedInAir || this.isCrouching || this.isSliding ||
+        rise < SPRINGBOARD_MIN_HEIGHT || rise > SPRINGBOARD_MAX_HEIGHT + 1e-6 ||
+        Math.hypot(this.velocity.x, this.velocity.z) < SPRINGBOARD_MIN_SPEED) return false;
+    // The centre of the foot must be on the support (not merely graze it),
+    // and the player must fit on top with some room for the upward impulse.
+    if (x < c.minX || x > c.maxX || z < c.minZ || z > c.maxZ) return false;
+    if (this.world.getOverheadCeilingLimitY(x, c.topY, z) < c.topY + STAND_PLAYER_HEIGHT + 0.35) return false;
+    return this.isShelfTopClear(x, z, c.topY, c);
+  }
+
+  private launchSpringboard(c: AABBCollider): void {
+    this.springboardArmed = false; // no repeated bouncing while Space stays down
+    this.jumpFromGround = false;
+    this.position.y = c.topY;
+    this.velocity.y = SPRINGBOARD_JUMP_VELOCITY;
+    this.grounded = false;
+    this.coyoteTimer = 0;
+    this.jumpBufferTimer = 0;
+    this.fallPeakY = c.topY;
+    this.currentSurface = c.surface;
+    if (this.coopSharedWorldMode) this.onSharedShelfTouch?.(c);
+    else this.world.tryTriggerShelfTip(c);
+    this.springboardVisualTime = SPRINGBOARD_ANIMATION_DURATION;
+    this.springboardView.play();
+    this.audio.playSpringboard(c.surface);
+    this.onLocalActionSfx?.('springboard', c.surface);
+  }
+
   private moveAndCollide(dt: number, suppressNormalLandSfx = false): void {
     // Apply environmental drift to the actual collision sweep, including jumps
     // and wallruns, without accumulating an artificial permanent velocity.
@@ -1305,6 +1388,20 @@ export class PlayerController {
       const distSq = dx * dx + dz * dz;
 
       if (distSq < PLAYER_RADIUS * PLAYER_RADIUS) {
+        // On approach, let a foot plant on a low top instead of first hitting
+        // its vertical face. Only snap the tiny final overlap, never a gap.
+        if (!this.grounded && this.velocity.y > 0 && this.position.y <= c.topY + 0.03 &&
+            c.topY - this.position.y <= SPRINGBOARD_MAX_HEIGHT && distSq > 1e-6) {
+          const dist = Math.sqrt(distSq), nx = dx / dist, nz = dz / dist;
+          const inward = -(this.velocity.x * nx + this.velocity.z * nz);
+          const footX = Math.max(c.minX + 0.001, Math.min(c.maxX - 0.001, this.position.x));
+          const footZ = Math.max(c.minZ + 0.001, Math.min(c.maxZ - 0.001, this.position.z));
+          if (inward > 1 && this.canSpringboard(c, footX, footZ)) {
+            this.position.x = footX; this.position.z = footZ;
+            this.launchSpringboard(c);
+            return;
+          }
+        }
         if (distSq > 1e-6) {
           const dist = Math.sqrt(distSq);
           const overlap = PLAYER_RADIUS - dist;
@@ -1395,6 +1492,14 @@ export class PlayerController {
     }
 
     if (landedCollider !== null) {
+      if (!wasGrounded && !suppressNormalLandSfx &&
+          this.canSpringboard(landedCollider, this.position.x, this.position.z)) {
+        this.launchSpringboard(landedCollider);
+        return;
+      }
+      this.springboardArmed = false;
+      this.jumpFromGround = false;
+      if (!wasGrounded) this.cancelSpringboardVisual();
       this.position.y = THREE.MathUtils.lerp(
         this.position.y,
         highestSupportY,
@@ -1469,6 +1574,7 @@ export class PlayerController {
   private triggerFatalFallDeath(dropMeters: number): void {
     if (this.phase === 'dead_blackout') return;
     this.phase = 'dead_blackout';
+    this.cancelSpringboardVisual();
     this.onPlayerDeath?.();
     this.deathTimer = 0;
     this.impactFlash = 1.0;

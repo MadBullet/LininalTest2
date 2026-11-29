@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import * as THREE from 'three';
 import { MajorCollapse, COLLAPSE_BLOCK_SECONDS, COLLAPSE_WARNING_SECONDS } from '../src/world/MajorCollapse';
 import { WorldGenerator } from '../src/world/WorldGenerator';
+import { architectureCell } from '../src/world/BlockArchitecture';
 
 const anchor = { x: 30, y: 0, z: -30, tier: 0 };
 const nearby = [{ x: 30, y: 0, z: -30 }];
@@ -77,7 +78,12 @@ test('collapse modifies world collision and ceiling holes, then restores geometr
   });
   const world = new WorldGenerator(new THREE.Scene(), textures as never, 1337) as any;
   const candidate = Array.from(world.chunks.values()).flatMap((chunk: any) => chunk.colliders)
-    .find((c: any) => c.cellKey && !c.cellKey.startsWith('0:0:')) as any;
+    .find((c: any) => {
+      if (!c.cellKey || c.cellKey.startsWith('0:0:')) return false;
+      const [tier, gx, gz] = c.cellKey.split(':').map(Number);
+      // The collapse removes shelf bodies, not the floor beneath them.
+      return architectureCell(gx, gz, tier, 1337).shelves.some(s => s.keyed);
+    }) as any;
   assert.ok(candidate);
   const [tier] = candidate.cellKey.split(':').map(Number);
   const x = (candidate.minX + candidate.maxX) / 2, z = (candidate.minZ + candidate.maxZ) / 2;

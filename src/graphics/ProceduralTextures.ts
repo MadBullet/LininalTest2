@@ -3,12 +3,12 @@ import { mulberry32 } from '../utils/noise';
 
 export interface LibraryTextureSet {
   shelfMap: THREE.CanvasTexture;
-  shelfAlpha: THREE.CanvasTexture;
+  shelfHeight: THREE.CanvasTexture;
   shelfNormal: THREE.CanvasTexture;
   shelfRoughness: THREE.CanvasTexture;
 
   desolationShelfMap: THREE.CanvasTexture;
-  desolationShelfAlpha: THREE.CanvasTexture;
+  desolationShelfHeight: THREE.CanvasTexture;
   desolationShelfNormal: THREE.CanvasTexture;
   desolationShelfRoughness: THREE.CanvasTexture;
 
@@ -386,17 +386,6 @@ export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
   }
 
   addOrganicGrain(sCtx, W, H, 10, 42);
-  // The height atlas already distinguishes books and boards from the empty
-  // back of each compartment. Convert it into a cutout mask so the gap shows
-  // the space beyond, rather than painting an opaque dark rectangle.
-  const [shelfAlphaC, alphaCtx] = makeCanvas(W, H);
-  const heightPixels = shCtx.getImageData(0, 0, W, H).data;
-  const mask = alphaCtx.createImageData(W, H);
-  for (let i = 0; i < heightPixels.length; i += 4) {
-    const v = heightPixels[i] > 24 ? 255 : 0;
-    mask.data[i] = v; mask.data[i + 1] = v; mask.data[i + 2] = v; mask.data[i + 3] = 255;
-  }
-  alphaCtx.putImageData(mask, 0, 0);
   const shelfNormalC = heightCanvasToNormalCanvas(shelfHeightC, 2.6);
 
   // ---------------------------------------------------------------------------
@@ -611,16 +600,6 @@ export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
   }
 
   addOrganicGrain(dsCtx, W, H, 13, 719);
-  // As with wood, the height atlas distinguishes empty cubbies from books,
-  // shelves and sand. Retain those objects while making the gaps transparent.
-  const [dShelfAlphaC, dAlphaCtx] = makeCanvas(W, H);
-  const dPixels = dshCtx.getImageData(0, 0, W, H).data;
-  const dMask = dAlphaCtx.createImageData(W, H);
-  for (let i = 0; i < dPixels.length; i += 4) {
-    const v = dPixels[i] > 24 ? 255 : 0;
-    dMask.data[i] = v; dMask.data[i + 1] = v; dMask.data[i + 2] = v; dMask.data[i + 3] = 255;
-  }
-  dAlphaCtx.putImageData(dMask, 0, 0);
   const dShelfNormalC = heightCanvasToNormalCanvas(dShelfHeightC, 2.9);
 
   // ---------------------------------------------------------------------------
@@ -1123,12 +1102,12 @@ export function createLibraryTextures(maxAnisotropy = 8): LibraryTextureSet {
 
   return {
     shelfMap: toRepeatableTexture(shelfC, true, aniso),
-    shelfAlpha: toRepeatableTexture(shelfAlphaC, false, aniso),
+    shelfHeight: toRepeatableTexture(shelfHeightC, false, aniso),
     shelfNormal: toRepeatableTexture(shelfNormalC, false, aniso),
     shelfRoughness: toRepeatableTexture(shelfRoughC, false, aniso),
 
     desolationShelfMap: toRepeatableTexture(dShelfC, true, aniso),
-    desolationShelfAlpha: toRepeatableTexture(dShelfAlphaC, false, aniso),
+    desolationShelfHeight: toRepeatableTexture(dShelfHeightC, false, aniso),
     desolationShelfNormal: toRepeatableTexture(dShelfNormalC, false, aniso),
     desolationShelfRoughness: toRepeatableTexture(dShelfRoughC, false, aniso),
 

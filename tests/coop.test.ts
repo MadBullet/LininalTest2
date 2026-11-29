@@ -81,11 +81,16 @@ test('web relay creates rooms on request, relays player state, and transfers the
     await host.next('peer_joined');
     await guest.next('peer_joined');
 
-    guest.send({ type: 'state', x: 12, y: 3, z: -4, playing: true, eyeTrial: true });
+    guest.send({ type: 'state', x: 12, y: 3, z: -4, playing: true, eyeTrial: true, anim: 'springboard' });
     const state = await host.next('peer_state');
     assert.equal(state.x, 12);
     assert.equal(state.id, guestRoom.playerId);
     assert.equal(state.eyeTrial, true);
+    assert.equal(state.anim, 'springboard');
+    guest.send({ type: 'sfx', kind: 'springboard', surface: 'concrete', x: 12, y: 3, z: -4 });
+    const springSfx = await host.next('peer_sfx');
+    assert.equal(springSfx.kind, 'springboard');
+    assert.equal(springSfx.surface, 'concrete');
     const late = await open();
     await late.next('welcome');
     late.send({ type: 'join_room', roomCode: room.roomCode, name: 'Late' });

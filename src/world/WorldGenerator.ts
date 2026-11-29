@@ -5,12 +5,13 @@ import { SurfaceMaterial } from '../audio/AudioEngine';
 import { PLAQUE_LORE_ENTRIES } from './PlaqueLore';
 import { FallingShelfPhysics, FallingShelfSnapshot, StaticBox } from './FallingShelfPhysics';
 import { CollapseArea, CollapseEvent, COLLAPSE_AREA_RADIUS, COLLAPSE_WARNING_SECONDS, COLLAPSE_BLOCK_SECONDS } from './MajorCollapse';
-import { archiveVoidLedge, atriumBalconyHeight, atriumBridge, isArchiveVoid, isAtriumBlock, isAtriumVoid, isDistrictBoundaryCell, isProgressionGap, isStairBlock, isStairShaftCell, megastructureCell, megastructureCeilingHeight, megastructureFloorY, mezzanineHeight, stairCatwalk, stairGallery, stairRingIndex, STRUCTURE_BLOCK } from './MegastructureLayout';
+import { architectureCell, itemFloorHeight, CELL_PITCH } from './BlockArchitecture';
 import type { EyeTrialStage } from './EyeTrialStage';
 import { isRecordShelf, type RecordSite } from './RecordPlayerDirector';
 import { isEchoShelf, type EchoSite } from './EchoShelfDirector';
+import { isYellowShelf } from './YellowAnomaly';
 
-export const GRID_PITCH = 2.10;       // 1.10m shelf width + 1.00m chasm = 2.10m
+export const GRID_PITCH = CELL_PITCH;
 export const SHELF_WIDTH = 1.10;      // Walkable width of bookshelf roof
 export const GAP_WIDTH = 1.00;        // Exact 1.00m chasm between shelves
 export const CEILING_Y = 16.8;        // Spacious raised coffered ceiling
@@ -19,33 +20,17 @@ export const TIER_BOTTOM_OFFSET = -13.2; // Meets lower tier's ceiling: t*30 - 1
 export const UPPER_TIER_BOTTOM_Y = TIER_BOTTOM_OFFSET;
 export const ABYSS_DEPTH = 38.0;
 
-/** A bounded, turning spine, assembled per row so chunks agree at seams. */
-export function mainRouteRow(gz: number, tier: number, seed: number): { minX: number; maxX: number; forwardX: number } | null {
-  if (!Number.isSafeInteger(gz) || gz > -1) return null;
-  const n = -gz - 1;
-  const section = Math.floor(n / 7);
-  const center = (index: number): number => {
-    if (index <= 0) return 0;
-    const sign = index % 2 ? 1 : -1;
-    return sign * (2 + Math.floor(hash3i(index, tier, 913, seed + 12379) * 3));
-  };
-  const current = center(section);
-  const previous = n % 7 === 0 ? center(section - 1) : current;
-  return { minX: Math.min(current, previous), maxX: Math.max(current, previous), forwardX: current };
-}
-
-export function isMainRouteCell(gx: number, gz: number, tier: number, seed: number): boolean {
-  const row = mainRouteRow(gz, tier, seed);
-  return Boolean(row && gx >= row.minX && gx <= row.maxX);
-}
-
 const CHUNK_CELLS = 8;                // 16.8m x 16.8m per chunk
-const ACTIVE_RADIUS = 6;              // 13x13 real chunks (~109m radius — ZERO fake horizon mirages!)
-const WELL_BLOCK = 40;                // Rare macro-spacing (84m) for hidden inter-tier rifts
-const BREACH_HALF_WORLD = 1.95 * GRID_PITCH; // Narrow 4.1m half-width irregular ceiling rift
+const ACTIVE_RADIUS = 4;              // 9×9 streamed chunks in each of three vertical bands
 
 export function getTierIndexAtY(y: number): number {
   return Math.floor((y - TIER_BOTTOM_OFFSET) / TIER_STRIDE);
+}
+
+/** Band owning the stacked architecture at a given height. This differs from
+ * the legacy nearest-base tier used for floor-bound events and entrance logic. */
+export function getArchitectureBandAtY(y: number): number {
+  return Math.floor(y / TIER_STRIDE);
 }
 
 export function getTierBaseY(tier: number): number {
@@ -94,6 +79,10 @@ export interface AABBCollider {
   slidePushX?: number;
   slidePushZ?: number;
   dynamicShelf?: boolean;
+  /** Visible railing member, with a matching physical box. */
+  railing?: boolean;
+  arch?: boolean;
+  bridgePlank?: boolean;
 }
 
 export interface SharedShelfState {
@@ -143,32 +132,10 @@ export interface AcousticEnvironmentSample {
   enclosure: number;
 }
 
-interface CellInfo {
-  exists: boolean;
-  topY: number;
-  axis: 'Z' | 'X';
-  sector: SectorKind;
-  isConcrete: boolean;
-  desolationFactor: number;
-  hasSandCap: boolean;
-  hasSandStream: boolean;
-  hasIntertwinedTendril: boolean;
-  tiltX: number;
-  tiltZ: number;
-  connectPosZ: boolean;
-  connectPosX: boolean;
-  bridgePosXTargetY?: number;
-  reachesCeiling: boolean;
-  hasLamp: boolean;
-  lampUnstable: boolean;
-  hasBookStack: boolean;
-  scatteredPages: number;
-  plaqueVariant: number;
-}
-
 interface ShelfBoxSpec {
   cellKey?: string;
   slab?: boolean;
+  structuralCore?: boolean;
   x: number;
   y: number;
   z: number;
@@ -192,7 +159,7 @@ interface ChunkData {
   colliders: AABBCollider[];
   shelfBoxes: ShelfBoxSpec[];
   bridgeParts: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number }>;
-  bridgeSupports: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number }>;
+  bridgeSupports: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number; rotX?: number; rotZ?: number }>;
   anomalyChambers: AnomalyChamberInstance[];
   sandDrifts: Array<{
     x: number;
@@ -245,7 +212,6 @@ export class WorldGenerator {
   private sectorOffsetX = 0;
   private sectorOffsetZ = 0;
   private isAlternateAbyssRealm = false;
-  private readonly experimentalMegastructure: boolean;
   private trialStage: EyeTrialStage | null = null;
   private worldObjects: THREE.Object3D[] = [];
   private trialVisibility = new Map<THREE.Object3D, boolean>();
@@ -357,11 +323,10 @@ export class WorldGenerator {
     uCameraPos: { value: new THREE.Vector3() },
   };
 
-  constructor(scene: THREE.Scene, textures: LibraryTextureSet, seed = 1337, options: { experimentalMegastructure?: boolean } = {}) {
+  constructor(scene: THREE.Scene, textures: LibraryTextureSet, seed = 1337, _options: { experimentalMegastructure?: boolean; verticalLibrary?: boolean } = {}) {
     this.scene = scene;
     this.textures = textures;
     this.worldSeed = seed;
-    this.experimentalMegastructure = options.experimentalMegastructure === true;
     const existingSceneObjects = new Set(scene.children);
 
     this.loadSavedNotes();
@@ -402,7 +367,6 @@ export class WorldGenerator {
   }
 
   public isEyeTrialActive(): boolean { return this.trialStage !== null; }
-  public isRoomMegastructure(): boolean { return this.experimentalMegastructure; }
 
   public getSeed(): number {
     return this.worldSeed;
@@ -456,7 +420,10 @@ export class WorldGenerator {
   }
 
   public getDesolationFactorAtWorldPos(wx: number, wy: number, wz: number): number {
-    const tier = getTierIndexAtY(wy);
+    // Geometry and biome lighting must use the same 30m bands. The older
+    // nearest-base tier switches at +16.8m and selected a different biome
+    // halfway through a six-level architectural band.
+    const tier = getArchitectureBandAtY(wy);
     const gx = Math.round(wx / GRID_PITCH);
     const gz = Math.round(wz / GRID_PITCH);
     const [offX, offZ] = this.getTierSectorOffsets(tier);
@@ -574,170 +541,11 @@ export class WorldGenerator {
     return [this.sectorOffsetX + tier * 117, this.sectorOffsetZ - tier * 89];
   }
 
-  private getDreamArchetype(): number {
-    const cycleIdx = Math.max(0, Math.round((this.worldSeed - 1337) / 7919));
-    return cycleIdx % 5;
-  }
-
-  private getSpiralWellForBlock(mx: number, mz: number, tier: number): [number, number] | null {
-    if (
-      !this.isAlternateAbyssRealm &&
-      mx === 0 &&
-      (mz === 0 || mz === -1) &&
-      (tier === 0 || tier === -1)
-    ) {
-      return null;
-    }
-
-    const seedParity = Math.floor(hash2i(this.worldSeed, 97, this.worldSeed) * 2);
-    if (((mx + mz + tier + seedParity) & 1) !== 0) {
-      return null;
-    }
-
-    if (hash3i(mx, tier, mz, this.worldSeed + 6151) > 0.52) {
-      return null;
-    }
-
-    const jx = -11 + Math.floor(hash3i(mx, tier, mz, this.worldSeed + 7103) * 23);
-    const jz = -11 + Math.floor(hash3i(mx, tier, mz, this.worldSeed + 7919) * 23);
-    const cx = mx * WELL_BLOCK + jx;
-    const cz = mz * WELL_BLOCK + jz;
-
-    // Leave the through-route clear of vertical rifts on every tier.
-    if (Math.abs(cx) <= 12 && cz <= 6) return null;
-    if (!this.isAlternateAbyssRealm && (tier === 0 || tier === -1) && Math.hypot(cx, cz) < 20) {
-      return null;
-    }
-    return [cx, cz];
-  }
-
-  private orientRiftDelta(
-    dx: number,
-    dz: number,
-    rx: number,
-    rz: number,
-    tier: number
-  ): [number, number] {
-    const flipX = hash3i(rx, tier, rz, this.worldSeed + 3301) >= 0.5 ? -1 : 1;
-    const flipZ = hash3i(rx, tier, rz, this.worldSeed + 3917) >= 0.5 ? -1 : 1;
-    const swap = hash3i(rx, tier, rz, this.worldSeed + 4409) >= 0.5;
-    const sx = dx * flipX;
-    const sz = dz * flipZ;
-    return swap ? [sz, sx] : [sx, sz];
-  }
-
-  private findNearbyWellCenter(gx: number, gz: number, tier: number): [number, number] | null {
-    const baseMX = Math.round(gx / WELL_BLOCK);
-    const baseMZ = Math.round(gz / WELL_BLOCK);
-    for (let dmx = -1; dmx <= 1; dmx++) {
-      for (let dmz = -1; dmz <= 1; dmz++) {
-        const c = this.getSpiralWellForBlock(baseMX + dmx, baseMZ + dmz, tier);
-        if (c && Math.abs(gx - c[0]) <= 3 && Math.abs(gz - c[1]) <= 3) {
-          return c;
-        }
-      }
-    }
-    return null;
-  }
-
   public isPointInCeilingHole(wx: number, wz: number, tier: number): boolean {
-    for (const area of this.collapseAreas) {
-      if (tier <= area.tier && tier >= area.tier - 2 &&
-          Math.abs(wx - area.x) < COLLAPSE_AREA_RADIUS && Math.abs(wz - area.z) < COLLAPSE_AREA_RADIUS) return true;
-    }
-    const gx = Math.round(wx / GRID_PITCH);
-    const gz = Math.round(wz / GRID_PITCH);
-    const well = this.findNearbyWellCenter(gx, gz, tier);
-    if (!well) return false;
-    const centerWX = well[0] * GRID_PITCH;
-    const centerWZ = well[1] * GRID_PITCH;
-    return (
-      Math.abs(wx - centerWX) < BREACH_HALF_WORLD - 0.12 &&
-      Math.abs(wz - centerWZ) < BREACH_HALF_WORLD - 0.12
-    );
+    return this.collapseAreas.some(area => tier <= area.tier && tier >= area.tier - 2 &&
+      Math.abs(wx - area.x) < COLLAPSE_AREA_RADIUS && Math.abs(wz - area.z) < COLLAPSE_AREA_RADIUS);
   }
 
-  /**
-   * Deterministic 5x5 Enclosed Shelf Sanctum / Anomaly Chamber helper!
-   * Spawns enclosed rooms made of towering shelves with narrow doorways and an interior anomaly.
-   */
-  private getChamberSpecAtCell(
-    sgx: number,
-    sgz: number,
-    rawGX: number,
-    rawGZ: number,
-    tier: number
-  ): {
-    centerGX: number;
-    centerGZ: number;
-    dx: number;
-    dz: number;
-    floorY: number;
-    roofY: number;
-    doorAlongZ: boolean;
-    kind: 'vortex' | 'upward_ash' | 'sanctum';
-    isConcrete: boolean;
-  } | null {
-    const BLOCK = 24;
-    const cSGX = Math.round(sgx / BLOCK) * BLOCK;
-    const cSGZ = Math.round(sgz / BLOCK) * BLOCK;
-    const dx = sgx - cSGX;
-    const dz = sgz - cSGZ;
-    if (Math.abs(dx) > 3 || Math.abs(dz) > 3) return null;
-
-    const [offX, offZ] = this.getTierSectorOffsets(tier);
-    const centerGX = cSGX - offX;
-    const centerGZ = cSGZ - offZ;
-
-    // Enclosed roofs and walls must not cut across the guaranteed forward route.
-    if (Math.abs(centerGX) <= 10 && centerGZ <= 5) return null;
-    // Keep immediate entrance balcony & inter-tier rift shafts clear
-    if (tier === 0 && !this.isAlternateAbyssRealm && Math.hypot(centerGX, centerGZ - 1) < 55) {
-      return null;
-    }
-    if (this.findNearbyWellCenter(centerGX, centerGZ, tier) || this.findNearbyWellCenter(centerGX, centerGZ, tier - 1)) {
-      return null;
-    }
-
-    const tierSeed = this.getTierSeed(tier);
-    const spawnRoll = hash2i(cSGX, cSGZ, tierSeed + 6101);
-    // Previously 54% of eligible blocks contained a chamber. Keep the same
-    // deterministic hash, but make encounters approximately three times rarer.
-    if (spawnRoll < 0.82) return null;
-
-    const yBase = getTierBaseY(tier);
-    const rawFloor = Math.round((-2.8 + hash2i(cSGX, cSGZ, tierSeed + 6133) * 4.8) / 0.72) * 0.72;
-    const floorY = yBase + rawFloor;
-    const roofY = floorY + 6.4;
-    const doorAlongZ = hash2i(cSGX, cSGZ, tierSeed + 6151) > 0.5;
-    const desol = this.computeDesolationFactor(cSGX, cSGZ, centerGX, centerGZ, tierSeed, tier === 0);
-    const isConcrete = desol >= 0.48;
-
-    const kindRoll = hash2i(cSGX, cSGZ, tierSeed + 6173);
-    const kind: 'vortex' | 'upward_ash' | 'sanctum' = isConcrete
-      ? kindRoll > 0.42
-        ? 'upward_ash'
-        : 'vortex'
-      : kindRoll < 0.45
-      ? 'vortex'
-      : kindRoll < 0.76
-      ? 'sanctum'
-      : 'upward_ash';
-
-    return {
-      centerGX,
-      centerGZ,
-      dx,
-      dz,
-      floorY,
-      roofY,
-      doorAlongZ,
-      kind,
-      isConcrete,
-    };
-  }
-
-  /** Nearest actual overhead collider, not a synthetic tier-wide ceiling. */
   public getOverheadCeilingLimitY(wx: number, feetY: number, wz: number): number {
     const colliders = this.overheadBuf;
     this.queryNearbyColliders(wx, wz, colliders, 0.35);
@@ -770,69 +578,13 @@ export class WorldGenerator {
   }
 
   public getSectorAtWorldPos(wx: number, wz: number, wy = 0): SectorKind {
-    const tier = getTierIndexAtY(wy);
-    const gx = Math.round(wx / GRID_PITCH);
-    const gz = Math.round(wz / GRID_PITCH);
-    if (this.experimentalMegastructure) {
-      if (tier === 0 && !this.isAlternateAbyssRealm && Math.abs(gx) <= 3 && gz >= -2 && gz <= 4) return 'threshold';
-      if (isStairBlock(Math.floor(gx / STRUCTURE_BLOCK), Math.floor(gz / STRUCTURE_BLOCK))) return 'abyssal_well';
-      const desol = this.getDesolationFactorAtWorldPos(wx, wy, wz);
-      return desol >= 0.72 ? 'desolation_zone' : desol >= 0.24 ? 'intertwined_rift' : 'dense_stacks';
-    }
-    const [offX, offZ] = this.getTierSectorOffsets(tier);
-    const ch = this.getChamberSpecAtCell(gx + offX, gz + offZ, gx, gz, tier);
-    if (ch && Math.abs(ch.dx) <= 2 && Math.abs(ch.dz) <= 2) {
-      return 'anomaly_chamber';
-    }
-    return this.classifySectorWithSeed(
-      gx + offX,
-      gz + offZ,
-      gx,
-      gz,
-      this.getTierSeed(tier),
-      tier === 0
-    );
+    if (Math.abs(wx) < 7 && Math.abs(wz) < 10 && Math.abs(wy)<5 && !this.isAlternateAbyssRealm) return 'threshold';
+    const concrete = this.getDesolationFactorAtWorldPos(wx, wy, wz);
+    return concrete >= 0.72 ? 'desolation_zone' : concrete >= 0.24 ? 'intertwined_rift' : 'dense_stacks';
   }
 
   public getLowerSectorAtWorldPos(wx: number, wz: number): SectorKind {
     return this.getSectorAtWorldPos(wx, wz, -TIER_STRIDE);
-  }
-
-  private classifySectorWithSeed(
-    sgx: number,
-    sgz: number,
-    rawGX: number,
-    rawGZ: number,
-    seed: number,
-    allowThreshold: boolean
-  ): SectorKind {
-    if (allowThreshold && !this.isAlternateAbyssRealm && Math.abs(rawGX) <= 3 && rawGZ >= -2 && rawGZ <= 4) {
-      return 'threshold';
-    }
-
-    const desol = this.computeDesolationFactor(sgx, sgz, rawGX, rawGZ, seed, allowThreshold);
-    if (desol >= 0.72) {
-      return 'desolation_zone';
-    }
-    if (desol >= 0.24) {
-      return 'intertwined_rift';
-    }
-
-    const n1 = fbm2D(sgx * 0.032 + 11.3, sgz * 0.032 - 7.1, seed + 401, 3);
-    const n2 = fbm2D(sgx * 0.028 - 23.7, sgz * 0.028 + 19.4, seed + 809, 3);
-
-    const wellCellX = Math.round(sgx / 22) * 22;
-    const wellCellZ = Math.round(sgz / 22) * 22;
-    const wellHash = hash2i(wellCellX, wellCellZ, seed + 1901);
-    const distToWell = Math.hypot(sgx - wellCellX, sgz - wellCellZ);
-    if (wellHash > 0.64 && distToWell < 7.8) {
-      return 'abyssal_well';
-    }
-
-    if (n1 > 0.62) return 'dense_stacks';
-    if (n1 < 0.36) return 'sunken_ruin';
-    if (n2 > 0.61) return 'ceiling_gallery';
-    return n2 < 0.42 ? 'sunken_ruin' : 'dense_stacks';
   }
 
   public switchRealm(
@@ -971,13 +723,14 @@ export class WorldGenerator {
     this.scene.add(this.entranceGroup);
   }
 
-  private configureShelfMaterialShader(mat: THREE.MeshStandardMaterial, capRgb: string): void {
+  private configureShelfMaterialShader(mat: THREE.MeshStandardMaterial, capRgb: string, heightMap: THREE.Texture): void {
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uFogNearColor = this.fogUniforms.uFogNearColor;
       shader.uniforms.uFogHorizonColor = this.fogUniforms.uFogHorizonColor;
       shader.uniforms.uFogAbyssColor = this.fogUniforms.uFogAbyssColor;
       shader.uniforms.uFogDensity = this.fogUniforms.uFogDensity;
       shader.uniforms.uCameraPos = this.fogUniforms.uCameraPos;
+      shader.uniforms.uShelfHeight = { value: heightMap };
 
       shader.vertexShader = shader.vertexShader
         .replace(
@@ -986,7 +739,8 @@ export class WorldGenerator {
            attribute vec4 aInstanceMeta;
            varying vec3 vWorldPosShelf;
            varying vec4 vInstanceMeta;
-           varying float vIsCapFace;`
+           varying float vIsCapFace;
+           varying vec3 vShelfFaceNormal;`
         )
         .replace(
           '#include <worldpos_vertex>',
@@ -999,22 +753,26 @@ export class WorldGenerator {
            vWorldPosShelf = wpShelf.xyz;
            vInstanceMeta = aInstanceMeta;
            vIsCapFace = abs(normal.y) > 0.5 ? 1.0 : 0.0;
+           vec3 shelfFace = normal;
+           #ifdef USE_INSTANCING
+             shelfFace = mat3(instanceMatrix) * shelfFace;
+           #endif
+           vShelfFaceNormal = normalize(mat3(modelMatrix) * shelfFace);
 
            float horizC = abs(normal.x) > 0.5 ? wpShelf.z : wpShelf.x;
            vec2 sUV = abs(normal.y) > 0.5
              ? wpShelf.xz * 0.35
              : vec2(
                  horizC * 0.303 + aInstanceMeta.y,
-                 (aInstanceMeta.x - wpShelf.y) * 0.3472
+                 // Canvas textures run bottom-to-top in UV space: increasing
+                 // world height must increase V so books rest on the boards.
+                 (wpShelf.y - aInstanceMeta.x) * 0.3472
                );
            #ifdef USE_MAP
              vMapUv = sUV;
            #endif
            #ifdef USE_NORMALMAP
              vNormalMapUv = sUV;
-           #endif
-           #ifdef USE_ALPHAMAP
-             vAlphaMapUv = sUV;
            #endif
            #ifdef USE_ROUGHNESSMAP
              vRoughnessMapUv = sUV;
@@ -1032,11 +790,37 @@ export class WorldGenerator {
            uniform vec3 uCameraPos;
            varying vec3 vWorldPosShelf;
            varying vec4 vInstanceMeta;
-           varying float vIsCapFace;`
+           varying float vIsCapFace;
+           varying vec3 vShelfFaceNormal;
+           uniform sampler2D uShelfHeight;`
         )
         .replace(
           '#include <map_fragment>',
-          `#include <map_fragment>
+          `// Trace a short ray into the height atlas: the back of each bay,
+           // books and the projecting front boards occupy different depths.
+           // It is a visual relief approximation; the shelf itself remains solid.
+           vec2 shelfUV = vMapUv;
+           float viewDistance = length(uCameraPos - vWorldPosShelf);
+           if (vIsCapFace < 0.5 && viewDistance < 14.0) {
+             vec3 viewWorld = normalize(uCameraPos - vWorldPosShelf);
+             vec3 face = normalize(vShelfFaceNormal);
+             float facing = max(abs(dot(viewWorld, face)), 0.28);
+             vec2 sideways = abs(face.x) > abs(face.z)
+               ? vec2(viewWorld.z * 0.303, viewWorld.y * 0.3472)
+               : vec2(viewWorld.x * 0.303, viewWorld.y * 0.3472);
+             vec2 ray = clamp(sideways / facing, vec2(-1.8), vec2(1.8)) * 0.18;
+             ray *= 1.0 - smoothstep(9.0, 14.0, viewDistance);
+             float depth = 0.0;
+             for (int stepIndex = 0; stepIndex < 8; stepIndex++) {
+               float surfaceDepth = 1.0 - texture2D(uShelfHeight, shelfUV).r;
+               if (depth >= surfaceDepth) break;
+               depth += 0.125;
+               shelfUV = vMapUv - ray * depth;
+             }
+           }
+           #ifdef USE_MAP
+             diffuseColor *= texture2D(map, shelfUV);
+           #endif
            if (vIsCapFace > 0.5) {
              diffuseColor.rgb = vec3(${capRgb});
            }
@@ -1046,12 +830,8 @@ export class WorldGenerator {
            float chasmDepthAO = clamp(1.0 - max(0.0, localDepth - 3.5) * 0.015, 0.42, 1.0);
            diffuseColor.rgb *= nearTopAO * chasmDepthAO;`
         )
-        .replace(
-          '#include <alphamap_fragment>',
-          `#ifdef USE_ALPHAMAP
-             if (vIsCapFace < 0.5) diffuseColor.a *= texture2D(alphaMap, vAlphaMapUv).g;
-           #endif`
-        )
+        .replace('#include <normal_fragment_maps>', THREE.ShaderChunk.normal_fragment_maps.replace(/vNormalMapUv/g, 'shelfUV'))
+        .replace('#include <roughnessmap_fragment>', THREE.ShaderChunk.roughnessmap_fragment.replace(/vRoughnessMapUv/g, 'shelfUV'))
         .replace(
           '#include <fog_fragment>',
           `float distS = length(vWorldPosShelf - uCameraPos);
@@ -1089,42 +869,17 @@ export class WorldGenerator {
     // -------------------------------------------------------------------------
     const shelfMat = new THREE.MeshStandardMaterial({
       map: this.textures.shelfMap,
-      alphaMap: this.textures.shelfAlpha,
-      alphaTest: 0.5,
       normalMap: this.textures.shelfNormal,
       normalScale: new THREE.Vector2(1.45, 1.45),
       roughnessMap: this.textures.shelfRoughness,
       roughness: 0.88,
       metalness: 0.03,
     });
-    this.configureShelfMaterialShader(shelfMat, '0.085, 0.058, 0.038');
+    this.configureShelfMaterialShader(shelfMat, '0.085, 0.058, 0.038', this.textures.shelfHeight);
 
     this.shelfBodyInst = new THREE.InstancedMesh(unitBox, shelfMat, MAX_SHELVES);
     this.shelfBodyInst.castShadow = true;
     this.shelfBodyInst.receiveShadow = true;
-    // Shadow depth uses the same cutouts and world UVs as the visible shelves.
-    const shelfDepth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, alphaMap: this.textures.shelfAlpha, alphaTest: 0.5 });
-    shelfDepth.onBeforeCompile = shader => {
-      shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', '#include <common>\nattribute vec4 aInstanceMeta; varying float vShelfCap;')
-        .replace('#include <project_vertex>', `#include <project_vertex>
-          vec4 shelfWorld = vec4(transformed, 1.0);
-          #ifdef USE_INSTANCING
-            shelfWorld = instanceMatrix * shelfWorld;
-          #endif
-          shelfWorld = modelMatrix * shelfWorld;
-          vShelfCap = abs(normal.y) > 0.5 ? 1.0 : 0.0;
-          float horiz = abs(normal.x) > 0.5 ? shelfWorld.z : shelfWorld.x;
-          #ifdef USE_ALPHAMAP
-            vAlphaMapUv = vec2(horiz * 0.303 + aInstanceMeta.y, (aInstanceMeta.x - shelfWorld.y) * 0.3472);
-          #endif`);
-      shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', '#include <common>\nvarying float vShelfCap;')
-        .replace('#include <alphamap_fragment>', `#ifdef USE_ALPHAMAP
-          if (vShelfCap < 0.5) diffuseColor.a *= texture2D(alphaMap, vAlphaMapUv).g;
-        #endif`);
-    };
-    this.shelfBodyInst.customDepthMaterial = shelfDepth;
     this.shelfBodyInst.frustumCulled = false;
     this.shelfBodyInst.count = 0;
     this.shelfInstanceMetaAttr = new THREE.InstancedBufferAttribute(
@@ -1144,7 +899,7 @@ export class WorldGenerator {
       color: new THREE.Color('#a68767'),
     });
     this.applyWorldPlanarShader(topWoodMat, 0.55);
-    this.woodSlabInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), topWoodMat, 56000);
+    this.woodSlabInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), topWoodMat, 90000);
     this.woodSlabInst.castShadow = true;
     this.woodSlabInst.receiveShadow = true;
     this.woodSlabInst.frustumCulled = false;
@@ -1161,7 +916,7 @@ export class WorldGenerator {
     this.scene.add(this.bridgePartsInst);
     const ironMat = new THREE.MeshStandardMaterial({ color: '#514b43', metalness: 0.72, roughness: 0.7 });
     this.applyAtmosphericFogShader(ironMat);
-    this.bridgeSupportsInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), ironMat, 14000);
+    this.bridgeSupportsInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), ironMat, 45000);
     this.bridgeSupportsInst.castShadow = true;
     this.bridgeSupportsInst.receiveShadow = true;
     this.bridgeSupportsInst.frustumCulled = false;
@@ -1200,24 +955,17 @@ export class WorldGenerator {
     const desolBodyGeo = new THREE.BoxGeometry(1, 1, 1);
     const desolShelfMat = new THREE.MeshStandardMaterial({
       map: this.textures.desolationShelfMap,
-      alphaMap: this.textures.desolationShelfAlpha,
-      alphaTest: 0.5,
       normalMap: this.textures.desolationShelfNormal,
       normalScale: new THREE.Vector2(1.65, 1.65),
       roughnessMap: this.textures.desolationShelfRoughness,
       roughness: 0.93,
       metalness: 0.02,
     });
-    this.configureShelfMaterialShader(desolShelfMat, '0.16, 0.16, 0.15');
+    this.configureShelfMaterialShader(desolShelfMat, '0.16, 0.16, 0.15', this.textures.desolationShelfHeight);
 
     this.desolShelfBodyInst = new THREE.InstancedMesh(desolBodyGeo, desolShelfMat, MAX_DESOL_SHELVES);
     this.desolShelfBodyInst.castShadow = true;
     this.desolShelfBodyInst.receiveShadow = true;
-    const desolDepth = shelfDepth.clone();
-    desolDepth.alphaMap = this.textures.desolationShelfAlpha;
-    // Material.clone does not copy shader hooks.
-    desolDepth.onBeforeCompile = shelfDepth.onBeforeCompile;
-    this.desolShelfBodyInst.customDepthMaterial = desolDepth;
     this.desolShelfBodyInst.frustumCulled = false;
     this.desolShelfBodyInst.count = 0;
     this.desolInstanceMetaAttr = new THREE.InstancedBufferAttribute(
@@ -1237,7 +985,7 @@ export class WorldGenerator {
       color: new THREE.Color('#9e9c96'),
     });
     this.applyWorldPlanarShader(concreteTopMat, 0.36);
-    this.concreteSlabInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), concreteTopMat, 34000);
+    this.concreteSlabInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), concreteTopMat, 90000);
     this.concreteSlabInst.castShadow = true;
     this.concreteSlabInst.receiveShadow = true;
     this.concreteSlabInst.frustumCulled = false;
@@ -1648,1377 +1396,177 @@ export class WorldGenerator {
     }
   }
 
-  /**
-   * Computes procedural cell info at `(gx, gz)` on ANY vertical `tier ∈ ℤ`, including:
-   *  - Hidden Inter-Tier Rifts (`tier <-> tier + 1`) with just slightly more staggered ledges (`~2.2m..2.45m` climbable jumps!)
-   *  - Intertwined Frontier & Concrete Desolation Zone (`Зона опустения`)!
-   */
-  private sampleCellRaw(gx: number, gz: number, tier = 0): CellInfo {
-    const tierSeed = this.getTierSeed(tier);
-    const yBaseOffset = getTierBaseY(tier);
-    const tierCeilY = getTierCeilingY(tier);
-    const [offX, offZ] = this.getTierSectorOffsets(tier);
-    const sgx = gx + offX;
-    const sgz = gz + offZ;
-    const desolationFactor = this.computeDesolationFactor(sgx, sgz, gx, gz, tierSeed, tier === 0);
-    const sector = this.classifySectorWithSeed(sgx, sgz, gx, gz, tierSeed, tier === 0);
-
-    // Intertwined dithering: in the border zone (0.22..0.78), wooden & concrete stacks interweave organically!
-    const interweaveRoll = hash2i(sgx * 3 + 7, sgz * 3 - 11, tierSeed + 4721);
-    const isConcrete =
-      desolationFactor >= 0.78 ||
-      (desolationFactor >= 0.22 && desolationFactor > 0.22 + interweaveRoll * 0.54);
-
-    const empty: CellInfo = {
-      exists: false,
-      topY: -999999,
-      axis: 'Z',
-      sector,
-      isConcrete,
-      desolationFactor,
-      hasSandCap: false,
-      hasSandStream: false,
-      hasIntertwinedTendril: false,
-      tiltX: 0,
-      tiltZ: 0,
-      connectPosZ: false,
-      connectPosX: false,
-      reachesCeiling: false,
-      hasLamp: false,
-      lampUnstable: false,
-      hasBookStack: false,
-      scatteredPages: 0,
-      plaqueVariant: -1,
+  /** Rasterize a cell of the 3D feature plan into its owning stream chunk. */
+  private appendArchitectureCell(chunk: ChunkData, gx: number, gz: number, tier: number): void {
+    const plan=architectureCell(gx,gz,tier,this.worldSeed),wx=gx*GRID_PITCH,wz=gz*GRID_PITCH,base=tier*TIER_STRIDE;
+    const concrete=this.getDesolationFactorAtWorldPos(wx,base,wz)>0.55;
+    const key=`${tier}:${gx}:${gz}`,half=GRID_PITCH/2;
+    const rand=(salt:number)=>hash3i(gx,tier,gz,this.worldSeed+Math.round(salt));
+    const addSlab=(x:number,z:number,sx:number,sz:number,top:number,thickness:number,cellKey?:string,stone=false)=>{
+      const materialConcrete=concrete||stone;
+      chunk.shelfBoxes.push({slab:true,cellKey,x,y:top-thickness/2,z,sx,sy:thickness,sz,topY:top,
+        tiltX:0,tiltZ:0,seedU:0,tint:.9,hasCornice:false,isConcrete:materialConcrete});
+      chunk.colliders.push({minX:x-sx/2,maxX:x+sx/2,minZ:z-sz/2,maxZ:z+sz/2,
+        minY:top-thickness,topY:top,surface:materialConcrete?'concrete':'wood',cellKey,canTip:false,isConcrete:materialConcrete});
     };
-
-    // The through-route turns across the grid instead of drawing a straight
-    // runway from the balcony. Adjacent generated cells still form branches.
-    if (isMainRouteCell(gx, gz, tier, this.worldSeed)) {
-      const along = -gz - 1;
-      return {
-        ...empty,
-        exists: true,
-        topY: yBaseOffset + 2.16 * Math.sin(along / 28),
-        axis: 'Z',
-        isConcrete,
-        hasSandCap: false,
-      };
-    }
-
-    // -------------------------------------------------------------------------
-    // A. HIDDEN INTER-TIER RIFT: ASYMMETRIC PARKOUR CHIMNEY (`tier` -> `tier + 1`)
-    //    Rare, concealed behind monolith stacks, with JUST enough extra ledges
-    //    (~2.2m .. 2.45m vertical spacing from surrounding floor) to be reliably climbable!
-    // -------------------------------------------------------------------------
-    const upWell = this.findNearbyWellCenter(gx, gz, tier);
-    if (upWell) {
-      const [ux, uz] = this.orientRiftDelta(
-        gx - upWell[0],
-        gz - upWell[1],
-        upWell[0],
-        upWell[1],
-        tier
-      );
-      const hTilt = hash2i(gx, gz, tierSeed + 613) - 0.5;
-
-      // Towering floor-to-ceiling monoliths on 3 sides conceal the rift & provide wallrun walls!
-      if (
-        (ux === -2 && uz >= -1 && uz <= 1) ||
-        (ux === 2 && (uz === 0 || uz === -1)) ||
-        (uz === -2 && (ux === -1 || ux === 1))
-      ) {
-        return {
-          ...empty,
-          exists: true,
-          topY: tierCeilY,
-          axis: Math.abs(ux) === 2 ? 'Z' : 'X',
-          reachesCeiling: true,
-        };
-      }
-
-      // Open vertical rift core (drop shaft / parkour jump space)
-      if ((ux === 0 && (uz === 0 || uz === -1)) || (ux === -1 && uz === 2)) {
-        return empty;
-      }
-
-      // Subtle staggered ledges starting right from surrounding sunken floor (-4.2m) up to +19.4m!
-      // Every step is +2.1m .. +2.45m vertically (no staircase look, 100% climbable via jump + mantle / wallrun!)
-      let riftRelY: number | null = null;
-      let axis: 'X' | 'Z' = 'Z';
-      let hasDimLamp = false;
-
-      if (ux === 2 && uz === 3) {
-        riftRelY = -4.2;
-        axis = 'Z';
-      } else if (ux === 1 && uz === 3) {
-        riftRelY = -1.8;
-        axis = 'X';
-      } else if (ux === 0 && uz === 3) {
-        riftRelY = 0.6;
-        axis = 'X';
-      } else if (ux === -1 && uz === 3) {
-        riftRelY = 3.0;
-        axis = 'Z';
-      } else if (ux === 0 && uz === 2) {
-        riftRelY = 5.4;
-        axis = 'X';
-      } else if (ux === 1 && uz === 2) {
-        riftRelY = 7.7;
-        axis = 'Z';
-        hasDimLamp = true;
-      } else if (ux === 1 && uz === 1) {
-        riftRelY = 10.1;
-        axis = 'Z';
-      } else if (ux === 0 && uz === 1) {
-        riftRelY = 12.4;
-        axis = 'X';
-      } else if (ux === -1 && uz === 1) {
-        riftRelY = 14.7;
-        axis = 'X';
-      } else if (ux === -1 && uz === 0) {
-        riftRelY = 17.0;
-        axis = 'Z';
-        hasDimLamp = true;
-      } else if (ux === 1 && uz === 0) {
-        riftRelY = 19.3; // Emerges cleanly into upper tier's sunken fault (= nextTierBase - 10.7m -> -8.4m -> -6.0m)!
-        axis = 'Z';
-      }
-
-      if (riftRelY !== null) {
-        return {
-          ...empty,
-          exists: true,
-          topY: yBaseOffset + riftRelY,
-          axis,
-          tiltX: hTilt * 0.016,
-          tiltZ: -hTilt * 0.014,
-          hasLamp: hasDimLamp,
-          lampUnstable: true,
-          hasSandCap: isConcrete && hash2i(gx, gz, tierSeed + 619) > 0.45,
-          scatteredPages: !isConcrete && ux === 1 && uz === 2 ? 2 : 0,
-        };
-      }
-    }
-
-    // -------------------------------------------------------------------------
-    // B. SUNKEN FAULT EMERGENCE FROM `tier - 1` INTO `tier`
-    // -------------------------------------------------------------------------
-    const downWell = this.findNearbyWellCenter(gx, gz, tier - 1);
-    if (downWell) {
-      const [ux, uz] = this.orientRiftDelta(
-        gx - downWell[0],
-        gz - downWell[1],
-        downWell[0],
-        downWell[1],
-        tier - 1
-      );
-      const hTilt = hash2i(gx, gz, tierSeed + 877) - 0.5;
-
-      if (Math.abs(ux) <= 1 && Math.abs(uz) <= 1) {
-        return empty;
-      }
-
-      if (ux === 1 && uz === -2) {
-        return {
-          ...empty,
-          exists: true,
-          topY: yBaseOffset - 8.5,
-          axis: 'Z',
-          tiltX: hTilt * 0.018,
-          tiltZ: hTilt * 0.014,
-          hasSandCap: isConcrete,
-          scatteredPages: isConcrete ? 0 : 1,
-        };
-      }
-      if ((ux === 2 && uz === -1) || (ux === 0 && uz === -2)) {
-        return {
-          ...empty,
-          exists: true,
-          topY: yBaseOffset - 6.2,
-          axis: 'X',
-          tiltX: -hTilt * 0.015,
-          hasLamp: ux === 2 && uz === -1,
-          lampUnstable: true,
-        };
-      }
-      if (ux === -1 && uz === -2) {
-        return {
-          ...empty,
-          exists: true,
-          topY: yBaseOffset - 4.0,
-          axis: 'X',
-        };
-      }
-    }
-
-    // -------------------------------------------------------------------------
-    // C. SEED-MUTATING DREAM ENTRANCE ("threshold")
-    // -------------------------------------------------------------------------
-    if (tier === 0 && !this.isAlternateAbyssRealm) {
-      if (Math.abs(gx) <= 2 && gz >= 0 && gz <= 2) {
-        return empty; // Stone Balcony
-      }
-
-      if (Math.abs(gx) <= 5 && gz === 3) {
-        return { ...empty, exists: true, isConcrete: false, topY: tierCeilY, axis: 'X', reachesCeiling: true };
-      }
-
-      if ((Math.abs(gx) === 3 || Math.abs(gx) === 4) && gz >= 0 && gz <= 2) {
-        return { ...empty, exists: true, isConcrete: false, topY: tierCeilY, axis: 'Z', reachesCeiling: true };
-      }
-
-      if (Math.abs(gx) <= 4 && gz <= -1 && gz >= -10) {
-        const archetype = this.getDreamArchetype();
-        const distForward = -gz;
-        const absX = Math.abs(gx);
-        const hCell = hash2i(gx, gz, tierSeed + 71);
-        const hAlt = hash2i(gx + 19, gz - 13, tierSeed + 193);
-
-        if (archetype === 0) {
-          if (gx === 0 && distForward >= 7 && distForward <= 9) return empty;
-          if (absX === 2 && distForward === 6) return empty;
-          const axis: 'Z' | 'X' = distForward === 5 || distForward === 10 ? 'X' : 'Z';
-          let topY =
-            absX <= 1
-              ? -0.22 - (distForward - 1) * 0.44 - (absX === 0 ? 0.14 : 0)
-              : Math.min(CEILING_Y - 5.2, (absX - 1) * 2.1 + 2.8) - distForward * 0.68;
-          topY = Math.round(topY / 0.36) * 0.36;
-          return {
-            ...empty,
-            exists: true,
-            isConcrete: false,
-            topY,
-            axis,
-            hasLamp: (gx === -3 && gz === -3) || (gx === 2 && gz === -5) || (gx === -1 && gz === -7),
-            lampUnstable: gx === 2 && gz === -5,
-            hasBookStack: absX <= 2 && hCell > 0.82,
-            scatteredPages: distForward <= 4 && absX <= 2 ? 2 : 0,
-            plaqueVariant: gx === 1 && gz === -4 ? 0 : -1,
-          };
-        }
-
-        if (archetype === 1) {
-          if (absX <= 1 && distForward >= 2 && distForward <= 8) return empty;
-          if (gx === 0 && distForward === 1) return empty;
-          if (absX === 3 && distForward % 3 === 0) {
-            return { ...empty, exists: true, isConcrete: false, topY: tierCeilY, axis: 'Z', reachesCeiling: true };
-          }
-          const axis: 'Z' | 'X' = distForward === 9 ? 'X' : 'Z';
-          const wave = (hCell - 0.5) * 1.4;
-          const topY =
-            distForward === 1
-              ? -0.36 + (gx > 0 ? 0.36 : 0)
-              : Math.round((-0.5 - distForward * 0.25 + wave) / 0.36) * 0.36;
-          return {
-            ...empty,
-            exists: true,
-            isConcrete: false,
-            topY,
-            axis,
-            hasLamp: absX === 2 && (distForward === 2 || distForward === 6 || distForward === 9),
-            lampUnstable: hAlt > 0.7,
-            hasBookStack: hCell > 0.78,
-            plaqueVariant: absX === 2 && distForward === 4 ? Math.abs(tierSeed) % 4 : -1,
-          };
-        }
-
-        if (archetype === 2) {
-          if (distForward >= 3 && hCell < 0.22 && absX !== 1) return empty;
-          const axis: 'Z' | 'X' = distForward % 2 === 0 ? 'X' : 'Z';
-          const climbY =
-            distForward === 1
-              ? 0.36 + (absX === 0 ? 0.36 : 0)
-              : Math.min(CEILING_Y - 5.4, 0.4 + distForward * 0.82 + (hAlt - 0.4) * 1.2 - absX * 0.35);
-          const topY = Math.round(climbY / 0.36) * 0.36;
-          return {
-            ...empty,
-            exists: true,
-            isConcrete: false,
-            topY,
-            axis,
-            hasLamp: hCell > 0.82,
-            lampUnstable: false,
-            hasBookStack: hAlt > 0.80,
-            scatteredPages: hCell < 0.35 ? 1 : 0,
-            plaqueVariant: gx === 0 && distForward === 3 ? (Math.abs(tierSeed) + 1) % 4 : -1,
-          };
-        }
-
-        if (archetype === 3) {
-          if (distForward === 1 && absX <= 1) {
-            return {
-              ...empty,
-              exists: true,
-              isConcrete: false,
-              topY: gx === 0 ? 0.0 : -0.36,
-              axis: 'X',
-              hasLamp: gx === -1,
-            };
-          }
-          if (
-            (distForward === 3 && (gx === -1 || gx === 2)) ||
-            (distForward === 5 && (gx === 0 || gx === -3)) ||
-            (distForward === 7 && (gx === 1 || gx === -2)) ||
-            (distForward === 9 && absX === 2)
-          ) {
-            return { ...empty, exists: true, isConcrete: false, topY: tierCeilY, axis: 'Z', reachesCeiling: true };
-          }
-          if (hCell < 0.28) return empty;
-          const topY = Math.round((-1.1 + hAlt * 3.4 - distForward * 0.28) / 0.36) * 0.36;
-          return {
-            ...empty,
-            exists: true,
-            isConcrete: false,
-            topY,
-            axis: hCell > 0.5 ? 'Z' : 'X',
-            hasLamp: hCell > 0.84,
-            lampUnstable: hAlt > 0.8,
-            hasBookStack: hCell > 0.72 && hCell <= 0.84,
-          };
-        }
-
-        if (distForward === 1) {
-          if (gx === -1 || gx === 1) {
-            return {
-              ...empty,
-              exists: true,
-              isConcrete: false,
-              topY: gx < 0 ? -0.72 : 0.0,
-              axis: 'Z',
-              tiltX: (hCell - 0.5) * 0.02,
-              tiltZ: (hAlt - 0.5) * 0.02,
-              scatteredPages: 2,
-            };
-          }
-          return empty;
-        }
-        if (hCell < 0.36) return empty;
-        const ruinY = Math.round((-1.8 - distForward * 0.42 + (hAlt - 0.35) * 3.6) / 0.36) * 0.36;
-        return {
-          ...empty,
-          exists: true,
-          isConcrete: false,
-          topY: ruinY,
-          axis: hAlt > 0.5 ? 'X' : 'Z',
-          tiltX: (hCell - 0.5) * 0.022,
-          tiltZ: (hAlt - 0.5) * 0.022,
-          hasLamp: hCell > 0.83,
-          lampUnstable: true,
-          hasBookStack: hAlt > 0.76,
-          scatteredPages: hCell > 0.65 ? 2 : 0,
-          plaqueVariant: distForward === 4 && absX <= 2 && hCell > 0.75 ? (Math.abs(tierSeed) + 2) % 4 : -1,
-        };
-      }
-    }
-
-    // -------------------------------------------------------------------------
-    // C2. ENCLOSED SHELF SANCTUMS / ANOMALY CHAMBERS («ЗАМКНУТАЯ КАМЕРА АНОМАЛИИ»)
-    // -------------------------------------------------------------------------
-    const ch = this.getChamberSpecAtCell(sgx, sgz, gx, gz, tier);
-    if (ch) {
-      const { dx, dz, floorY, roofY, doorAlongZ, isConcrete: chConc } = ch;
-
-      // Exterior stepping-stone porches right outside the 2 doorways (|dx|===3 or |dz|===3)
-      if (Math.abs(dx) === 3 || Math.abs(dz) === 3) {
-        const isPorch =
-          (doorAlongZ && dx === 0 && Math.abs(dz) === 3) ||
-          (!doorAlongZ && dz === 0 && Math.abs(dx) === 3);
-        if (isPorch) {
-          return {
-            ...empty,
-            exists: true,
-            sector: 'anomaly_chamber',
-            isConcrete: chConc,
-            topY: floorY - 0.36,
-            axis: doorAlongZ ? 'Z' : 'X',
-            hasLamp: true,
-            lampUnstable: true,
-          };
-        }
-      } else {
-        // Inside 5x5 chamber footprint (|dx| <= 2 && |dz| <= 2)
-        const isPerimeter = Math.abs(dx) === 2 || Math.abs(dz) === 2;
-        const isDoorway =
-          (doorAlongZ && dx === 0 && Math.abs(dz) === 2) ||
-          (!doorAlongZ && dz === 0 && Math.abs(dx) === 2);
-
-        if (isPerimeter && !isDoorway) {
-          // Tall solid enclosing bookcase / concrete wall rising all the way to chamber roof!
-          return {
-            ...empty,
-            exists: true,
-            sector: 'anomaly_chamber',
-            isConcrete: chConc,
-            topY: roofY,
-            axis: Math.abs(dx) === 2 ? 'Z' : 'X',
-            hasSandCap: chConc,
-            reachesCeiling: false,
-          };
-        }
-
-        // Interior 3x3 courtyard + open doorway threshold -> flat walkable floor!
-        const isCenter = dx === 0 && dz === 0;
-        const isNoteSpot = (doorAlongZ && dx === 1 && dz === 0) || (!doorAlongZ && dx === 0 && dz === 1);
-        return {
-          ...empty,
-          exists: true,
-          sector: 'anomaly_chamber',
-          isConcrete: chConc,
-          topY: floorY,
-          axis: 'Z',
-          hasSandCap: chConc && !isCenter,
-          hasSandStream: ch.kind === 'upward_ash' && isCenter,
-          hasLamp: Math.abs(dx) === 1 && Math.abs(dz) === 1 && ch.kind === 'sanctum',
-          lampUnstable: true,
-          hasBookStack: Math.abs(dx) === 1 && dz === 0 && !isNoteSpot,
-          scatteredPages: isCenter ? 3 : 1,
-          plaqueVariant: isNoteSpot ? 2 : -1,
-        };
-      }
-    }
-
-    // -------------------------------------------------------------------------
-    // D. CONCRETE DESOLATION ZONE («ЗОНА ОПУСТЕНИЯ») & INTERTWINED FRONTIER!
-    //    Ancient collapsed topology: wide empty chasms, narrow wallrun concrete fins,
-    //    tilted sunken monoliths, dead lamps, and parkour-only crossings!
-    // -------------------------------------------------------------------------
-    const macroX = Math.floor(sgx / 6);
-    const macroZ = Math.floor(sgz / 6);
-    const macroHash = hash2i(macroX, macroZ, tierSeed + 101);
-    const cellHash = hash2i(sgx, sgz, tierSeed + 303);
-
-    const localX = ((sgx % 6) + 6) % 6;
-    const localZ = ((sgz % 6) + 6) % 6;
-    const isArteryBorder = localX === 0 || localZ === 0;
-
-    if (sector === 'desolation_zone' || (sector === 'intertwined_rift' && isConcrete)) {
-      const isDeepDesolation = sector === 'desolation_zone';
-      const localX10 = ((sgx % 10) + 10) % 10;
-      const localZ10 = ((sgz % 10) + 10) % 10;
-      const ruinBlockX = Math.floor(sgx / 10);
-      const ruinBlockZ = Math.floor(sgz / 10);
-      const ruinHash = hash2i(ruinBlockX, ruinBlockZ, tierSeed + 2909);
-
-      // 1) Tall Cracked Concrete Wallrun Curtain Fins bordering wide chasms!
-      //    Players must sprint + horizontal-wallrun along these concrete fins to cross 6–8m voids!
-      const isWallrunFinZ =
-        isDeepDesolation &&
-        localX10 === 0 &&
-        localZ10 >= 2 &&
-        localZ10 <= 7 &&
-        ruinHash > 0.34;
-      const isWallrunFinX =
-        isDeepDesolation &&
-        localZ10 === 0 &&
-        localX10 >= 2 &&
-        localX10 <= 7 &&
-        ruinHash <= 0.66;
-
-      if (isWallrunFinZ || isWallrunFinX) {
-        return {
-          ...empty,
-          exists: true,
-          topY: tierCeilY,
-          axis: isWallrunFinZ ? 'Z' : 'X',
-          sector,
-          isConcrete: true,
-          desolationFactor,
-          reachesCeiling: true,
-        };
-      }
-
-      // 2) Vast collapsed chasms & sunken voids (~50% empty in deep Desolation!)
-      //    Clears wide spaces right beside wallrun fins AND carves large eroded craters.
-      if (isDeepDesolation) {
-        const besideFinVoid =
-          (localX10 === 1 || localX10 === 9) && localZ10 >= 2 && localZ10 <= 7 && ruinHash > 0.34;
-        const centerCrater =
-          localX10 >= 3 && localX10 <= 7 && localZ10 >= 3 && localZ10 <= 7 && cellHash < 0.64;
-        const erosionNoise = fbm2D(sgx * 0.095 - 14.2, sgz * 0.095 + 9.7, tierSeed + 3701, 2);
-
-        if (besideFinVoid || centerCrater || erosionNoise < 0.43 || cellHash < 0.34) {
-          return empty;
-        }
-      } else {
-        // Intertwined frontier: moderately fractured (more gaps than archive, transitioning to desolation)
-        if (!isArteryBorder && cellHash < 0.28) {
-          return empty;
-        }
-      }
-
-      const axis: 'Z' | 'X' =
-        localZ10 === 0 ? 'X' : localX10 === 0 ? 'Z' : ruinHash < 0.5 ? 'Z' : 'X';
-
-      const slabWave = fbm2D(sgx * 0.042, sgz * 0.042, tierSeed + 1505, 3);
-      const stepJitter = fbm2D(sgx * 0.14, sgz * 0.14, tierSeed + 1707, 2);
-
-      // Sharper vertical parkour elevation steps in abandoned concrete ruins
-      let rawY = -6.8 + slabWave * 11.2 + (stepJitter - 0.5) * 5.2;
-      let reachesCeiling = false;
-
-      if (localX10 === 5 && localZ10 === 5 && cellHash > 0.84) {
-        rawY = CEILING_Y;
-        reachesCeiling = true;
-      } else {
-        rawY = Math.round(rawY / 0.72) * 0.72;
-        rawY = Math.max(-11.2, Math.min(CEILING_Y - 5.2, rawY));
-      }
-
-      // Visibly crooked, sunken, centuries-abandoned concrete lean!
-      const tiltMag = isDeepDesolation ? 0.115 : 0.045;
-      const tiltX = reachesCeiling ? 0 : (hash2i(sgx, sgz, 2451) - 0.5) * tiltMag;
-      const tiltZ = reachesCeiling ? 0 : (hash2i(sgx, sgz, 2783) - 0.5) * tiltMag;
-
-      // Almost all lamps in Desolation died ages ago — only rare dying sputtering cold lamps remain!
-      const hasLamp = !reachesCeiling && cellHash > (isDeepDesolation ? 0.968 : 0.925);
-      const hasSandCap = !reachesCeiling && hash2i(sgx, sgz, tierSeed + 3391) > 0.26;
-      const hasSandStream =
-        !reachesCeiling && desolationFactor > 0.52 && hash2i(sgx, sgz, tierSeed + 3911) > 0.915;
-      const hasIntertwinedTendril =
-        !reachesCeiling &&
-        ((desolationFactor >= 0.18 && desolationFactor <= 0.86 && hash2i(sgx, sgz, tierSeed + 4111) > 0.56) ||
-          (isDeepDesolation && hash2i(sgx, sgz, tierSeed + 4129) > 0.82));
-
-      const noteRoll = hash2i(sgx, sgz, tierSeed + 4889);
-      const plaqueVariant = !reachesCeiling && !hasLamp && noteRoll > 0.925 ? 2 : -1;
-
-      return {
-        exists: true,
-        topY: yBaseOffset + rawY,
-        axis,
-        sector,
-        isConcrete: true,
-        desolationFactor,
-        hasSandCap,
-        hasSandStream,
-        hasIntertwinedTendril,
-        tiltX,
-        tiltZ,
-        connectPosZ: false,
-        connectPosX: false,
-        reachesCeiling,
-        hasLamp,
-        lampUnstable: true,
-        hasBookStack: !reachesCeiling && !hasLamp && cellHash > 0.74 && cellHash <= 0.90,
-        scatteredPages: !reachesCeiling && cellHash > 0.82 ? 1 : 0,
-        plaqueVariant,
-      };
-    }
-
-    // -------------------------------------------------------------------------
-    // E. ENDLESS WOODEN ARCHIVE HALLS (with gnarled root tendrils near the border!)
-    // -------------------------------------------------------------------------
-    if (sector === 'abyssal_well') {
-      const wellCellX = Math.round(sgx / 22) * 22;
-      const wellCellZ = Math.round(sgz / 22) * 22;
-      const dxW = sgx - wellCellX;
-      const dzW = sgz - wellCellZ;
-      const distW = Math.hypot(dxW, dzW);
-
-      if (distW < 4.2) {
-        return empty;
-      }
-
-      const axis: 'Z' | 'X' = Math.abs(dxW) > Math.abs(dzW) ? 'Z' : 'X';
-      const ringHeight = -9.6 + (distW - 4.2) * 1.85;
-      const localTopY = Math.max(-10.8, Math.min(5.04, Math.round(ringHeight / 0.72) * 0.72));
-      return {
-        ...empty,
-        exists: true,
-        isConcrete: false,
-        topY: yBaseOffset + localTopY,
-        axis,
-        hasLamp: cellHash > 0.85,
-        lampUnstable: cellHash > 0.95,
-        hasBookStack: cellHash > 0.78 && cellHash <= 0.85,
-        plaqueVariant: distW >= 5.0 && distW < 6.0 && cellHash > 0.92 ? 3 : -1,
-      };
-    }
-
-    if (
-      !isArteryBorder &&
-      sector !== 'dense_stacks' &&
-      macroHash > 0.72 &&
-      localX >= 2 &&
-      localX <= 4 &&
-      localZ >= 2 &&
-      localZ <= 4
-    ) {
-      return empty;
-    }
-    const gapChance = sector === 'sunken_ruin' ? 0.17 : sector === 'dense_stacks' ? 0.08 : 0.12;
-    if (!isArteryBorder && cellHash < gapChance) {
-      return empty;
-    }
-
-    const axis: 'Z' | 'X' =
-      localZ === 0 ? 'X' : localX === 0 ? 'Z' : macroHash < 0.5 ? 'Z' : 'X';
-
-    const basinWave = fbm2D(sgx * 0.042, sgz * 0.042, tierSeed + 505, 3);
-    const detailStep = fbm2D(sgx * 0.12, sgz * 0.12, tierSeed + 707, 2);
-
-    let biomeBias = 0;
-    if (sector === 'ceiling_gallery') {
-      biomeBias = 5.8;
-    } else if (sector === 'dense_stacks') {
-      biomeBias = 2.6;
-    } else if (sector === 'sunken_ruin') {
-      biomeBias = -2.2;
-    }
-
-    const smoothBiasWeight = fbm2D(sgx * 0.032 + 11.3, sgz * 0.032 - 7.1, tierSeed + 401, 2);
-    let rawY =
-      -5.8 + basinWave * 9.6 + (detailStep - 0.5) * 3.8 + biomeBias * (0.55 + smoothBiasWeight * 0.65);
-
-    let reachesCeiling = false;
-    if (!isArteryBorder && sector === 'dense_stacks' && localX === 3 && cellHash > 0.68) {
-      rawY = CEILING_Y;
-      reachesCeiling = true;
-    } else if (!isArteryBorder && localX === 3 && localZ === 3 && macroHash < 0.16 && cellHash > 0.65) {
-      rawY = CEILING_Y;
-      reachesCeiling = true;
-    } else {
-      rawY = Math.round(rawY / 0.72) * 0.72;
-      rawY = Math.max(-10.8, Math.min(CEILING_Y - 5.8, rawY));
-    }
-
-    let tiltX = 0;
-    let tiltZ = 0;
-    if ((sector === 'sunken_ruin' || sector === 'intertwined_rift') && !reachesCeiling) {
-      tiltX = (hash2i(sgx, sgz, 1451) - 0.5) * 0.016;
-      tiltZ = (hash2i(sgx, sgz, 1783) - 0.5) * 0.016;
-    }
-
-    const lampThresh = 0.905;
-    const hasLamp = !reachesCeiling && cellHash > lampThresh;
-    const lampUnstable = sector === 'sunken_ruin' || sector === 'intertwined_rift' || cellHash > 0.965;
-    const hasBookStack =
-      !reachesCeiling &&
-      !hasLamp &&
-      cellHash > (sector === 'sunken_ruin' ? 0.72 : 0.81) &&
-      cellHash <= lampThresh;
-    const scatteredPages =
-      !reachesCeiling && sector === 'sunken_ruin' && cellHash > 0.66
-        ? 1 + Math.floor(hash2i(sgx, sgz, 2027) * 2)
-        : !reachesCeiling && cellHash > 0.89
-        ? 1
-        : 0;
-    const plaqueVariant =
-      !reachesCeiling && !hasLamp && cellHash > 0.745 && cellHash <= 0.805
-        ? Math.floor(hash2i(sgx, sgz, tierSeed + 999) * 4)
-        : -1;
-
-    const hasIntertwinedTendril =
-      !reachesCeiling &&
-      desolationFactor >= 0.18 &&
-      desolationFactor <= 0.82 &&
-      hash2i(sgx, sgz, tierSeed + 4111) > 0.64;
-
-    return {
-      exists: true,
-      topY: yBaseOffset + rawY,
-      axis,
-      sector,
-      isConcrete: false,
-      desolationFactor,
-      hasSandCap: desolationFactor > 0.35 && !reachesCeiling && hash2i(sgx, sgz, tierSeed + 4177) > 0.65,
-      hasSandStream: false,
-      hasIntertwinedTendril,
-      tiltX,
-      tiltZ,
-      connectPosZ: false,
-      connectPosX: false,
-      reachesCeiling,
-      hasLamp,
-      lampUnstable,
-      hasBookStack,
-      scatteredPages,
-      plaqueVariant,
+    const rail=(x:number,y:number,z:number,sx:number,sy:number,sz:number)=>{
+      chunk.bridgeSupports.push({x,y,z,sx,sy,sz});
+      chunk.colliders.push({minX:x-sx/2,maxX:x+sx/2,minZ:z-sz/2,maxZ:z+sz/2,minY:y-sy/2,topY:y+sy/2,
+        surface:'wood',canTip:false,railing:true});
     };
-  }
-
-  private getCellWithConnections(gx: number, gz: number, tier = 0): CellInfo {
-    const c = this.sampleCellRaw(gx, gz, tier);
-    if (!c.exists) return c;
-    if (isMainRouteCell(gx, gz, tier, this.worldSeed)) {
-      // Turns are connected side-to-side; one gap on each straight section
-      // needs a jump. Both sides of every gap remain stable and level enough.
-      const n = -gz - 1;
-      c.connectPosX = isMainRouteCell(gx + 1, gz, tier, this.worldSeed);
-      c.connectPosZ = isMainRouteCell(gx, gz + 1, tier, this.worldSeed) && n % 7 !== 4;
-      return c;
-    }
-
-    // Seamless solid floor & walls inside 5x5 Anomaly Chambers!
-    const [offX, offZ] = this.getTierSectorOffsets(tier);
-    const ch = this.getChamberSpecAtCell(gx + offX, gz + offZ, gx, gz, tier);
-    if (ch && Math.abs(ch.dx) <= 2 && Math.abs(ch.dz) <= 2) {
-      const nz = this.sampleCellRaw(gx, gz + 1, tier);
-      const chZ = this.getChamberSpecAtCell(gx + offX, gz + 1 + offZ, gx, gz + 1, tier);
-      if (nz.exists && chZ && Math.abs(chZ.dx) <= 2 && Math.abs(chZ.dz) <= 2 && Math.abs(c.topY - nz.topY) < 0.25) {
-        c.connectPosZ = true;
+    const itemY=(isYellowShelf(key,this.worldSeed)||isRecordShelf(key,this.worldSeed))
+      ? itemFloorHeight(gx,gz,tier,this.worldSeed) : undefined;
+    for(const d of plan.decks) {
+      const top=base+d.y,salt=Math.round(d.y*4);
+      let sx=GRID_PITCH,sz=GRID_PITCH,x=wx,z=wz;
+      if(d.bridge){
+        const span=GRID_PITCH-(d.brokenEdge?0.4:0);
+        if(d.axis==='x'){sx=span;sz=1.76;x-=d.brokenEdge*.2;}else{sz=span;sx=1.76;z-=d.brokenEdge*.2;}
+      } else if(!plan.spawn && !plan.rooms.some(r=>Math.abs(r.y-d.y)<.001) &&
+          !plan.shelves.some(s=>s.y<=d.y+.01&&s.y+s.height>d.y+.01) && !plan.flights.some(f=>Math.abs(f.y-d.y)<.001)) {
+        for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]]) {
+          const n=architectureCell(gx+dx,gz+dz,tier,this.worldSeed);
+          if(n.decks.some(q=>Math.abs(q.y-d.y)<.001)||n.flights.some(f=>Math.abs(f.y-d.y)<.001))continue;
+          const roll=hash3i(gx*7+dx,tier*127+salt,gz*7+dz,this.worldSeed+5369),chip=roll>.28?.15+Math.floor(roll*4)*.13:0;
+          if(dx){sx-=chip;x-=dx*chip/2;}else{sz-=chip;z-=dz*chip/2;}
+        }
       }
-      const nx = this.sampleCellRaw(gx + 1, gz, tier);
-      const chX = this.getChamberSpecAtCell(gx + 1 + offX, gz + offZ, gx + 1, gz, tier);
-      if (nx.exists && chX && Math.abs(chX.dx) <= 2 && Math.abs(chX.dz) <= 2 && Math.abs(c.topY - nx.topY) < 0.25) {
-        c.connectPosX = true;
+      if(!d.bridge)addSlab(x,z,sx,sz,top,.42,itemY!==undefined&&Math.abs(itemY-d.y)<.001?key:undefined);
+      else {
+        if(d.style==='masonry')addSlab(x,z,sx,sz,top,.32,undefined,true);
+        else for(let n=0;n<5;n++) {
+          const offset=(n-2)*(d.axis==='x'?sx:sz)/5,px=x+(d.axis==='x'?offset:0),pz=z+(d.axis==='z'?offset:0);
+          const psx=d.axis==='x'?sx/5-.025:sx,psz=d.axis==='z'?sz/5-.025:sz;
+          chunk.bridgeParts.push({x:px,y:top-.045,z:pz,sx:psx,sy:.09,sz:psz});
+          chunk.colliders.push({minX:px-psx/2,maxX:px+psx/2,minZ:pz-psz/2,maxZ:pz+psz/2,
+            minY:top-.09,topY:top,surface:'wood',canTip:false,bridgePlank:true});
+        }
+        for(const side of [-1,1]) {
+          if(d.style==='rope') {
+            const rx=x+(d.axis==='z'?side*.79:0),rz=z+(d.axis==='x'?side*.79:0);
+            rail(rx,top+.92,rz,d.axis==='x'?sx:.08,.08,d.axis==='z'?sz:.08);
+            if((d.spanIndex??0)%2===0)rail(rx,top+.47,rz,.09,.94,.09);
+          }
+          chunk.bridgeSupports.push({x:x+(d.axis==='z'?side*.70:0),y:top-.18,z:z+(d.axis==='x'?side*.70:0),
+            sx:d.axis==='x'?sx:.10,sy:.16,sz:d.axis==='z'?sz:.10});
+          chunk.bridgeSupports.push({x:x+(d.axis==='z'?side*.70:0),y:top-.50,z:z+(d.axis==='x'?side*.70:0),
+            sx:d.axis==='x'?sx*.86:.08,sy:.09,sz:d.axis==='z'?sz*.86:.08,
+            rotX:d.axis==='z'?.26:0,rotZ:d.axis==='x'?.26:0});
+        }
       }
-      return c;
-    }
-
-    // Keep rift ledges isolated so rifts never turn into staircases!
-    const upWell = this.findNearbyWellCenter(gx, gz, tier);
-    if (upWell && Math.abs(gx - upWell[0]) <= 3 && Math.abs(gz - upWell[1]) <= 3) {
-      return c;
-    }
-    const downWell = this.findNearbyWellCenter(gx, gz, tier - 1);
-    if (downWell && Math.abs(gx - downWell[0]) <= 2 && Math.abs(gz - downWell[1]) <= 2) {
-      return c;
-    }
-
-    // In Concrete Desolation, spans collapsed long ago — almost zero automatic bridges!
-    if (c.sector === 'desolation_zone') {
-      return c;
-    }
-
-    const tierSeed = this.getTierSeed(tier);
-    const minBreakRoll = c.sector === 'intertwined_rift' ? 0.62 : 0.25;
-
-    if (c.axis === 'Z') {
-      const nz = this.sampleCellRaw(gx, gz + 1, tier);
-      const breakHash = hash2i(gx + offX, gz + offZ, tierSeed + 1231);
-      if (nz.exists && nz.axis === 'Z' && Math.abs(c.topY - nz.topY) <= 1.85 && breakHash > minBreakRoll) {
-        c.connectPosZ = true;
+      if(d.bridge && d.style==='masonry' && d.spanIndex!==undefined && d.spanLength && d.spanDirection) {
+        // Each chunk owns one chord of the arch below the real stone deck.
+        const u=d.spanIndex-1,v=d.spanIndex,len=d.spanLength,dir=d.spanDirection,thick=.16;
+        const y1=top-1.9+1.5*Math.sin(Math.PI*u/len),y2=top-1.9+1.5*Math.sin(Math.PI*v/len);
+        const angle=Math.atan2(y2-y1,GRID_PITCH)*dir,length=Math.hypot(GRID_PITCH,y2-y1);
+        const span=Math.abs(Math.cos(angle))*length+Math.abs(Math.sin(angle))*thick,high=Math.abs(Math.sin(angle))*length+Math.abs(Math.cos(angle))*thick;
+        for(const side of [-1,1]){
+          const px=wx+(d.axis==='x'?dir*GRID_PITCH/2:side*.7),pz=wz+(d.axis==='z'?dir*GRID_PITCH/2:side*.7),py=(y1+y2)/2;
+          chunk.bridgeSupports.push({x:px,y:py,z:pz,sx:d.axis==='x'?length:thick,sy:thick,sz:d.axis==='z'?length:thick,
+            rotX:d.axis==='z'?-angle:0,rotZ:d.axis==='x'?angle:0});
+          chunk.colliders.push({minX:px-(d.axis==='x'?span:thick)/2,maxX:px+(d.axis==='x'?span:thick)/2,
+            minZ:pz-(d.axis==='z'?span:thick)/2,maxZ:pz+(d.axis==='z'?span:thick)/2,minY:py-high/2,topY:py+high/2,surface:'concrete',arch:true});
+        }
       }
-    }
-
-    if (c.axis === 'X') {
-      const nx = this.sampleCellRaw(gx + 1, gz, tier);
-      const breakHash = hash2i(gx + offX, gz + offZ, tierSeed + 1619);
-      if (nx.exists && nx.axis === 'X' && Math.abs(c.topY - nx.topY) <= 1.85 && breakHash > minBreakRoll) {
-        c.connectPosX = true;
+      const free=!plan.shelves.some(s=>s.y<=d.y+.01&&s.y+s.height>d.y+.01);
+      if(!d.bridge && !plan.spawn && !plan.flights.some(f=>Math.abs(f.y-d.y)<.001) && free && rand(5211+salt)>.48) {
+        for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]]){
+          const n=architectureCell(gx+dx,gz+dz,tier,this.worldSeed);
+          if(n.decks.some(q=>Math.abs(q.y-d.y)<.001)||n.flights.some(f=>Math.abs(f.y-d.y)<.001))continue;
+          const full=dx?sz:sx,damage=hash3i(gx*7+dx,tier*127+salt,gz*7+dz,this.worldSeed+5393);
+          const length=damage>.72?full*.58:full,shift=damage>.72?(damage>.86?1:-1)*(full-length)/2:0;
+          const ex=x+dx*(sx/2-.06)+(dz?shift:0),ez=z+dz*(sz/2-.06)+(dx?shift:0);
+          rail(ex,top+.95,ez,dx?.08:length,.08,dz?.08:length);
+          for(const side of [-1,1])rail(ex+(dz?side*(length/2-.09):0),top+.49,ez+(dx?side*(length/2-.09):0),.09,.98,.09);
+        }
       }
-    }
-
-    return c;
-  }
-
-  private appendTierCellToChunk(chunk: ChunkData, gx: number, gz: number, tier: number): void {
-    const cell = this.getCellWithConnections(gx, gz, tier);
-    if (!cell.exists) return;
-
-    const wx = gx * GRID_PITCH;
-    const wz = gz * GRID_PITCH;
-    const tierBottomY = getTierBaseY(tier) + TIER_BOTTOM_OFFSET;
-    const tierCeilingY = getTierCeilingY(tier);
-    const tierSeed = this.getTierSeed(tier);
-    const sy = Math.max(6.0, cell.topY - tierBottomY);
-    const cellKey = `${tier}:${gx}:${gz}`;
-
-    const seedU = hash2i(gx, gz, tierSeed + 41) * 5.0;
-    const tint = cell.isConcrete
-      ? 0.82 + hash2i(gx, gz, tierSeed + 83) * 0.28
-      : 0.80 + hash2i(gx, gz, tierSeed + 83) * 0.34;
-
-    const surfaceMat: SurfaceMaterial = cell.hasSandCap && cell.hasSandStream
-      ? 'sand'
-      : cell.isConcrete
-      ? 'concrete'
-      : 'wood';
-
-    // Determine if this standalone shelf borders a chasm and is eligible for the single-shelf tipping event!
-    let canTip = false;
-    let tipDirX = 0;
-    let tipDirZ = 0;
-    let tipRisk = 0;
-    if (
-      !isMainRouteCell(gx, gz, tier, this.worldSeed) &&
-      !cell.reachesCeiling &&
-      !cell.connectPosX &&
-      !cell.connectPosZ &&
-      !cell.hasLamp && !cell.hasBookStack && cell.plaqueVariant < 0 && !cell.hasSandCap &&
-      cell.sector !== 'threshold' &&
-      cell.sector !== 'anomaly_chamber' &&
-      !(tier === 0 && Math.hypot(gx, gz - 2) < 6)
-    ) {
-      const nPosX = this.sampleCellRaw(gx + 1, gz, tier);
-      const nNegX = this.sampleCellRaw(gx - 1, gz, tier);
-      const nPosZ = this.sampleCellRaw(gx, gz + 1, tier);
-      const nNegZ = this.sampleCellRaw(gx, gz - 1, tier);
-
-      if (!nPosX.exists) {
-        canTip = true;
-        tipDirX = 1;
-      } else if (!nNegX.exists) {
-        canTip = true;
-        tipDirX = -1;
-      } else if (!nPosZ.exists) {
-        canTip = true;
-        tipDirZ = 1;
-      } else if (!nNegZ.exists) {
-        canTip = true;
-        tipDirZ = -1;
+      if(!d.bridge&&free&&!plan.spawn&&rand(5231+salt)>.965)
+        chunk.lamps.push({x:wx,y:top,z:wz,intensity:concrete?3.4:4.2,unstable:false,phase:rand(5239+salt)*20,coldConcrete:concrete});
+      if(!d.bridge&&free&&!plan.spawn&&rand(5521+salt)>.994){
+        const count=8+Math.floor(rand(5527+salt)*8);
+        for(let i=0;i<count;i++){
+          const angle=rand(5531+i+salt)*Math.PI*2,radius=rand(5563+i+salt)*.75;
+          chunk.bookStacks.push({x:wx+Math.cos(angle)*radius,y:top+.04+(i%3)*.075,z:wz+Math.sin(angle)*radius,
+            rotY:rand(5591+i)*Math.PI,rotZ:0,scale:.8+rand(5617+i)*.55,colorIdx:concrete?6:Math.floor(rand(5639+i)*6)});
+        }
+        for(let i=0;i<3;i++)chunk.pages.push({x:wx+(rand(5651+i)-.5)*1.6,y:top+.012,z:wz+(rand(5669+i)-.5)*1.6,rotY:rand(5683+i)*Math.PI*2});
       }
-
-      if (canTip) {
-        tipRisk =
-          cell.sector === 'desolation_zone' || cell.sector === 'sunken_ruin'
-            ? 0.14
-            : cell.sector === 'intertwined_rift'
-            ? 0.09
-            : 0.038;
+      // Sand only accumulates beneath a real overhead slab, never as a
+      // free-standing floor decoration. Both objects share a world position.
+      if(concrete&&!d.bridge&&free&&!plan.spawn&&rand(5279+salt)>.994){
+        const upper=plan.decks.filter(q=>!q.bridge&&q.y>d.y+3&&q.y<d.y+11).sort((a,b)=>a.y-b.y)[0];
+        if(upper){
+          const source=base+upper.y-.42;
+          chunk.sandStreams.push({x:wx,y:(top+source)/2,z:wz,width:.42,height:source-top,rotY:0,phase:rand(5281+salt)*10});
+          chunk.sandDrifts.push({x:wx,y:top-.02,z:wz,sx:.84,sy:.26,sz:.84,rotY:0});
+        }
+      }
+      if(!d.bridge&&free&&!plan.spawn&&rand(5261+salt)>.997){
+        const loreIdx=Math.floor(rand(5267+salt)*PLAQUE_INSCRIPTIONS.length)%PLAQUE_INSCRIPTIONS.length;
+        const [codeText,subText]=PLAQUE_INSCRIPTIONS[loreIdx];
+        chunk.plaques.push({noteId:`${this.worldSeed}:${tier}:${gx}:${gz}:${salt}`,loreIdx,x:wx,y:top,z:wz,
+          rotY:rand(5273+salt)*Math.PI*2,variant:concrete?2:loreIdx%this.textures.plaqueMaps.length,codeText,subText});
       }
     }
-
-    chunk.shelfBoxes.push({
-      cellKey,
-      x: wx,
-      y: cell.topY - sy * 0.5,
-      z: wz,
-      sx: SHELF_WIDTH,
-      sy,
-      sz: SHELF_WIDTH,
-      topY: cell.topY,
-      tiltX: cell.tiltX,
-      tiltZ: cell.tiltZ,
-      seedU,
-      tint,
-      hasCornice: !cell.reachesCeiling,
-      isConcrete: cell.isConcrete,
-    });
-
-    chunk.colliders.push({
-      minX: wx - SHELF_WIDTH * 0.5,
-      maxX: wx + SHELF_WIDTH * 0.5,
-      minZ: wz - SHELF_WIDTH * 0.5,
-      maxZ: wz + SHELF_WIDTH * 0.5,
-      minY: tierBottomY,
-      topY: cell.topY,
-      surface: surfaceMat,
-      cellKey,
-      canTip,
-      tipDirX,
-      tipDirZ,
-      isConcrete: cell.isConcrete,
-      tipRisk,
-    });
-
-    // Enclosed Anomaly Chamber roof slab & central anomaly registration!
-    const [offX, offZ] = this.getTierSectorOffsets(tier);
-    const ch = this.getChamberSpecAtCell(gx + offX, gz + offZ, gx, gz, tier);
-    if (ch && Math.abs(ch.dx) <= 2 && Math.abs(ch.dz) <= 2) {
-      // Lintel over doorway + solid roof slab over interior so the room is truly enclosed!
-      const isPerimeterNonDoor =
-        (Math.abs(ch.dx) === 2 || Math.abs(ch.dz) === 2) && cell.topY >= ch.roofY - 0.1;
-      if (!isPerimeterNonDoor) {
-        const roofThick = 0.68;
-        chunk.shelfBoxes.push({
-          x: wx,
-          y: ch.roofY - roofThick * 0.5,
-          z: wz,
-          sx: GRID_PITCH + 0.04,
-          sy: roofThick,
-          sz: GRID_PITCH + 0.04,
-          topY: ch.roofY,
-          tiltX: 0,
-          tiltZ: 0,
-          seedU: seedU + 0.55,
-          tint: tint * 0.92,
-          hasCornice: true,
-          isConcrete: ch.isConcrete,
-        });
-        chunk.colliders.push({
-          minX: wx - GRID_PITCH * 0.5,
-          maxX: wx + GRID_PITCH * 0.5,
-          minZ: wz - GRID_PITCH * 0.5,
-          maxZ: wz + GRID_PITCH * 0.5,
-          minY: ch.roofY - roofThick,
-          topY: ch.roofY,
-          surface: ch.isConcrete ? 'concrete' : 'wood',
-        });
+    for(const room of plan.rooms) {
+      const top=base+room.y;
+      if(!plan.decks.some(d=>Math.abs(d.y-room.y)<.001))continue;
+      if(room.role==='door') {
+        // Physical segmented lintel, in addition to the solid header above it.
+        const ux=room.axis==='x'?0:1,uz=room.axis==='x'?1:0,thick=.15,segments=6;
+        for(let i=0;i<segments;i++){
+          const a=Math.PI-i*Math.PI/segments,b=Math.PI-(i+1)*Math.PI/segments;
+          const p1=.98*Math.cos(a),p2=.98*Math.cos(b),y1=2.65+.88*Math.sin(a),y2=2.65+.88*Math.sin(b);
+          const du=p2-p1,dy=y2-y1,length=Math.hypot(du,dy),angle=Math.atan2(dy,du);
+          const px=wx+ux*(p1+p2)/2,pz=wz+uz*(p1+p2)/2,py=top+(y1+y2)/2;
+          const span=Math.abs(Math.cos(angle))*length+Math.abs(Math.sin(angle))*thick,high=Math.abs(Math.sin(angle))*length+Math.abs(Math.cos(angle))*thick;
+          chunk.bridgeSupports.push({x:px,y:py,z:pz,sx:ux?length:thick,sy:thick,sz:uz?length:thick,rotX:uz?-angle:0,rotZ:ux?angle:0});
+          chunk.colliders.push({minX:px-(ux?span:thick)/2,maxX:px+(ux?span:thick)/2,minZ:pz-(uz?span:thick)/2,maxZ:pz+(uz?span:thick)/2,minY:py-high/2,topY:py+high/2,surface:'wood',arch:true});
+        }
       }
-
-      if (ch.dx === 0 && ch.dz === 0) {
-        // A continuous slab bridges both axes, including the gaps at tile intersections.
-        const floorWidth = GRID_PITCH * 3;
-        chunk.shelfBoxes.push({
-          x: wx, y: ch.floorY - 0.14, z: wz, sx: floorWidth, sy: 0.28, sz: floorWidth,
-          topY: ch.floorY, tiltX: 0, tiltZ: 0, seedU, tint, hasCornice: false, isConcrete: ch.isConcrete,
-        });
-        chunk.colliders.push({
-          minX: wx - floorWidth / 2, maxX: wx + floorWidth / 2,
-          minZ: wz - floorWidth / 2, maxZ: wz + floorWidth / 2,
-          minY: ch.floorY - 0.28, topY: ch.floorY, surface: ch.isConcrete ? "concrete" : "wood",
-        });
-        chunk.anomalyChambers.push({
-          id: `${tier}:${gx}:${gz}`,
-          cx: wx,
-          cy: ch.floorY,
-          cz: wz,
-          roofY: ch.roofY,
-          kind: ch.kind,
-          isConcrete: ch.isConcrete,
-          phase: hash2i(gx, gz, tierSeed + 6199) * Math.PI * 2,
-        });
+      if(room.table && !plan.shelves.some(s=>s.y<=room.y+.01&&s.y+s.height>room.y+.01)){
+        addSlab(wx,wz,1.45,1.05,top+.85,.12);
+        for(const dx of [-.54,.54])for(const dz of [-.36,.36]){
+          chunk.bridgeSupports.push({x:wx+dx,y:top+.36,z:wz+dz,sx:.10,sy:.72,sz:.10});
+          chunk.colliders.push({minX:wx+dx-.05,maxX:wx+dx+.05,minZ:wz+dz-.05,maxZ:wz+dz+.05,minY:top,topY:top+.72,surface:'wood'});
+        }
+        for(let i=0;i<4;i++)chunk.bookStacks.push({x:wx-.24,y:top+.89+i*.075,z:wz,rotY:rand(5429+i)*.5,rotZ:0,scale:.9,colorIdx:concrete?6:Math.floor(rand(5437+i)*6)});
+        chunk.lamps.push({x:wx+.36,y:top+.85,z:wz,intensity:concrete?4.2:5,unstable:false,phase:rand(5441)*20,coldConcrete:concrete});
       }
     }
-
-    if (cell.connectPosZ) {
-      const nz = this.sampleCellRaw(gx, gz + 1, tier);
-      const spanTopY =
-        Math.abs(cell.topY - nz.topY) > 0.45
-          ? (cell.topY + nz.topY) * 0.5
-          : Math.min(cell.topY, nz.topY);
-      const spanSy = Math.max(6.0, spanTopY - tierBottomY);
-      const spanZ = wz + GRID_PITCH * 0.5;
-      const spanConcrete = cell.isConcrete || nz.isConcrete;
-      chunk.shelfBoxes.push({
-        x: wx,
-        y: spanTopY - spanSy * 0.5,
-        z: spanZ,
-        sx: SHELF_WIDTH,
-        sy: spanSy,
-        sz: GAP_WIDTH + 0.02,
-        topY: spanTopY,
-        tiltX: cell.tiltX * 0.5,
-        tiltZ: cell.tiltZ * 0.5,
-        seedU: seedU + 0.33,
-        tint,
-        hasCornice: spanTopY < tierCeilingY - 0.25,
-        isConcrete: spanConcrete,
-      });
-
-      chunk.colliders.push({
-        minX: wx - SHELF_WIDTH * 0.5,
-        maxX: wx + SHELF_WIDTH * 0.5,
-        minZ: spanZ - GAP_WIDTH * 0.5,
-        maxZ: spanZ + GAP_WIDTH * 0.5,
-        minY: tierBottomY,
-        topY: spanTopY,
-        surface: spanConcrete ? (cell.hasSandCap && cell.hasSandStream ? 'sand' : 'concrete') : 'wood',
-      });
-    }
-
-    if (cell.connectPosX || cell.bridgePosXTargetY !== undefined) {
-      const nxCell = this.sampleCellRaw(gx + 1, gz, tier);
-      const targetY =
-        cell.bridgePosXTargetY !== undefined ? cell.bridgePosXTargetY : nxCell.topY;
-      const spanTopY =
-        Math.abs(cell.topY - targetY) > 0.45
-          ? (cell.topY + targetY) * 0.5
-          : Math.min(cell.topY, targetY);
-      const spanSy = Math.max(6.0, spanTopY - tierBottomY);
-      const spanX = wx + GRID_PITCH * 0.5;
-      const spanConcrete = cell.isConcrete || nxCell.isConcrete;
-      chunk.shelfBoxes.push({
-        x: spanX,
-        y: spanTopY - spanSy * 0.5,
-        z: wz,
-        sx: GAP_WIDTH + 0.02,
-        sy: spanSy,
-        sz: SHELF_WIDTH,
-        topY: spanTopY,
-        tiltX: cell.tiltX * 0.5,
-        tiltZ: cell.tiltZ * 0.5,
-        seedU: seedU + 0.33,
-        tint,
-        hasCornice: spanTopY < tierCeilingY - 0.25,
-        isConcrete: spanConcrete,
-      });
-
-      chunk.colliders.push({
-        minX: spanX - GAP_WIDTH * 0.5,
-        maxX: spanX + GAP_WIDTH * 0.5,
-        minZ: wz - SHELF_WIDTH * 0.5,
-        maxZ: wz + SHELF_WIDTH * 0.5,
-        minY: tierBottomY,
-        topY: spanTopY,
-        surface: spanConcrete ? (cell.hasSandCap && cell.hasSandStream ? 'sand' : 'concrete') : 'wood',
-      });
-    }
-
-    // Sand piles only where a ceiling stream is visibly depositing it.
-    if (cell.hasSandCap && cell.hasSandStream) {
-      const driftCount = 1 + Math.floor(hash2i(gx, gz, tierSeed + 5101) * 2);
-      for (let d = 0; d < driftCount; d++) {
-        const dx = (hash3i(gx, d, gz, 5113) - 0.5) * 0.46;
-        const dz = (hash3i(gx, d, gz, 5147) - 0.5) * 0.46;
-        chunk.sandDrifts.push({
-          x: wx + dx,
-          y: cell.topY - 0.015,
-          z: wz + dz,
-          sx: 0.48 + hash3i(gx, d, gz, 5171) * 0.42,
-          sy: 0.08 + hash3i(gx, d, gz, 5189) * 0.14,
-          sz: 0.46 + hash3i(gx, d, gz, 5209) * 0.44,
-          rotY: hash3i(gx, d, gz, 5231) * Math.PI * 2,
-        });
-      }
-    }
-
-    // Vertical Cascading Sand Streams pouring from ceiling fractures onto concrete stacks!
-    if (cell.hasSandStream) {
-      const streamH = Math.max(4.5, tierCeilingY - cell.topY);
-      chunk.sandStreams.push({
-        x: wx + (hash2i(gx, gz, 5303) - 0.5) * 0.35,
-        y: cell.topY + streamH * 0.5,
-        z: wz + (hash2i(gx, gz, 5323) - 0.5) * 0.35,
-        width: 0.38 + hash2i(gx, gz, 5347) * 0.34,
-        height: streamH,
-        rotY: hash2i(gx, gz, 5381) * Math.PI,
-        phase: hash2i(gx, gz, 5399) * 10.0,
-      });
-      // Always form a taller sand cone right where the sand cascade lands!
-      chunk.sandDrifts.push({
-        x: wx,
-        y: cell.topY - 0.02,
-        z: wz,
-        sx: 0.84,
-        sy: 0.26,
-        sz: 0.84,
-        rotY: 0,
-      });
-    }
-
-    // Intertwined Gnarled Root-Tendril Arches bridging wood & cracked concrete at the frontier!
-    if (cell.hasIntertwinedTendril) {
-      const alongX = hash2i(gx, gz, tierSeed + 5417) > 0.5;
-      const nx = alongX ? gx + 1 : gx;
-      const nz = alongX ? gz : gz + 1;
-      const neighbor = this.sampleCellRaw(nx, nz, tier);
-      if (neighbor.exists && !neighbor.reachesCeiling && Math.abs(neighbor.topY - cell.topY) < 4.5) {
-        const midX = (wx + nx * GRID_PITCH) * 0.5;
-        const midZ = (wz + nz * GRID_PITCH) * 0.5;
-        const midY = (cell.topY + neighbor.topY) * 0.5 - 0.18;
-        const dy = neighbor.topY - cell.topY;
-        const pitchAng = Math.atan2(dy, GRID_PITCH);
-        const strands = 2 + Math.floor(hash2i(gx, gz, tierSeed + 5441) * 2);
-
-        for (let st = 0; st < strands; st++) {
-          const lateral = (st - (strands - 1) * 0.5) * 0.24;
-          const sag = -0.10 - hash3i(gx, st, gz, 5471) * 0.28;
-          chunk.rootTendrils.push({
-            x: midX + (alongX ? 0 : lateral),
-            y: midY + sag,
-            z: midZ + (alongX ? lateral : 0),
-            len: Math.hypot(GRID_PITCH, dy) + 0.35,
-            thick: 0.08 + hash3i(gx, st, gz, 5483) * 0.075,
-            rotX: (hash3i(gx, st, gz, 5501) - 0.5) * 0.22,
-            rotY: (alongX ? 0 : Math.PI / 2) + (hash3i(gx, st, gz, 5519) - 0.5) * 0.18,
-            rotZ: pitchAng + (hash3i(gx, st, gz, 5531) - 0.5) * 0.14,
-          });
+    for(const shelf of plan.shelves) {
+      const bottom=base+shelf.y,top=bottom+shelf.height,cellKey=shelf.keyed?key:undefined;
+      const core=concrete && !!shelf.structural && (shelf.solid||rand(5867)>.46);
+      chunk.shelfBoxes.push({cellKey,slab:core,structuralCore:core,x:wx,y:(bottom+top)/2,z:wz,sx:GRID_PITCH,sy:shelf.height,sz:GRID_PITCH,
+        topY:top,tiltX:0,tiltZ:0,seedU:rand(5293)*5,tint:.9,hasCornice:!shelf.structural,isConcrete:concrete});
+      chunk.colliders.push({minX:wx-half,maxX:wx+half,minZ:wz-half,maxZ:wz+half,minY:bottom,topY:top,
+        surface:concrete?'concrete':'wood',cellKey,canTip:shelf.tip,tipDirX:0,tipDirZ:1,tipRisk:.08,isConcrete:concrete});
+      // Lamps attach to an actual accessible neighbouring floor at any height.
+      if(shelf.structural&&rand(5503+Math.round(shelf.y*4))>.91){
+        for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]]){
+          const n=architectureCell(gx+dx,gz+dz,tier,this.worldSeed);
+          const deck=n.decks.find(d=>!d.bridge&&base+d.y>=bottom&&base+d.y+2.4<top);
+          if(!deck||n.shelves.some(s=>s.y<deck.y+2.4&&s.y+s.height>deck.y+.1))continue;
+          const ly=base+deck.y+2.1,lx=wx+dx*(half+.18),lz=wz+dz*(half+.18);
+          chunk.lamps.push({x:lx,y:ly,z:lz,intensity:concrete?5.2:7,unstable:false,phase:rand(5519)*20,coldConcrete:concrete});
+          chunk.bridgeSupports.push({x:wx+dx*(half+.08),y:ly-.08,z:wz+dz*(half+.08),sx:dx?.35:.18,sy:.14,sz:dz?.35:.18});break;
         }
       }
     }
-
-    if (cell.hasLamp) {
-      const offX = (hash2i(gx, gz, tierSeed + 17) - 0.5) * 0.36;
-      const offZ = (hash2i(gx, gz, tierSeed + 29) - 0.5) * 0.36;
-      chunk.lamps.push({
-        x: wx + offX,
-        y: cell.topY,
-        z: wz + offZ,
-        intensity: cell.isConcrete ? 2.35 : 2.75,
-        unstable: cell.lampUnstable,
-        phase: hash2i(gx, gz, tierSeed + 91) * 20.0,
-        coldConcrete: cell.isConcrete,
-      });
-    }
-
-    if (cell.hasBookStack) {
-      const stackCount = 2 + Math.floor(hash2i(gx, gz, tierSeed + 61) * 4);
-      const baseX = wx + (hash2i(gx, gz, tierSeed + 67) - 0.5) * 0.44;
-      const baseZ = wz + (hash2i(gx, gz, tierSeed + 73) - 0.5) * 0.44;
-      const toppled =
-        cell.isConcrete ||
-        (cell.sector === 'sunken_ruin' && hash2i(gx, gz, tierSeed + 79) > 0.55);
-
-      for (let s = 0; s < stackCount; s++) {
-        chunk.bookStacks.push({
-          x: baseX + (hash3i(gx, s, gz, 11) - 0.5) * (toppled ? 0.30 : 0.06),
-          y: toppled ? cell.topY + 0.042 : cell.topY + 0.038 + s * 0.076,
-          z: baseZ + (hash3i(gx, s, gz, 19) - 0.5) * (toppled ? 0.30 : 0.06),
-          rotY: hash3i(gx, s, gz, 23) * Math.PI,
-          rotZ: toppled && s >= stackCount - 2 ? 0.32 : 0,
-          scale: 0.85 + hash3i(gx, s, gz, 31) * 0.32,
-          colorIdx: cell.isConcrete ? 6 + (s % 2) : Math.floor(hash3i(gx, s, gz, 37) * 6),
-        });
+    for(const flight of plan.flights) {
+      if(flight.along===2){
+        const rise=flight.rise,run=6*CELL_PITCH,length=Math.hypot(run,rise),angle=Math.atan2(rise,run)*flight.direction;
+        for(const side of [-1,1])chunk.bridgeSupports.push({x:wx+(flight.axis==='x'?CELL_PITCH/2:side*.79),y:base+flight.y+rise/2-.22,
+          z:wz+(flight.axis==='z'?CELL_PITCH/2:side*.79),sx:flight.axis==='x'?length:.12,sy:.22,sz:flight.axis==='z'?length:.12,
+          rotX:flight.axis==='z'?-angle:0,rotZ:flight.axis==='x'?angle:0});
       }
-    }
-
-    for (let p = 0; p < cell.scatteredPages; p++) {
-      chunk.pages.push({
-        x: wx + (hash3i(gx, p, gz, 311) - 0.5) * 0.68,
-        y: cell.topY + 0.008 + p * 0.003,
-        z: wz + (hash3i(gx, p, gz, 317) - 0.5) * 0.68,
-        rotY: hash3i(gx, p, gz, 331) * Math.PI * 2,
-      });
-    }
-
-    if (cell.plaqueVariant >= 0) {
-      const totalLore = PLAQUE_INSCRIPTIONS.length;
-      // Bias Desolation & Anomaly Chambers toward our special Desolation/Anomaly diary notes!
-      let loreIdx: number;
-      if (
-        (cell.sector === 'desolation_zone' || cell.sector === 'anomaly_chamber') &&
-        totalLore >= 8 &&
-        hash2i(gx, gz, tierSeed + 4219) > 0.32
-      ) {
-        const specialCount = 8;
-        loreIdx =
-          totalLore -
-          specialCount +
-          (Math.floor(hash2i(gx + tier * 17, gz - tier * 23, tierSeed + 4231) * specialCount) %
-            specialCount);
-      } else {
-        loreIdx =
-          Math.floor(hash2i(gx + tier * 31, gz - tier * 19, tierSeed + 4241) * totalLore) %
-          totalLore;
+      for(let n=0;n<3;n++){
+        const index=flight.direction===1?flight.along*3+n+1:(5-flight.along)*3+(2-n)+1;
+        if(flight.broken&&(index===flight.gapStart||index===flight.gapStart+1))continue;
+        const top=base+flight.y+index*flight.rise/18,offset=(n-1)*CELL_PITCH/3;
+        addSlab(wx+(flight.axis==='x'?offset:0),wz+(flight.axis==='z'?offset:0),
+          flight.axis==='x'?CELL_PITCH/3:1.78,flight.axis==='z'?CELL_PITCH/3:1.78,top,.18);
       }
-      const [codeText, subText] = PLAQUE_INSCRIPTIONS[loreIdx];
-      const texVariant = cell.isConcrete ? 2 : loreIdx % this.textures.plaqueMaps.length;
-      chunk.plaques.push({
-        noteId: `${this.worldSeed}:${tier}:${gx}:${gz}`,
-        loreIdx,
-        x: wx,
-        y: cell.topY,
-        z: wz,
-        rotY: hash2i(gx, gz, 515) * Math.PI * 2,
-        variant: texVariant,
-        codeText,
-        subText,
-      });
-    }
-  }
-
-  /** Experimental physical realization of the connected room plan. It remains
-   * opt-in until rifts, special chambers and decorations are integrated. */
-  private appendMegastructureCell(chunk: ChunkData, gx: number, gz: number, tier: number): void {
-    const entrance = tier === 0 && !this.isAlternateAbyssRealm && Math.abs(gx) <= 2 && gz >= -1 && gz <= 2;
-    const kind = entrance ? 'floor' : megastructureCell(gx, gz, tier, this.worldSeed);
-    const wx = gx * GRID_PITCH, wz = gz * GRID_PITCH;
-    const balcony = isAtriumVoid(gx, gz, this.worldSeed) ? atriumBalconyHeight(gx, gz, tier, this.worldSeed) : null;
-    const bridge = atriumBridge(gx, gz, tier, this.worldSeed);
-    const ledge = archiveVoidLedge(gx, gz, tier, this.worldSeed) ?? bridge ??
-      (balcony === null ? null : { axis: 'x' as const, top: megastructureFloorY(gx, gz, tier) + balcony });
-    const ledgeHeights = ledge ? [ledge.top] : [];
-    // A raised side gallery may cross over the lower bridge. Both need real
-    // colliders rather than choosing one and leaving the other disconnected.
-    if (bridge && balcony !== null) ledgeHeights.push(megastructureFloorY(gx, gz, tier) + balcony);
-    const catwalk = stairCatwalk(gx, gz, tier) ?? stairGallery(gx, gz, tier) ??
-      (ledge ? { heights: ledgeHeights, axis: ledge.axis, support: false } : null);
-    if (kind === 'jump' && !catwalk) return;
-    if (catwalk) {
-      const width = 1.76;
-      const gapEdge = bridge?.gapEdge ?? 0;
-      const span = GRID_PITCH - (gapEdge ? 0.4 : 0);
-      const centerX = wx - (catwalk.axis === 'x' ? gapEdge * 0.2 : 0);
-      const centerZ = wz - (catwalk.axis === 'z' ? gapEdge * 0.2 : 0);
-      if (catwalk.support) {
-        // Thin hanging rods connect the lower deck to the upper crossing.
-        // They are visual details, not collision rails.
-        for (const side of [-1, 1]) chunk.bridgeSupports.push({
-          x: wx + (catwalk.axis === 'z' ? side * 0.82 : 0),
-          y: (catwalk.heights[0] + catwalk.heights[1] - 0.31) / 2,
-          z: wz + (catwalk.axis === 'x' ? side * 0.82 : 0),
-          sx: 0.045, sy: 14.69, sz: 0.045 });
-      }
-      for (const top of catwalk.heights) {
-        // Closely spaced boards are supported by two longitudinal timbers.
-        // The continuous collision deck deliberately spans their small gaps.
-        for (let i = 0; i < 4; i++) {
-          const along = (i - 1.5) * span / 4;
-          chunk.bridgeParts.push({ x: centerX + (catwalk.axis === 'x' ? along : 0), y: top - 0.08,
-            z: centerZ + (catwalk.axis === 'z' ? along : 0),
-            sx: catwalk.axis === 'x' ? span / 4 - 0.025 : width, sy: 0.16, sz: catwalk.axis === 'z' ? span / 4 - 0.025 : width });
-        }
-        for (const side of [-1, 1]) chunk.bridgeParts.push({
-          x: centerX + (catwalk.axis === 'z' ? side * 0.69 : 0), y: top - 0.22,
-          z: centerZ + (catwalk.axis === 'x' ? side * 0.69 : 0),
-          sx: catwalk.axis === 'x' ? span : 0.12, sy: 0.17,
-          sz: catwalk.axis === 'z' ? span : 0.12 });
-        const halfX = catwalk.axis === 'x' ? span / 2 : width / 2;
-        const halfZ = catwalk.axis === 'z' ? span / 2 : width / 2;
-        chunk.colliders.push({ minX: centerX - halfX, maxX: centerX + halfX, minZ: centerZ - halfZ, maxZ: centerZ + halfZ,
-          minY: top - 0.31, topY: top, surface: 'wood', canTip: false });
-      }
-    }
-    // A few warm lights belong to upper balconies, not just the lower floor.
-    // The small fixture is positioned on its actual generated deck.
-    if (kind === 'jump' && balcony !== null && balcony >= 3.4 &&
-        hash3i(gx, tier, gz, this.worldSeed + 23819) > 0.82) {
-      chunk.lamps.push({ x: wx, y: megastructureFloorY(gx, gz, tier) + balcony,
-        z: wz, intensity: 4.2, unstable: false,
-        phase: hash3i(gx, tier, gz, this.worldSeed + 23827) * 20 });
-    }
-    // An overlook may project into a broken-out floor cell; it must not
-    // accidentally recreate the regular floor underneath the gallery.
-    if (kind === 'jump') return;
-    if (isStairShaftCell(gx, gz)) {
-      const index = stairRingIndex(gx, gz);
-      if (index < 0) return;
-      // Two turns of sixteen steps rise exactly one tier. The top joins the
-      // first step of the next tier; the middle remains a true open shaft.
-      for (let lap = 0; lap < 2; lap++) {
-        const stepY = getTierBaseY(tier) + (lap * 16 + index) * TIER_STRIDE / 32;
-        const width = 1.84, thickness = 0.55, half = width / 2;
-        const isConcrete = this.getDesolationFactorAtWorldPos(wx, stepY, wz) > 0.55;
-        chunk.shelfBoxes.push({ slab: true, x: wx, y: stepY - thickness / 2, z: wz, sx: width, sy: thickness, sz: width,
-          topY: stepY, tiltX: 0, tiltZ: 0, seedU: 0, tint: 0.9, hasCornice: false, isConcrete });
-        chunk.colliders.push({ minX: wx - half, maxX: wx + half, minZ: wz - half, maxZ: wz + half,
-          minY: stepY - thickness, topY: stepY, surface: isConcrete ? 'concrete' : 'wood', canTip: false });
-      }
-      return;
-    }
-    const floor = entrance ? getTierBaseY(tier) : megastructureFloorY(gx, gz, tier);
-    const half = GRID_PITCH / 2;
-    const key = `${tier}:${gx}:${gz}`;
-    const desolation = this.getDesolationFactorAtWorldPos(wx, floor, wz);
-    const isConcrete = desolation > 0.55;
-    const seedU = hash3i(gx, tier, gz, this.worldSeed + 42) * 5;
-    // Keep a separate physical base under each wall. A toppled or collapsed
-    // shelf can disappear without opening a fatal hole in the room floor.
-    const floorKey = kind === 'wall' ? undefined : key;
-    let floorMinX = wx - half, floorMaxX = wx + half, floorMinZ = wz - half, floorMaxZ = wz + half;
-    let gapAxis: 'x' | 'z' | null = null;
-    if (kind === 'floor' && !entrance) {
-      // A one-cell opening alone may be sprinted over without jumping. Recess
-      // both landing edges, leaving a genuine gap and room for a ledge grab.
-      const recess = 0.4;
-      if (isProgressionGap(gx - 1, gz, tier, this.worldSeed)) { floorMinX += recess; gapAxis = 'x'; }
-      if (isProgressionGap(gx + 1, gz, tier, this.worldSeed)) { floorMaxX -= recess; gapAxis = 'x'; }
-      if (isProgressionGap(gx, gz - 1, tier, this.worldSeed)) { floorMinZ += recess; gapAxis = 'z'; }
-      if (isProgressionGap(gx, gz + 1, tier, this.worldSeed)) { floorMaxZ -= recess; gapAxis = 'z'; }
-    }
-    // Walkways around the big halls are thin slabs, not four-metre-thick
-    // shelf-textured blocks. Sheltered legacy pockets keep their heavier bases.
-    const thinDeck = !entrance && isAtriumBlock(Math.floor(gx / STRUCTURE_BLOCK), Math.floor(gz / STRUCTURE_BLOCK), this.worldSeed);
-    const floorThickness = thinDeck ? 0.7 : 4;
-    chunk.shelfBoxes.push({ slab: true, cellKey: floorKey, x: (floorMinX + floorMaxX) / 2, y: floor - floorThickness / 2, z: (floorMinZ + floorMaxZ) / 2,
-      sx: floorMaxX - floorMinX, sy: floorThickness, sz: floorMaxZ - floorMinZ, topY: floor, tiltX: 0, tiltZ: 0,
-      seedU, tint: 0.9, hasCornice: false, isConcrete });
-    chunk.colliders.push({ minX: floorMinX, maxX: floorMaxX, minZ: floorMinZ, maxZ: floorMaxZ,
-      minY: floor - floorThickness, topY: floor, surface: isConcrete ? 'concrete' : 'wood', cellKey: floorKey, canTip: false, isConcrete });
-    if (gapAxis && ((gx + gz) % 4 + 4) % 4 === 0) {
-      const cx = (floorMinX + floorMaxX) / 2, cz = (floorMinZ + floorMaxZ) / 2;
-      const span = gapAxis === 'x' ? floorMaxX - floorMinX : floorMaxZ - floorMinZ;
-      for (let i = 0; i < 5; i++) {
-        const along = (i - 2) * span / 5;
-        chunk.bridgeParts.push({ x: cx + (gapAxis === 'x' ? along : 0), y: floor - 0.045,
-          z: cz + (gapAxis === 'z' ? along : 0), sx: gapAxis === 'x' ? span / 5 - 0.02 : 1.72,
-          sy: 0.1, sz: gapAxis === 'z' ? span / 5 - 0.02 : 1.72 });
-      }
-      for (const side of [-1, 1]) chunk.bridgeParts.push({
-        x: cx + (gapAxis === 'z' ? side * 0.70 : 0), y: floor - 0.15,
-        z: cz + (gapAxis === 'x' ? side * 0.70 : 0),
-        sx: gapAxis === 'x' ? span : 0.1, sy: 0.18, sz: gapAxis === 'z' ? span : 0.1 });
-    }
-    if (kind === 'floor' && !entrance && !catwalk) {
-      // Broken structural iron protrudes below the floor edge into the well.
-      // It is deliberately narrow, below foot level, and not a walkable deck.
-      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-        if (!isArchiveVoid(gx + dx, gz + dz, this.worldSeed) && !isAtriumVoid(gx + dx, gz + dz, this.worldSeed)) continue;
-        if (hash3i(gx, tier, gz, this.worldSeed + 23501 + dx * 7 + dz * 13) < 0.4) continue;
-        for (const side of [-1, 1]) chunk.bridgeSupports.push({
-          x: wx + dx * (half + 0.08) + dz * side * 0.53,
-          y: floor - 0.32,
-          z: wz + dz * (half + 0.08) + dx * side * 0.53,
-          sx: dx ? 1.05 : 0.09, sy: 0.18, sz: dz ? 1.05 : 0.09 });
-      }
-    }
-    const mezzanine = entrance ? null : mezzanineHeight(gx, gz, tier, this.worldSeed);
-    if (mezzanine !== null) {
-      const top = floor + mezzanine, thickness = 0.55;
-      chunk.shelfBoxes.push({ slab: true, x: wx, y: top - thickness / 2, z: wz,
-        sx: GRID_PITCH, sy: thickness, sz: GRID_PITCH, topY: top,
-        tiltX: 0, tiltZ: 0, seedU, tint: 0.88, hasCornice: false, isConcrete });
-      chunk.colliders.push({ minX: wx - half, maxX: wx + half, minZ: wz - half, maxZ: wz + half,
-        minY: top - thickness, topY: top, surface: isConcrete ? 'concrete' : 'wood', canTip: false, isConcrete });
-      if (thinDeck && mezzanine >= 3.4 && hash3i(gx, tier, gz, this.worldSeed + 23819) > 0.82) {
-        chunk.lamps.push({ x: wx, y: top, z: wz, intensity: isConcrete ? 3.4 : 4.2,
-          unstable: false, phase: hash3i(gx, tier, gz, this.worldSeed + 23827) * 20, coldConcrete: isConcrete });
-      }
-      if (thinDeck && mezzanine >= 1.7 && hash3i(gx, tier, gz, this.worldSeed + 23801) > 0.35) {
-        // Light framing under the raised balcony ties it to its actual floor.
-        // Narrow visual-only metalwork avoids invisible rail collisions.
-        const supportH = mezzanine - thickness;
-        for (const side of [-1, 1]) chunk.bridgeSupports.push({ x: wx + side * 0.82,
-          y: floor + supportH / 2, z: wz, sx: 0.09, sy: supportH, sz: 0.09 });
-      }
-    }
-    const ceilingHeight = entrance ? null : megastructureCeilingHeight(gx, gz, tier, this.worldSeed);
-    if (ceilingHeight !== null) {
-      // Actual overhead geometry, rather than a screen-space fake or a full
-      // tier-wide ceiling. It participates in head collision and acoustics.
-      const bottom = floor + ceilingHeight, thickness = 0.65;
-      chunk.shelfBoxes.push({ slab: true, x: wx, y: bottom + thickness / 2, z: wz,
-        sx: GRID_PITCH, sy: thickness, sz: GRID_PITCH, topY: bottom + thickness,
-        tiltX: 0, tiltZ: 0, seedU, tint: 0.82, hasCornice: false, isConcrete });
-      chunk.colliders.push({ minX: wx - half, maxX: wx + half, minZ: wz - half, maxZ: wz + half,
-        minY: bottom, topY: bottom + thickness, surface: isConcrete ? 'concrete' : 'wood', canTip: false, isConcrete });
-    }
-    if (kind === 'wall') {
-      const bx = Math.floor(gx / STRUCTURE_BLOCK), bz = Math.floor(gz / STRUCTURE_BLOCK);
-      const openHeight = 7 + Math.floor(hash3i(bx, tier, bz, this.worldSeed + 22211) * 5) * 1.5;
-      // Some groups of shelving rise into the underside of a higher slab,
-      // making vertical volumes read as one interwoven structure rather than
-      // disconnected, identically tall rows. Coarse clusters avoid a noisy
-      // alternating picket fence. Low covered rooms keep their own ceiling.
-      const tower = hash3i(Math.floor(gx / 4), tier, Math.floor(gz / 4), this.worldSeed + 22231) > 0.78;
-      const isolated = [[1, 0], [-1, 0], [0, 1], [0, -1]].every(([dx, dz]) =>
-        megastructureCell(gx + dx, gz + dz, tier, this.worldSeed) === 'floor' && !isStairShaftCell(gx + dx, gz + dz));
-      // In the large halls continuous shelf masses actually meet the upper
-      // gallery slab instead of ending as isolated pillars halfway up.
-      // Independent low shelves remain available for physical tipping events.
-      const tiedMass = thinDeck && !isolated && hash3i(bx, tier, bz, this.worldSeed + 22243) > 0.25;
-      const wallHeight = ceilingHeight === null ? (tiedMass ? 29.45 : tower ? 28.4 : openHeight) : ceilingHeight + 0.65;
-      const topY = floor + wallHeight;
-      const unstable = isolated && wallHeight < 14 && !isDistrictBoundaryCell(gx, gz, this.worldSeed) && hash3i(gx, tier, gz, this.worldSeed + 22171) > 0.55;
-      chunk.shelfBoxes.push({ cellKey: key, x: wx, y: floor + wallHeight / 2, z: wz,
-        sx: GRID_PITCH, sy: wallHeight, sz: GRID_PITCH, topY, tiltX: 0, tiltZ: 0,
-        seedU, tint: 0.9, hasCornice: true, isConcrete });
-      chunk.colliders.push({ minX: wx - half, maxX: wx + half, minZ: wz - half, maxZ: wz + half,
-        minY: floor, topY, surface: isConcrete ? 'concrete' : 'wood', cellKey: key, canTip: unstable,
-        tipDirX: 1, tipDirZ: 0, tipRisk: 0.08, isConcrete });
-    }
-    const topY = floor;
-
-    // Dress stable floors, not walls or the gaps needed for parkour. Decorations
-    // are derived solely from world coordinates, so neighbouring chunks and
-    // co-op clients agree without network traffic.
-    if (kind !== 'floor' || entrance || mezzanine !== null || catwalk !== null) return;
-    const r = (salt: number) => hash3i(gx, tier, gz, this.worldSeed + salt);
-    const nearShelf = thinDeck && [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dz]) =>
-      megastructureCell(gx + dx, gz + dz, tier, this.worldSeed) === 'wall');
-    if (r(22001) > 0.978 || (nearShelf && r(22079) > 0.90)) {
-      chunk.lamps.push({ x: wx + (r(22003) - 0.5) * 0.45, y: topY,
-        z: wz + (r(22007) - 0.5) * 0.45, intensity: isConcrete ? 3.4 : 4.2,
-        unstable: r(22013) > 0.86, phase: r(22019) * 20, coldConcrete: isConcrete });
-    }
-    if (r(22031) > 0.96) {
-      const count = 2 + Math.floor(r(22037) * 3);
-      for (let i = 0; i < count; i++) chunk.bookStacks.push({
-        x: wx + (r(22041 + i) - 0.5) * 0.35, y: topY + 0.038 + i * 0.076,
-        z: wz + (r(22051 + i) - 0.5) * 0.35, rotY: r(22061 + i) * Math.PI,
-        rotZ: 0, scale: 0.85 + r(22071 + i) * 0.3,
-        colorIdx: isConcrete ? 6 + i % 2 : Math.floor(r(22081 + i) * 6),
-      });
-    }
-    if (r(22103) > 0.94) chunk.pages.push({ x: wx + (r(22109) - 0.5) * 0.6,
-      y: topY + 0.008, z: wz + (r(22111) - 0.5) * 0.6, rotY: r(22123) * Math.PI * 2 });
-    if (r(22129) > 0.9975) {
-      const loreIdx = Math.floor(r(22133) * PLAQUE_INSCRIPTIONS.length) % PLAQUE_INSCRIPTIONS.length;
-      const [codeText, subText] = PLAQUE_INSCRIPTIONS[loreIdx];
-      chunk.plaques.push({ noteId: `${this.worldSeed}:${tier}:${gx}:${gz}`, loreIdx,
-        x: wx, y: topY, z: wz, rotY: r(22147) * Math.PI * 2,
-        variant: isConcrete ? 2 : loreIdx % this.textures.plaqueMaps.length, codeText, subText });
-    }
-    // The source is the underside of the physical floor of the tier above.
-    // Never create a sand pile without a matching falling stream.
-    if (isConcrete && r(22153) > 0.994 && (ceilingHeight !== null || megastructureCell(gx, gz, tier + 1, this.worldSeed) !== 'jump')) {
-      const streamH = ceilingHeight ?? TIER_STRIDE - floorThickness;
-      chunk.sandStreams.push({ x: wx, y: topY + streamH / 2, z: wz, width: 0.42,
-        height: streamH, rotY: r(22157) * Math.PI, phase: r(22159) * 10 });
-      chunk.sandDrifts.push({ x: wx, y: topY - 0.02, z: wz, sx: 0.84, sy: 0.26, sz: 0.84, rotY: 0 });
     }
   }
 
@@ -3064,8 +1612,7 @@ export class WorldGenerator {
 
     for (let lx = 0; lx < CHUNK_CELLS; lx++) {
       for (let lz = 0; lz < CHUNK_CELLS; lz++) {
-        if (this.experimentalMegastructure) this.appendMegastructureCell(chunk, startGX + lx, startGZ + lz, tier);
-        else this.appendTierCellToChunk(chunk, startGX + lx, startGZ + lz, tier);
+        this.appendArchitectureCell(chunk, startGX + lx, startGZ + lz, tier);
       }
     }
 
@@ -3207,7 +1754,7 @@ export class WorldGenerator {
       for (const part of chunk.bridgeSupports) {
         if (supportIdx >= this.bridgeSupportsInst.instanceMatrix.count) break;
         dummy.position.set(part.x, part.y, part.z);
-        dummy.rotation.set(0, 0, 0);
+        dummy.rotation.set(part.rotX ?? 0, 0, part.rotZ ?? 0);
         dummy.scale.set(part.sx, part.sy, part.sz);
         dummy.updateMatrix();
         this.bridgeSupportsInst.setMatrixAt(supportIdx++, dummy.matrix);
@@ -3280,13 +1827,14 @@ export class WorldGenerator {
             const pilPivotZ = sb.z - Math.sin(sb.tiltX) * pilHalfDrop;
 
             dummy.rotation.set(sb.tiltX, 0, sb.tiltZ);
-            dummy.position.set(pilPivotX, sb.topY - pilHalfDrop, pilPivotZ - sb.sz * 0.5 + 0.04);
-            dummy.scale.set(sb.sx + 0.06, pilH, 0.13);
+            // Corner posts, not a full-width opaque slab across the books.
+            dummy.position.set(pilPivotX - sb.sx * 0.5 + 0.09, sb.topY - pilHalfDrop, pilPivotZ - sb.sz * 0.5 + 0.09);
+            dummy.scale.set(0.18, pilH, 0.18);
             dummy.updateMatrix();
             this.desolPilasterInst.setMatrixAt(dPilasterIdx++, dummy.matrix);
 
-            dummy.position.set(pilPivotX, sb.topY - pilHalfDrop, pilPivotZ + sb.sz * 0.5 - 0.04);
-            dummy.scale.set(sb.sx + 0.06, pilH, 0.13);
+            dummy.position.set(pilPivotX + sb.sx * 0.5 - 0.09, sb.topY - pilHalfDrop, pilPivotZ + sb.sz * 0.5 - 0.09);
+            dummy.scale.set(0.18, pilH, 0.18);
             dummy.updateMatrix();
             this.desolPilasterInst.setMatrixAt(dPilasterIdx++, dummy.matrix);
           }
@@ -3328,13 +1876,15 @@ export class WorldGenerator {
             const pilPivotZ = sb.z - Math.sin(sb.tiltX) * pilHalfDrop;
 
             dummy.rotation.set(sb.tiltX, 0, sb.tiltZ);
-            dummy.position.set(pilPivotX, sb.topY - pilHalfDrop, pilPivotZ - sb.sz * 0.5 + 0.04);
-            dummy.scale.set(sb.sx + 0.04, pilH, 0.11);
+            // Full-width trim used to cover the book textures on two faces.
+            // Keep thin corner posts so the shelving is actually visible.
+            dummy.position.set(pilPivotX - sb.sx * 0.5 + 0.09, sb.topY - pilHalfDrop, pilPivotZ - sb.sz * 0.5 + 0.09);
+            dummy.scale.set(0.18, pilH, 0.18);
             dummy.updateMatrix();
             this.shelfPilasterInst.setMatrixAt(pilasterIdx++, dummy.matrix);
 
-            dummy.position.set(pilPivotX, sb.topY - pilHalfDrop, pilPivotZ + sb.sz * 0.5 - 0.04);
-            dummy.scale.set(sb.sx + 0.04, pilH, 0.11);
+            dummy.position.set(pilPivotX + sb.sx * 0.5 - 0.09, sb.topY - pilHalfDrop, pilPivotZ + sb.sz * 0.5 - 0.09);
+            dummy.scale.set(0.18, pilH, 0.18);
             dummy.updateMatrix();
             this.shelfPilasterInst.setMatrixAt(pilasterIdx++, dummy.matrix);
           }
@@ -3725,16 +2275,8 @@ export class WorldGenerator {
   private isCollapseDestroyedShelf(key: string | undefined): boolean {
     if (!key || this.collapseAreas.length === 0) return false;
     const [tier, gx, gz] = key.split(':').map(Number);
-    // In the room plan only wall bodies may be lost; floor slabs and jump
-    // approaches are never destroyed by a collapse. Wall bases have no key.
-    if (this.experimentalMegastructure) {
-      if (megastructureCell(gx, gz, tier, this.worldSeed) !== 'wall') return false;
-      // Breaking a separator would leave its protected base as a walkable
-      // bridge and silently bypass every required gap in this district.
-      if (isDistrictBoundaryCell(gx, gz, this.worldSeed)) return false;
-    }
-    // Keep the legacy guaranteed through-route stable even after debris settles.
-    if (!this.experimentalMegastructure && isMainRouteCell(gx, gz, tier, this.worldSeed)) return false;
+    // Only generated shelf bodies are removed; their supporting decks stay.
+    if (!architectureCell(gx,gz,tier,this.worldSeed).shelves.some(s=>s.keyed)) return false;
     return this.collapseAreas.some(area => tier <= area.tier && tier >= area.tier - 2 &&
       Math.abs(gx * GRID_PITCH - area.x) < COLLAPSE_AREA_RADIUS &&
       Math.abs(gz * GRID_PITCH - area.z) < COLLAPSE_AREA_RADIUS);
@@ -3756,41 +2298,38 @@ export class WorldGenerator {
     return chunk.colliders.find(c => c.cellKey === key) ?? null;
   }
 
-  /** Avoid placing floor objects inside the optional raised gallery geometry. */
+  /** Floor-bound objects never appear inside a bookcase or stair flight. */
   public isClearItemShelf(key: string): boolean {
-    if (!this.experimentalMegastructure) return true;
-    const parts = key.split(':').map(Number);
-    if (parts.length !== 3 || !parts.every(Number.isSafeInteger)) return false;
-    const [tier, gx, gz] = parts;
-    return megastructureCell(gx, gz, tier, this.worldSeed) === 'floor' &&
-      mezzanineHeight(gx, gz, tier, this.worldSeed) === null && stairCatwalk(gx, gz, tier) === null && stairGallery(gx, gz, tier) === null;
+    const parts=key.split(':').map(Number);
+    if(parts.length!==3 || !parts.every(Number.isSafeInteger))return false;
+    const [band,x,z]=parts;
+    return itemFloorHeight(x,z,band,this.worldSeed)!==undefined;
   }
 
-  /** Find a supported floor ahead with a physical upper shelf to fall from. */
-  public findCollapseSiteAhead(x: number, y: number, z: number, yaw: number): Omit<CollapseArea, 'id'> | null {
-    const tier = getTierIndexAtY(y);
-    const forwardX = -Math.sin(yaw), forwardZ = -Math.cos(yaw);
-    const desiredX = x + forwardX * 12, desiredZ = z + forwardZ * 12;
-    if (!this.experimentalMegastructure) return { x: desiredX, y, z: desiredZ, tier };
-    const startX = Math.round(desiredX / GRID_PITCH), startZ = Math.round(desiredZ / GRID_PITCH);
-    for (let radius = 0; radius <= 4; radius++) {
-      for (let dx = -radius; dx <= radius; dx++) for (let dz = -radius; dz <= radius; dz++) {
-        if (Math.max(Math.abs(dx), Math.abs(dz)) !== radius) continue;
-        const gx = startX + dx, gz = startZ + dz, sx = gx * GRID_PITCH, sz = gz * GRID_PITCH;
-        if ((sx - x) * forwardX + (sz - z) * forwardZ < 5 || isStairShaftCell(gx, gz) ||
-            stairCatwalk(gx, gz, tier) !== null || mezzanineHeight(gx, gz, tier, this.worldSeed) !== null ||
-            megastructureCell(gx, gz, tier, this.worldSeed) !== 'floor') continue;
-        const entrance = tier === 0 && !this.isAlternateAbyssRealm && Math.abs(gx) <= 2 && gz >= -1 && gz <= 2;
-        const floor = entrance ? 0 : megastructureFloorY(gx, gz, tier);
-        if (Math.abs(floor - y) > 3) continue;
-        const upperEntrance = tier + 1 === 0 && !this.isAlternateAbyssRealm && Math.abs(gx) <= 2 && gz >= -1 && gz <= 2;
-        const ceilingHeight = entrance ? null : megastructureCeilingHeight(gx, gz, tier, this.worldSeed);
-        if (ceilingHeight === null && !upperEntrance && megastructureCell(gx, gz, tier + 1, this.worldSeed) === 'jump') continue;
-        const upperThickness = !upperEntrance && isAtriumBlock(Math.floor(gx / STRUCTURE_BLOCK), Math.floor(gz / STRUCTURE_BLOCK), this.worldSeed) ? 0.7 : 4;
-        const sourceY = ceilingHeight === null
-          ? (upperEntrance ? 0 : megastructureFloorY(gx, gz, tier + 1)) - upperThickness
-          : floor + ceilingHeight;
-        return { x: sx, y: floor, z: sz, tier, sourceY };
+  /** Choose a floor with an actual generated surface above it as the source. */
+  public findCollapseSiteAhead(x:number,y:number,z:number,yaw:number): Omit<CollapseArea,'id'>|null {
+    const band=getArchitectureBandAtY(y),fx=-Math.sin(yaw),fz=-Math.cos(yaw);
+    const gx0=Math.round((x+fx*12)/GRID_PITCH),gz0=Math.round((z+fz*12)/GRID_PITCH);
+    for(let r=0;r<=7;r++)for(let dx=-r;dx<=r;dx++)for(let dz=-r;dz<=r;dz++) {
+      if(Math.max(Math.abs(dx),Math.abs(dz))!==r)continue;
+      const gx=gx0+dx,gz=gz0+dz,wx=gx*GRID_PITCH,wz=gz*GRID_PITCH;
+      if((wx-x)*fx+(wz-z)*fz<5)continue;
+      // Floors and overhead structures can belong to different streamed
+      // bands, especially around y = n * 30. Retain the floor's owner in the
+      // event while searching all nearby bands for a real overhead source.
+      const candidates: Array<{tier:number; collider:AABBCollider}>=[];
+      for(const tier of [band,band-1,band+1]) {
+        const cx=Math.floor(gx/CHUNK_CELLS),cz=Math.floor(gz/CHUNK_CELLS);
+        const chunk=this.chunks.get(`${cx},${cz},${tier}`) ?? this.generateChunk(cx,cz,tier);
+        for(const collider of chunk.colliders) {
+          if(collider.cellKey && (this.tippedShelves.has(collider.cellKey) || this.spentShelfKeys.has(collider.cellKey) || this.isCollapseDestroyedShelf(collider.cellKey)))continue;
+          if(collider.minX<wx&&collider.maxX>wx&&collider.minZ<wz&&collider.maxZ>wz)candidates.push({tier,collider});
+        }
+      }
+      for(const {tier,collider:floor} of candidates) {
+        if(Math.abs(floor.topY-y)>2 || floor.topY-floor.minY>0.5)continue;
+        const source=candidates.map(c=>c.collider).filter(c=>c.minY>floor.topY+3&&c.minY<floor.topY+16).sort((a,b)=>a.minY-b.minY)[0];
+        if(source)return {x:wx,y:floor.topY,z:wz,tier,sourceY:source.minY};
       }
     }
     return null;
@@ -3802,14 +2341,14 @@ export class WorldGenerator {
     const tier = getTierIndexAtY(y);
     let best: RecordSite | null = null;
     let bestDistance = Infinity;
-    for (let cx = Math.floor((x - radius) / span); cx <= Math.floor((x + radius) / span); cx++) {
+    for (let ownerTier=tier-1;ownerTier<=tier+1;ownerTier++) for (let cx = Math.floor((x - radius) / span); cx <= Math.floor((x + radius) / span); cx++) {
       for (let cz = Math.floor((z - radius) / span); cz <= Math.floor((z + radius) / span); cz++) {
-        const chunk = this.chunks.get(`${cx},${cz},${tier}`) ?? this.generateChunk(cx, cz, tier);
+        const chunk = this.chunks.get(`${cx},${cz},${ownerTier}`) ?? this.generateChunk(cx, cz, ownerTier);
         for (const c of chunk.colliders) {
           if (!c.cellKey || c.canTip || !isRecordShelf(c.cellKey, this.worldSeed) || !this.isShelfAvailable(c.cellKey) ||
-              Math.abs(c.topY - y) > 3 || c.topY > getTierCeilingY(tier) - 4) continue;
+              Math.abs(c.topY - y) > 3 || c.topY > getTierCeilingY(getTierIndexAtY(c.topY)) - 4) continue;
           const sx = (c.minX + c.maxX) / 2, sz = (c.minZ + c.maxZ) / 2;
-          if (this.experimentalMegastructure && !this.isClearItemShelf(c.cellKey)) continue;
+          if (!this.isClearItemShelf(c.cellKey)) continue;
           const distance = Math.hypot(sx - x, sz - z);
           if (distance < minDistance || distance > radius || distance >= bestDistance) continue;
           best = { shelfKey: c.cellKey, x: sx, y: c.topY, z: sz };
@@ -3825,12 +2364,12 @@ export class WorldGenerator {
   public findEchoShelfNear(x: number, y: number, z: number): EchoSite | null {
     const radius = 28, span = CHUNK_CELLS * GRID_PITCH, tier = getTierIndexAtY(y);
     let best: EchoSite | null = null, bestDistance = Infinity;
-    for (let cx = Math.floor((x - radius) / span); cx <= Math.floor((x + radius) / span); cx++) {
+    for (let ownerTier=tier-1;ownerTier<=tier+1;ownerTier++) for (let cx = Math.floor((x - radius) / span); cx <= Math.floor((x + radius) / span); cx++) {
       for (let cz = Math.floor((z - radius) / span); cz <= Math.floor((z + radius) / span); cz++) {
-        const chunk = this.chunks.get(`${cx},${cz},${tier}`) ?? this.generateChunk(cx, cz, tier);
+        const chunk = this.chunks.get(`${cx},${cz},${ownerTier}`) ?? this.generateChunk(cx, cz, ownerTier);
         for (const c of chunk.colliders) {
           if (!c.canTip || !c.cellKey || !isEchoShelf(c.cellKey, this.worldSeed) || !this.isShelfAvailable(c.cellKey)) continue;
-          const baseY = this.experimentalMegastructure ? c.minY : c.topY;
+          const baseY = c.minY;
           if (Math.abs(baseY - y) > 3) continue;
           const sx = (c.minX + c.maxX) / 2, sz = (c.minZ + c.maxZ) / 2;
           const distance = Math.hypot(sx - x, sz - z);
@@ -3848,11 +2387,11 @@ export class WorldGenerator {
     const tier = getTierIndexAtY(y);
     let best: AABBCollider | null = null;
     let bestDistance = radius * radius;
-    for (let cx = Math.floor((x - radius) / span); cx <= Math.floor((x + radius) / span); cx++) {
+    for (let ownerTier=tier-1;ownerTier<=tier+1;ownerTier++) for (let cx = Math.floor((x - radius) / span); cx <= Math.floor((x + radius) / span); cx++) {
       for (let cz = Math.floor((z - radius) / span); cz <= Math.floor((z + radius) / span); cz++) {
-        const chunk = this.chunks.get(`${cx},${cz},${tier}`) ?? this.generateChunk(cx, cz, tier);
+        const chunk = this.chunks.get(`${cx},${cz},${ownerTier}`) ?? this.generateChunk(cx, cz, ownerTier);
         for (const c of chunk.colliders) {
-          if (!c.canTip || !c.cellKey || this.tippedShelves.has(c.cellKey) || this.spentShelfKeys.has(c.cellKey) || this.isCollapseDestroyedShelf(c.cellKey) || Math.abs(c.topY - y) > 2.5) continue;
+          if (!c.canTip || !c.cellKey || this.tippedShelves.has(c.cellKey) || this.spentShelfKeys.has(c.cellKey) || this.isCollapseDestroyedShelf(c.cellKey) || Math.abs(c.minY - y) > 2.5) continue;
           const sx = (c.minX + c.maxX) / 2, sz = (c.minZ + c.maxZ) / 2;
           const d2 = (sx - x) ** 2 + (sz - z) ** 2;
           if (d2 > 3 * 3 && d2 < bestDistance) { best = c; bestDistance = d2; }
@@ -4059,7 +2598,7 @@ export class WorldGenerator {
       shelf.timer += dt;
       if (!shelf.released && shelf.timer >= 0.42) {
         shelf.released = true;
-        shelf.physics.release(shelf.tipDirX, shelf.tipDirZ);
+        shelf.physics.release(shelf.tipDirX, shelf.tipDirZ, 3);
       }
       if (shelf.released) {
         shelf.physics.step(dt);
@@ -4129,10 +2668,14 @@ export class WorldGenerator {
     }
 
     const chunkSpan = CHUNK_CELLS * GRID_PITCH;
-    const minCX = Math.floor((x - radius) / chunkSpan);
-    const maxCX = Math.floor((x + radius) / chunkSpan);
-    const minCZ = Math.floor((z - radius) / chunkSpan);
-    const maxCZ = Math.floor((z + radius) / chunkSpan);
+    // Some architectural members (arch chords, ledges, rail ends) extend
+    // beyond their owner cell. Search one extra cell around chunk boundaries,
+    // then filter by the actual AABB below.
+    const searchRadius = radius + GRID_PITCH;
+    const minCX = Math.floor((x - searchRadius) / chunkSpan);
+    const maxCX = Math.floor((x + searchRadius) / chunkSpan);
+    const minCZ = Math.floor((z - searchRadius) / chunkSpan);
+    const maxCZ = Math.floor((z + searchRadius) / chunkSpan);
 
     for (let t = this.lastCenterTier - 1; t <= this.lastCenterTier + 1; t++) {
       for (let cx = minCX; cx <= maxCX; cx++) {
@@ -4186,6 +2729,9 @@ export class WorldGenerator {
       // Wide natural reading cone (dot > 0.68 within 4.25m, or dot > 0.25 when right at your feet < 1.9m)
       const minDot = dist < 1.9 ? 0.25 : 0.68;
       if (dist < 1.9 || dot > minDot) {
+        // Notes in enclosed rooms must not be read through the surrounding
+        // solid walls. The endpoint sits just above the paper and table.
+        if (this.computeAcousticOcclusion(camPos.x,camPos.y,camPos.z,pq.x,pq.y+0.08,pq.z)>0) continue;
         const metric = dot - dist * 0.08;
         if (metric > bestMetric) {
           bestMetric = metric;
