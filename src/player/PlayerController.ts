@@ -262,7 +262,7 @@ export class PlayerController {
   public onSharedShelfTouch?: (collider: AABBCollider) => void;
   public onPlayerDeath?: () => void;
   /** Return true only when a special realm handled its own respawn. */
-  public onRespawnOverride?: () => boolean;
+  public onRespawnOverride?: (incrementCycle?: boolean) => boolean;
   /** Optional encounter owns the lock; pointer movement is used to struggle. */
   public gazeLock: { isCameraLocked(): boolean; resist(dx: number, dy: number): unknown } | null = null;
   public gazeTarget: THREE.Vector3 | null = null;
@@ -292,21 +292,19 @@ export class PlayerController {
 
   private setupFlashlight(scene: THREE.Scene): void {
     // IMPORTANT: Three.js SpotLight defaults to position (0, +1, 0)!
-    // Reset both SpotLights to exact local (0, 0, 0) so the beam origin & axis
-    // match the camera optical center (50%, 50% reticle) pixel-for-pixel at all distances!
-    // Wide, comfortable beam cone (~76 deg full width) with subtle handheld offset from optical axis
-    // to eliminate flat center-screen specular hotspot glare.
-    this.spotMain = new THREE.SpotLight('#f3e6cf', 0, 92, 0.66, 0.74, 1.12);
+    // Wide, comfortable beam cone (~90 deg full width, widened further in v1.3 per Screen 5 feedback)
+    // with subtle handheld offset from optical axis to eliminate flat center-screen specular hotspot glare.
+    this.spotMain = new THREE.SpotLight('#f3e6cf', 0, 98, 0.78, 0.78, 1.10);
     this.spotMain.position.set(0.14, -0.14, 0.04);
     this.spotMain.castShadow = true;
     this.spotMain.shadow.autoUpdate = false;
     this.spotMain.shadow.mapSize.set(1024, 1024);
     this.spotMain.shadow.camera.near = 0.15;
-    this.spotMain.shadow.camera.far = 52;
+    this.spotMain.shadow.camera.far = 56;
     this.spotMain.shadow.bias = -0.00015;
     this.spotMain.shadow.normalBias = 0.025;
 
-    this.spotSpill = new THREE.SpotLight('#d8c4a6', 0, 32, 1.14, 0.96, 1.35);
+    this.spotSpill = new THREE.SpotLight('#d8c4a6', 0, 38, 1.24, 0.97, 1.32);
     this.spotSpill.position.set(0.14, -0.14, 0.04);
 
     this.spotTarget.position.set(0, 0, -25);
@@ -450,13 +448,13 @@ export class PlayerController {
   }
 
   private applyFlashlightIntensities(): void {
-    this.spotMain.intensity = this.flashlightOn ? 56.0 * this.presenceLightMult : 0;
+    this.spotMain.intensity = this.flashlightOn ? 62.0 * this.presenceLightMult : 0;
     // Keep castShadow=true permanently (zero shader recompilation on toggle) while
     // skipping the 1024x1024 shadow pass whenever the flashlight is off.
     this.spotMain.shadow.autoUpdate = this.flashlightOn;
     if (this.flashlightOn) this.spotMain.shadow.needsUpdate = true;
     // Broad, gentle peripheral fill to widen visible areas without leaking behind walls.
-    this.spotSpill.intensity = this.flashlightOn ? 5.2 * this.presenceLightMult : 0;
+    this.spotSpill.intensity = this.flashlightOn ? 6.2 * this.presenceLightMult : 0;
   }
 
   private isCrouchKeyHeld(): boolean {
@@ -699,7 +697,7 @@ export class PlayerController {
 
   public respawnOnBalcony(incrementCycle: boolean): void {
     this.cancelSpringboardVisual();
-    if (this.onRespawnOverride?.()) return;
+    if (this.onRespawnOverride?.(incrementCycle)) return;
     const spawnOffsets = [-1.25, -0.42, 0.42, 1.25];
     const spawnX = this.coopSharedWorldMode ? (spawnOffsets[this.coopSpawnSlot] ?? 0) : 0;
 

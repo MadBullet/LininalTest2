@@ -126,10 +126,16 @@ export class WorldGenerator {
   private sectorOffsetZ = 0;
   private isAlternateAbyssRealm = false;
   private waterUniforms = {
-    uWaterShallow: { value: new THREE.Color(0.14, 0.34, 0.36) },
-    uWaterDeep: { value: new THREE.Color(0.04, 0.11, 0.13) },
-    uWaterFoam: { value: new THREE.Color(0.68, 0.78, 0.80) },
+    uWaterShallow: { value: new THREE.Color(0.05, 0.12, 0.14) },
+    uWaterDeep: { value: new THREE.Color(0.012, 0.032, 0.04) },
+    uWaterFoam: { value: new THREE.Color(0.22, 0.28, 0.30) },
+    uFlashlightPos: { value: new THREE.Vector3(0, 2, 0) },
+    uFlashlightDir: { value: new THREE.Vector3(0, 0, -1) },
+    uFlashlightOn: { value: 0.0 },
   };
+  private externalRoomActive = false;
+  private externalRoomColliders: AABBCollider[] = [];
+  private externalRoomVisibility = new Map<THREE.Object3D, boolean>();
   private trialStage: EyeTrialStage | null = null;
   private worldObjects: THREE.Object3D[] = [];
   private trialVisibility = new Map<THREE.Object3D, boolean>();
@@ -270,16 +276,17 @@ export class WorldGenerator {
   }
 
   /** Computes uniform circular fog fade bounds that always reach 100% smoothly
-   * inside the circular loaded chunk rim — identical visibility in all 360° directions. */
+   * well inside the circular loaded chunk rim so unloaded horizon grid holes NEVER show (Screen 1 fix). */
   private applyRenderDistanceFog(): void {
     const chunkSpan = CHUNK_CELLS * GRID_PITCH;
-    const maxVisibleMeters = (this.renderDistanceChunks - 0.1) * chunkSpan;
-    this.fogUniforms.uFogFadeStart.value = Math.max(20.0, maxVisibleMeters * 0.64);
-    this.fogUniforms.uFogFadeEnd.value = Math.max(30.0, maxVisibleMeters * 0.96);
+    const maxVisibleMeters = (this.renderDistanceChunks - 0.15) * chunkSpan;
+    const pal = getWorldThemePalette(this.worldTheme);
+    this.fogUniforms.uFogFadeStart.value = Math.max(16.0, maxVisibleMeters * 0.44);
+    this.fogUniforms.uFogFadeEnd.value = Math.max(24.0, maxVisibleMeters * 0.78);
     this.fogUniforms.uFogDensity.value = THREE.MathUtils.clamp(
-      0.0175 * (DEFAULT_RENDER_DISTANCE / this.renderDistanceChunks),
-      0.0125,
-      0.030
+      pal.fogDensity * (DEFAULT_RENDER_DISTANCE / this.renderDistanceChunks),
+      0.0135,
+      0.034
     );
   }
 
@@ -329,9 +336,9 @@ export class WorldGenerator {
 
   private applyThemeVisualPalette(): void {
     const pal = getWorldThemePalette(this.worldTheme);
-    this.fogUniforms.uFogNearColor.value.setRGB(pal.fogNear[0], pal.fogNear[1], pal.fogNear[2]);
-    this.fogUniforms.uFogHorizonColor.value.setRGB(pal.fogHorizon[0], pal.fogHorizon[1], pal.fogHorizon[2]);
-    this.fogUniforms.uFogAbyssColor.value.setRGB(pal.fogAbyss[0], pal.fogAbyss[1], pal.fogAbyss[2]);
+    this.fogUniforms.uFogNearColor.value.set(pal.fogNearHex);
+    this.fogUniforms.uFogHorizonColor.value.set(pal.fogHorizonHex);
+    this.fogUniforms.uFogAbyssColor.value.set(pal.fogAbyssHex);
     this.waterUniforms.uWaterShallow.value.setRGB(pal.waterShallow[0], pal.waterShallow[1], pal.waterShallow[2]);
     this.waterUniforms.uWaterDeep.value.setRGB(pal.waterDeep[0], pal.waterDeep[1], pal.waterDeep[2]);
     this.waterUniforms.uWaterFoam.value.setRGB(pal.waterFoam[0], pal.waterFoam[1], pal.waterFoam[2]);
@@ -344,6 +351,42 @@ export class WorldGenerator {
       this.lampLights[i].color.copy(lampCol);
     }
     this.applyRenderDistanceFog();
+  }
+
+  public setFlashlightWaterUniforms(pos: THREE.Vector3, dir: THREE.Vector3, enabled: boolean): void {
+    this.waterUniforms.uFlashlightPos.value.copy(pos);
+    this.waterUniforms.uFlashlightDir.value.copy(dir);
+    this.waterUniforms.uFlashlightOn.value = enabled ? 1.0 : 0.0;
+  }
+
+  /** Isolates the player inside an external enclosed room (e.g. Soviet Wakeup Room)
+   * while hiding world geometry cleanly and supplying exact room colliders. */
+  public setExternalRoomMode(active: boolean, colliders: AABBCollider[] = []): void {
+    if (active === this.externalRoomActive) {
+      if (active) this.externalRoomColliders = colliders;
+      return;
+    }
+    this.externalRoomActive = active;
+    if (active) {
+      this.externalRoomColliders = colliders;
+      this.externalRoomVisibility.clear();
+      for (const obj of this.worldObjects) {
+        this.externalRoomVisibility.set(obj, obj.visible);
+        obj.visible = false;
+      }
+      this.entranceGroup.visible = false;
+    } else {
+      this.externalRoomColliders = [];
+      for (const [obj, vis] of this.externalRoomVisibility) {
+        obj.visible = vis;
+      }
+      this.externalRoomVisibility.clear();
+      this.entranceGroup.visible = this.worldTheme === 'archive' && !this.isAlternateAbyssRealm;
+    }
+  }
+
+  public isExternalRoomActive(): boolean {
+    return this.externalRoomActive;
   }
 
   private getChunkBuildParams(): ChunkBuildParams {
@@ -639,6 +682,7 @@ export class WorldGenerator {
     this.worldSeed = newSeed;
     this.worldTheme = forcedTheme ?? pickThemeForSeed(newSeed);
     this.applyThemeVisualPalette();
+    const showArchiveBalcony = this.worldTheme === 'archive' && !alternateAbyssRealm && !this.externalRoomActive;
     if (alternateAbyssRealm) {
       this.sectorOffsetX = 460;
       this.sectorOffsetZ = -620;
@@ -646,11 +690,11 @@ export class WorldGenerator {
     } else if (newSeed === 1337) {
       this.sectorOffsetX = 0;
       this.sectorOffsetZ = 0;
-      this.entranceGroup.visible = true;
+      this.entranceGroup.visible = showArchiveBalcony;
     } else {
       this.sectorOffsetX = Math.floor((hash2i(newSeed, 101, newSeed) - 0.5) * 4000);
       this.sectorOffsetZ = Math.floor((hash2i(newSeed, 211, newSeed) - 0.5) * 4000);
-      this.entranceGroup.visible = true;
+      this.entranceGroup.visible = showArchiveBalcony;
     }
 
     this.clearTippedShelves();
@@ -877,13 +921,14 @@ export class WorldGenerator {
     entranceSconce.position.set(0, 4.2, 4.2);
     this.entranceGroup.add(entranceSconce);
 
+    // Exact physical collider matching the archive portal frame only (zero invisible walls beyond the marble balcony!)
     this.entranceColliders.push({
-      minX: -8.0,
-      maxX: 8.0,
-      minZ: 5.35,
-      maxZ: 7.5,
-      minY: TIER_BOTTOM_OFFSET,
-      topY: CEILING_Y,
+      minX: -1.75,
+      maxX: 1.75,
+      minZ: 5.20,
+      maxZ: 5.82,
+      minY: 0.0,
+      topY: 4.85,
       surface: 'wood',
     });
 
@@ -1292,22 +1337,70 @@ export class WorldGenerator {
     });
 
     // -------------------------------------------------------------------------
-    // 5. v1.2 Gigastructure Landmarks & Animated GPU Water Shaders
+    // 5. v1.3 Bespoke Biome Materials, Natural Obsidian Sphere Reflections & Realistic Translucent Water
     // -------------------------------------------------------------------------
-    const sphereGeo = new THREE.SphereGeometry(1, 28, 22);
+    const sphereGeo = new THREE.SphereGeometry(1, 32, 24);
     const waterPlaneGeo = new THREE.PlaneGeometry(1, 1);
+
+    const atriumConcreteTex = this.textures.atriumConcreteMap ?? this.textures.concreteMap;
+    const atriumConcreteMat = new THREE.MeshStandardMaterial({
+      map: atriumConcreteTex,
+      normalMap: this.textures.concreteNormal,
+      normalScale: new THREE.Vector2(0.32, 0.32),
+      roughness: 0.86,
+      metalness: 0.0,
+      color: new THREE.Color('#c8c1b4'),
+    });
+    atriumConcreteTex?.repeat?.set(2, 2);
+    this.applyAtmosphericFogShader(atriumConcreteMat, true);
+
+    const atriumCeilingMat = new THREE.MeshStandardMaterial({
+      map: this.textures.atriumCeilingMap ?? this.textures.ceilingMap,
+      emissive: new THREE.Color('#b6a482'),
+      emissiveMap: this.textures.atriumCeilingMap ?? this.textures.ceilingMap,
+      emissiveIntensity: 0.42,
+      roughness: 0.72,
+      metalness: 0.0,
+    });
+    this.applyAtmosphericFogShader(atriumCeilingMat);
+
+    const sluiceConcreteTex = this.textures.sluiceConcreteMap ?? this.textures.concreteMap;
+    const sluiceConcreteMat = new THREE.MeshStandardMaterial({
+      map: sluiceConcreteTex,
+      normalMap: this.textures.concreteNormal,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      roughness: 0.78,
+      metalness: 0.06,
+      color: new THREE.Color('#8e9698'),
+    });
+    sluiceConcreteTex?.repeat?.set(2, 2);
+    this.applyAtmosphericFogShader(sluiceConcreteMat, true);
+
+    const stairwellFloorTex = this.textures.stairwellFloorMap ?? this.textures.concreteMap;
+    const stairwellFloorMat = new THREE.MeshStandardMaterial({
+      map: stairwellFloorTex,
+      normalMap: this.textures.concreteNormal,
+      normalScale: new THREE.Vector2(0.42, 0.42),
+      roughness: 0.90,
+      metalness: 0.02,
+      color: new THREE.Color('#8c8982'),
+    });
+    stairwellFloorTex?.repeat?.set(3, 3);
+    this.applyAtmosphericFogShader(stairwellFloorMat, true);
 
     const poolTileTex = this.textures.poolTileMap ?? this.textures.marbleMap;
     const poolTileMat = new THREE.MeshStandardMaterial({
       map: poolTileTex,
-      roughness: 0.36,
-      metalness: 0.08,
+      roughness: 0.38,
+      metalness: 0.06,
     });
     poolTileTex?.repeat?.set(4, 4);
     this.applyAtmosphericFogShader(poolTileMat);
 
     const stairwellWallMat = new THREE.MeshStandardMaterial({
       map: this.textures.stairwellWallMap ?? this.textures.concreteMap,
+      normalMap: this.textures.concreteNormal,
+      normalScale: new THREE.Vector2(0.45, 0.45),
       roughness: 0.94,
       metalness: 0.0,
     });
@@ -1315,34 +1408,36 @@ export class WorldGenerator {
 
     const door37Mat = new THREE.MeshStandardMaterial({
       map: this.textures.door37Map ?? this.textures.woodMap,
-      roughness: 0.88,
-      metalness: 0.0,
+      roughness: 0.86,
+      metalness: 0.04,
     });
     this.applyAtmosphericFogShader(door37Mat, true);
 
     const glassCyanMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#ffffff'),
-      roughness: 0.14,
-      metalness: 0.15,
+      color: new THREE.Color('#a4c4cc'),
+      roughness: 0.16,
+      metalness: 0.12,
       transparent: true,
-      opacity: 0.44,
+      opacity: 0.34,
     });
     this.applyAtmosphericFogShader(glassCyanMat);
 
     const emissiveWarmMat = new THREE.MeshBasicMaterial({
       map: this.textures.atriumCeilingMap ?? this.textures.ceilingMap,
-      color: new THREE.Color('#ffffff'),
+      color: new THREE.Color('#e0cfa6'),
     });
 
     const emissiveBlueMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color('#ffffff'),
+      color: new THREE.Color('#5a7da8'),
     });
 
-    // Colossal polished Black Monolith Sphere (Photo 2): mirror-smooth metallic obsidian catching RealtimeReflections!
+    // Colossal polished Black Monolith Sphere (Screen 2 fix): rich natural obsidian reflections via existing
+    // scene.environment CubeCamera with high envMapIntensity & clear specular sheen (ZERO extra render cost!)
     const monolithSphereMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#090b0d'),
-      roughness: 0.07,
-      metalness: 0.95,
+      color: new THREE.Color('#1a2229'),
+      roughness: 0.055,
+      metalness: 0.94,
+      envMapIntensity: 2.85,
     });
     this.applyAtmosphericFogShader(monolithSphereMat);
 
@@ -1362,14 +1457,15 @@ export class WorldGenerator {
         new THREE.MeshBasicMaterial({
           map: tex,
           transparent: true,
-          opacity: 0.88,
+          opacity: 0.84,
           depthWrite: false,
           polygonOffset: true,
           polygonOffsetFactor: -2,
         })
     );
 
-    // Single shared GPU ShaderMaterial for pools & shallow reflective canals (zero CPU vertex updates!)
+    // Realistic, dark, calm, semi-transparent water shader (Screen 2 fix: zero white neon glare!
+    // Clearly reveals basin floor/tiles underneath, adds natural Fresnel dark-sky sheen & real flashlight reflection!)
     const waterSurfaceMat = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
@@ -1379,6 +1475,9 @@ export class WorldGenerator {
         uWaterShallow: this.waterUniforms.uWaterShallow,
         uWaterDeep: this.waterUniforms.uWaterDeep,
         uWaterFoam: this.waterUniforms.uWaterFoam,
+        uFlashlightPos: this.waterUniforms.uFlashlightPos,
+        uFlashlightDir: this.waterUniforms.uFlashlightDir,
+        uFlashlightOn: this.waterUniforms.uFlashlightOn,
         uFogNearColor: this.fogUniforms.uFogNearColor,
         uFogHorizonColor: this.fogUniforms.uFogHorizonColor,
         uFogDensity: this.fogUniforms.uFogDensity,
@@ -1405,6 +1504,9 @@ export class WorldGenerator {
         uniform vec3 uWaterShallow;
         uniform vec3 uWaterDeep;
         uniform vec3 uWaterFoam;
+        uniform vec3 uFlashlightPos;
+        uniform vec3 uFlashlightDir;
+        uniform float uFlashlightOn;
         uniform vec3 uFogNearColor;
         uniform vec3 uFogHorizonColor;
         uniform float uFogDensity;
@@ -1414,21 +1516,43 @@ export class WorldGenerator {
         varying vec2 vUv;
         varying vec3 vWP;
         void main() {
-          vec2 p = vWP.xz * 0.72;
-          float w1 = sin(p.x * 2.4 + uTime * 1.35 + sin(p.y * 1.9 - uTime * 0.85));
-          float w2 = cos(p.y * 3.1 - uTime * 1.15 + cos(p.x * 2.2 + uTime * 0.92));
-          float w3 = sin((p.x + p.y) * 4.5 + uTime * 1.8);
-          float ripple = (w1 + w2) * 0.35 + w3 * 0.16;
-          vec3 n = normalize(vec3(w1 * 0.09, 1.0, w2 * 0.09));
+          vec2 p = vWP.xz * 0.85;
+          float w1 = sin(p.x * 2.6 + uTime * 0.95 + sin(p.y * 2.1 - uTime * 0.62));
+          float w2 = cos(p.y * 3.3 - uTime * 0.82 + cos(p.x * 2.5 + uTime * 0.74));
+          float w3 = sin((p.x - p.y) * 5.2 + uTime * 1.18);
+          float ripple = (w1 + w2) * 0.34 + w3 * 0.14;
+          vec3 n = normalize(vec3(w1 * 0.065 + w3 * 0.025, 1.0, w2 * 0.065 - w3 * 0.025));
+
           vec3 viewDir = normalize(uCameraPos - vWP);
-          float fresnel = pow(1.0 - max(abs(dot(viewDir, n)), 0.0), 3.0);
+          float ndv = max(abs(dot(viewDir, n)), 0.0);
+          float fresnel = pow(1.0 - ndv, 3.6);
 
-          float caustic = smoothstep(0.32, 0.92, ripple * 0.5 + 0.5);
+          // Restrained underwater caustic modulation & subtle wet rim along basin edges
+          float caustic = smoothstep(0.36, 0.94, ripple * 0.5 + 0.5);
           float edgeDist = min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y));
-          float edgeFoam = (1.0 - smoothstep(0.0, 0.065, edgeDist)) * (0.45 + 0.35 * caustic);
+          float edgeMeniscus = (1.0 - smoothstep(0.0, 0.045, edgeDist)) * 0.24;
 
-          vec3 col = mix(uWaterDeep, uWaterShallow, clamp(0.45 + caustic * 0.42, 0.0, 1.0));
-          col = mix(col, uWaterFoam, clamp(fresnel * 0.52 + edgeFoam * 0.45 + pow(caustic, 4.0) * 0.18, 0.0, 0.9));
+          // Natural dark depth color + sky/horizon reflection tint (never blown-out white!)
+          vec3 baseCol = mix(uWaterDeep, uWaterShallow, clamp(0.35 + caustic * 0.28, 0.0, 1.0));
+          vec3 envRefl = mix(uFogHorizonColor * 1.45, uWaterFoam, 0.32);
+          vec3 col = mix(baseCol, envRefl, clamp(fresnel * 0.68 + edgeMeniscus, 0.0, 0.78));
+
+          // Soft overhead ambient glint on wave crests
+          vec3 halfUp = normalize(viewDir + normalize(vec3(0.12, 1.0, -0.10)));
+          float specUp = pow(max(dot(n, halfUp), 0.0), 48.0) * 0.16;
+          col += uWaterFoam * specUp;
+
+          // Real dynamic handheld flashlight reflection dancing on water ripples
+          if (uFlashlightOn > 0.5) {
+            vec3 toFrag = vWP - uFlashlightPos;
+            float fDist = length(toFrag);
+            vec3 toFragDir = toFrag / max(fDist, 0.001);
+            float cone = smoothstep(0.70, 0.94, dot(toFragDir, normalize(uFlashlightDir)));
+            float atten = 1.0 / (1.0 + 0.045 * fDist * fDist);
+            vec3 halfFlash = normalize(viewDir - toFragDir);
+            float flashSpec = pow(max(dot(n, halfFlash), 0.0), 36.0);
+            col += vec3(0.75, 0.68, 0.54) * cone * atten * (0.28 + flashSpec * 1.15);
+          }
 
           float dist = length(vWP - uCameraPos);
           float fogF = clamp(
@@ -1437,13 +1561,14 @@ export class WorldGenerator {
             1.0
           );
           vec3 fogCol = mix(uFogNearColor, uFogHorizonColor, smoothstep(10.0, uFogFadeEnd, dist));
-          float alpha = clamp(0.62 + fresnel * 0.28 + edgeFoam * 0.22, 0.56, 0.92);
-          gl_FragColor = vec4(mix(col, fogCol, fogF), alpha * (1.0 - fogF * 0.65));
+          // True water transparency: ~0.28 looking straight down (see basin tile/concrete!), ~0.62 at grazing Fresnel
+          float alpha = clamp(0.28 + fresnel * 0.36 + edgeMeniscus * 0.30, 0.24, 0.66);
+          gl_FragColor = vec4(mix(col, fogCol, fogF), alpha * (1.0 - fogF * 0.72));
         }
       `,
     });
 
-    // Vertical cascading waterfall GPU ShaderMaterial
+    // Dark, translucent, realistic cascading waterfall shader (Screen 8 fix: zero bright neon bar!)
     const waterfallMat = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
@@ -1486,12 +1611,15 @@ export class WorldGenerator {
         varying vec2 vUv;
         varying vec3 vWP;
         void main() {
-          float edgeX = smoothstep(0.0, 0.16, vUv.x) * (1.0 - smoothstep(0.84, 1.0, vUv.x));
-          float edgeY = smoothstep(0.0, 0.14, vUv.y) * (1.0 - smoothstep(0.92, 1.0, vUv.y));
-          float s1 = 0.5 + 0.5 * sin(vUv.x * 28.0 + sin(vUv.y * 12.0 + uTime * 9.0));
-          float s2 = 0.5 + 0.5 * sin(vUv.x * 52.0 - uTime * 3.0 + vUv.y * 24.0 + uTime * 13.5);
-          float foam = smoothstep(0.32, 0.88, s1 * 0.6 + s2 * 0.45);
-          vec3 col = mix(uWaterShallow * 1.15, uWaterFoam, foam * 0.72 + (1.0 - vUv.y) * 0.22);
+          float edgeX = smoothstep(0.0, 0.20, vUv.x) * (1.0 - smoothstep(0.80, 1.0, vUv.x));
+          float edgeY = smoothstep(0.0, 0.24, vUv.y) * (1.0 - smoothstep(0.90, 1.0, vUv.y));
+          // Layered falling translucent water filaments moving downward (+vUv.y increases upward)
+          float flow1 = 0.5 + 0.5 * sin(vUv.x * 34.0 + sin(vUv.y * 10.0 + uTime * 7.5));
+          float flow2 = 0.5 + 0.5 * sin(vUv.x * 68.0 - 1.7 + vUv.y * 18.0 + uTime * 11.2);
+          float mist = smoothstep(0.28, 0.90, flow1 * 0.55 + flow2 * 0.45);
+          // Restrained moody wet-slate water filaments — never bright cyan/white!
+          vec3 darkStream = mix(uWaterShallow * 0.55, uFogHorizonColor * 1.15, 0.35);
+          vec3 col = mix(darkStream, uWaterFoam * 0.82, mist * 0.52);
           float dist = length(vWP - uCameraPos);
           float fogF = clamp(
             max(1.0 - exp(-pow(dist * uFogDensity, 1.32)), smoothstep(uFogFadeStart, uFogFadeEnd, dist)),
@@ -1499,9 +1627,9 @@ export class WorldGenerator {
             1.0
           );
           vec3 fogCol = mix(uFogNearColor, uFogHorizonColor, smoothstep(10.0, uFogFadeEnd, dist));
-          float alpha = edgeX * edgeY * (0.42 + foam * 0.42);
+          float alpha = edgeX * edgeY * (0.14 + mist * 0.28);
           if (alpha < 0.02) discard;
-          gl_FragColor = vec4(mix(col, fogCol, fogF), alpha * (1.0 - fogF * 0.8));
+          gl_FragColor = vec4(mix(col, fogCol, fogF), alpha * (1.0 - fogF * 0.85));
         }
       `,
     });
@@ -1535,6 +1663,10 @@ export class WorldGenerator {
       folioMat,
       pageMat,
       plaqueMats,
+      atriumConcreteMat,
+      atriumCeilingMat,
+      sluiceConcreteMat,
+      stairwellFloorMat,
       poolTileMat,
       stairwellWallMat,
       door37Mat,
@@ -1747,7 +1879,11 @@ export class WorldGenerator {
     }
 
     const centerTier = getTierIndexAtY(playerY);
-    this.entranceGroup.visible = !this.isAlternateAbyssRealm && Math.abs(centerTier) <= 1;
+    this.entranceGroup.visible =
+      !this.externalRoomActive &&
+      this.worldTheme === 'archive' &&
+      !this.isAlternateAbyssRealm &&
+      Math.abs(centerTier) <= 1;
 
     const cx = Math.floor(playerX / (CHUNK_CELLS * GRID_PITCH));
     const cz = Math.floor(playerZ / (CHUNK_CELLS * GRID_PITCH));
@@ -2575,7 +2711,7 @@ export class WorldGenerator {
           c.maxX < pos.x - 14 || c.minX > pos.x + 14 || c.maxZ < pos.z - 14 || c.minZ > pos.z + 14) return;
       boxes.push({ minX: c.minX, maxX: c.maxX, minY: c.minY, maxY: c.topY, minZ: c.minZ, maxZ: c.maxZ });
     };
-    if (!this.isAlternateAbyssRealm) this.entranceColliders.forEach(addCollider);
+    if (this.worldTheme === 'archive' && !this.isAlternateAbyssRealm) this.entranceColliders.forEach(addCollider);
     // Simulate terrain at the shelf, not the host's camera. Distant cooperative
     // players may disturb a shelf in a chunk the host has not rendered.
     const span = CHUNK_CELLS * GRID_PITCH;
@@ -2667,6 +2803,13 @@ export class WorldGenerator {
     minY = -Infinity,
     maxY = Infinity
   ): void {
+    if (this.externalRoomActive) {
+      out.length = 0;
+      for (let i = 0; i < this.externalRoomColliders.length; i++) {
+        out.push(this.externalRoomColliders[i]);
+      }
+      return;
+    }
     if (this.trialStage) {
       this.trialStage.queryColliders(x, z, out, radius);
       return;
@@ -2674,7 +2817,7 @@ export class WorldGenerator {
     out.length = 0;
     const filterY = minY > -Infinity || maxY < Infinity;
 
-    if (!this.isAlternateAbyssRealm) {
+    if (this.worldTheme === 'archive' && !this.isAlternateAbyssRealm) {
       for (let i = 0; i < this.entranceColliders.length; i++) {
         const c = this.entranceColliders[i];
         if (filterY && (c.topY < minY || c.minY > maxY)) continue;

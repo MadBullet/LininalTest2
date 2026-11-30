@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import type { WorldGenerator } from './WorldGenerator';
 import type { CrtCollapseScreenInfo } from '../graphics/AtmosphereAndPost';
+import {
+  RemoteCharacterAvatar,
+  type CharacterArchetypeId,
+} from '../coop/CharacterModel';
+import type { PlayerAnimState } from '../player/PlayerController';
 
 export interface RecursionAnomalyNode {
   id: string;
@@ -10,13 +15,15 @@ export interface RecursionAnomalyNode {
 }
 
 export interface RecursionUpdateResult {
-  /** Scale to apply to the local player (1.0 normal, down to 0.24 inside recursion radius) */
+  /** Scale to apply to the local player (1.0 normal, smoothly down to 0.22 near the center) */
   playerScale: number;
-  /** True while local player is actively inside the 2m recursion anomaly */
+  /** True while local player is actively inside the distance-driven recursion field */
   inRecursion: boolean;
+  /** Normalized depth inside the anomaly (0 outside -> 1 right at point of no return) */
+  recursionDepth: number;
   /** Active anomaly center (for co-op duplicate synchronization) */
   anomalyCenter: THREE.Vector3 | null;
-  /** Optional world-space horizontal nudge when completing the 1-cycle return to 1.0 scale */
+  /** Optional world-space horizontal nudge when crossing the center point of no return */
   cycleReturnPos: THREE.Vector3 | null;
   /** True on the exact frame the anomaly begins its CRT collapse + vacuum pop */
   justCollapsed: boolean;
@@ -26,20 +33,37 @@ export interface RecursionUpdateResult {
   nearestActiveDist: number;
 }
 
-const TRIGGER_RADIUS = 2.0;
-const RELEASE_RADIUS = 2.45;
-const MIN_SCALE = 0.24;
-const SHRINK_CYCLE_SECONDS = 2.35;
-const COLLAPSE_DURATION = 0.52;
-const PORTAL_ACTIVE_RANGE = 13.0;
+export interface RecursionSelfAvatarSync {
+  skinId: CharacterArchetypeId;
+  animState: PlayerAnimState;
+  flashlightOn: boolean;
+  pitch: number;
+  vx?: number;
+  vy?: number;
+  vz?: number;
+}
+
+/** Outer radius where distance-driven shrinking begins seamlessly (no sudden snap) */
+export const RECURSION_OUTER_RADIUS = 3.25;
+/** Inner center point-of-no-return: crossing this snaps back to 1.0x and collapses the anomaly forever */
+export const RECURSION_NO_RETURN_RADIUS = 0.48;
+const MIN_SCALE = 0.22;
+const COLLAPSE_DURATION = 0.54;
+const PORTAL_ACTIVE_RANGE = 11.0;
+
+/** Layer used exclusively for the local player's external self-silhouette inside portalCamera RTT */
+const SELF_AVATAR_LAYER = 2;
 
 /**
- * Spatial "Recursion" Anomaly:
- * - Spawns ONLY in open, non-cramped spaces (verified via `world.isOpenSpaceForAnomaly`).
- * - Within a 2 m radius, smoothly shrinks the player (1.0 -> 0.24) while rendering a
- *   lightweight 256×256 30Hz RTT recursive perspective (active ONLY when within 13 m; 0 ms GPU otherwise).
- * - After 1 full cycle, snaps the player back to 1.0 scale, triggers a transparent localized
- *   horizontal CRT-TV collapse distortion + vacuum pop SFX, and permanently consumes that location.
+ * Spatial "Recursion" Anomaly (v1.3 Overhaul):
+ * - Idle state: subtle, almost-invisible transparent air refraction shimmer blending with surroundings (zero grey ring/disc!).
+ * - Distance-driven scale: shrinking depth is strictly controlled by distance to center (`3.25m -> 0.48m`).
+ *   Players can step in, shrink, pause, back out, regrow smoothly back to `1.0x`, and walk back & forth freely!
+ * - Volumetric recursive center: inside the shrinking core, a lightweight 256×256 30Hz RTT camera (`portalCamera`)
+ *   observes an external enlarged-scale vantage of the player's own `layer 2` silhouette entering the anomaly,
+ *   blending seamlessly without hard borders into the shrinking center.
+ * - Point of no return (`dist <= 0.48m`): seamlessly restores `1.0x` scale on the exit side, triggers a transparent
+ *   localized horizontal CRT-TV air collapse + vacuum pop SFX, and permanently removes this anomaly instance.
  */
 export class RecursionAnomalyController {
   private readonly scene: THREE.Scene;
@@ -47,32 +71,40 @@ export class RecursionAnomalyController {
   private readonly consumedIds = new Set<string>();
 
   private activeNode: RecursionAnomalyNode | null = null;
-  private shrinkingNode: RecursionAnomalyNode | null = null;
-  private cycleProgress = 0;
+  private engagedNode: RecursionAnomalyNode | null = null;
+  private currentDepth = 0;
   private currentScale = 1.0;
 
-  // Visual lens mesh + low-res active-only RTT portal camera
+  // Frameless, borderless volumetric refraction core (zero visible ring!)
   private readonly lensGroup = new THREE.Group();
-  private readonly lensDisc: THREE.Mesh;
-  private readonly lensRing: THREE.Mesh;
+  private readonly lensCore: THREE.Mesh;
   private readonly lensMat: THREE.ShaderMaterial;
-  private readonly ringMat: THREE.MeshBasicMaterial;
-  private readonly portalCamera = new THREE.PerspectiveCamera(74, 1, 0.15, 75);
+  private readonly portalCamera = new THREE.PerspectiveCamera(64, 1, 0.15, 70);
   private portalRT: THREE.WebGLRenderTarget | null = null;
   private lastPortalRenderMs = -1000;
   private autoSpawnCooldown = 14.0;
   private spawnCounter = 0;
 
+  // Local self-silhouette avatar placed strictly on Layer 2 (invisible to main camera, visible to portalCamera!)
+  private selfAvatar: RemoteCharacterAvatar | null = null;
+  private selfAvatarSkin: CharacterArchetypeId = 'archivist';
+
   private readonly scratchVec = new THREE.Vector3();
   private readonly scratchDir = new THREE.Vector3();
   private readonly scratchProj = new THREE.Vector3();
+  private readonly scratchCamPos = new THREE.Vector3();
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
     this.lensGroup.name = 'RecursionAnomalyLens';
     this.lensGroup.visible = false;
 
-    // Transparent swirling Droste-lens shader showing the outer recursive RTT view
+    // Portal camera sees normal world (layer 0) AND the local player's external silhouette (layer 2)
+    this.portalCamera.layers.enable(0);
+    this.portalCamera.layers.enable(SELF_AVATAR_LAYER);
+
+    // Subtle transparent air-shimmer shader at idle -> seamless volumetric external-perspective
+    // portal dissolving directly inside the shrinking core as the player enters!
     this.lensMat = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
@@ -81,7 +113,7 @@ export class RecursionAnomalyController {
         tPortal: { value: null },
         uHasPortal: { value: 0.0 },
         uTime: { value: 0.0 },
-        uIntensity: { value: 0.0 },
+        uDepth: { value: 0.0 },
         uCollapse: { value: 0.0 },
       },
       vertexShader: `
@@ -95,7 +127,7 @@ export class RecursionAnomalyController {
         uniform sampler2D tPortal;
         uniform float uHasPortal;
         uniform float uTime;
-        uniform float uIntensity;
+        uniform float uDepth;
         uniform float uCollapse;
         varying vec2 vUv;
         void main() {
@@ -103,44 +135,73 @@ export class RecursionAnomalyController {
           float r = length(p);
           if (r > 1.0) discard;
 
-          // Subtle transparent spatial refraction ripple
+          // Ultra-soft Gaussian falloff so there is NEVER a hard circle or visible grey rim!
+          float softMask = exp(-r * r * mix(4.6, 2.35, uDepth)) * (1.0 - smoothstep(0.72, 1.0, r));
           float ang = atan(p.y, p.x);
-          float ripple = sin(r * 18.0 - uTime * 3.8 + sin(ang * 3.0)) * 0.022;
-          vec2 pUv = clamp(vUv + normalize(p + vec2(0.0001)) * ripple, vec2(0.01), vec2(0.99));
 
-          vec3 col = vec3(0.45, 0.62, 0.72);
+          // Delicate transparent air-heat refraction waves (subtle shimmer before entry)
+          float wave1 = sin(r * 16.0 - uTime * 2.4 + sin(ang * 3.0 + uTime * 0.7));
+          float wave2 = cos(r * 24.0 + uTime * 1.9 - ang * 2.0);
+          float shimmer = 0.5 + 0.5 * (wave1 * 0.6 + wave2 * 0.4);
+          vec2 distort = normalize(p + vec2(0.0001)) * (wave1 * 0.018 * (1.0 - r));
+
+          // Recursive Droste zoom inside the core as player steps deeper
+          float zoom = mix(1.0, 0.72, uDepth);
+          vec2 pUv = clamp((vUv - 0.5) * zoom + 0.5 + distort, vec2(0.01), vec2(0.99));
+
+          vec3 col = vec3(0.42, 0.48, 0.54) * (0.28 + 0.22 * shimmer);
           if (uHasPortal > 0.5) {
-            col = texture2D(tPortal, pUv).rgb;
-            // Subtle inner Droste ring echo
-            vec2 innerUv = clamp((vUv - 0.5) * 2.2 + 0.5, vec2(0.01), vec2(0.99));
-            vec3 innerCol = texture2D(tPortal, innerUv).rgb;
-            float innerMask = 1.0 - smoothstep(0.32, 0.44, r);
-            col = mix(col, innerCol * 1.08, innerMask * (0.45 + 0.35 * uIntensity));
+            vec3 outerView = texture2D(tPortal, pUv).rgb;
+            // Subtle recursive self-echo deeper inside the center
+            vec2 echoUv = clamp((vUv - 0.5) * 1.85 + 0.5 + distort * 1.4, vec2(0.01), vec2(0.99));
+            vec3 echoView = texture2D(tPortal, echoUv).rgb;
+            float echoMask = exp(-r * r * 7.5) * uDepth * 0.55;
+            col = mix(outerView, echoView * 1.04, echoMask);
           }
 
-          // Edge chromatic fresnel shimmer (transparent air distortion look)
-          float edge = smoothstep(0.62, 0.96, r) * (1.0 - smoothstep(0.94, 1.0, r));
-          col += vec3(0.55, 0.85, 0.98) * edge * 0.65;
-          float alpha = (1.0 - smoothstep(0.76, 1.0, r)) * (0.42 + uIntensity * 0.44) * (1.0 - uCollapse);
+          // At idle (uDepth = 0): whisper-quiet transparent air shimmer (alpha <= 0.13)
+          // Inside (uDepth -> 1): smoothly reveals the enlarged external self-view right in the shrinking center!
+          float idleAlpha = softMask * (0.04 + 0.09 * shimmer);
+          float engagedAlpha = softMask * mix(0.16, 0.90, smoothstep(0.02, 0.65, uDepth));
+          float alpha = mix(idleAlpha, engagedAlpha, smoothstep(0.0, 0.22, uDepth)) * (1.0 - uCollapse);
+          if (alpha < 0.005) discard;
           gl_FragColor = vec4(col, alpha);
         }
       `,
     });
 
-    this.lensDisc = new THREE.Mesh(new THREE.CircleGeometry(1.15, 36), this.lensMat);
-    this.lensGroup.add(this.lensDisc);
-
-    this.ringMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color('#9cd8ee'),
-      transparent: true,
-      opacity: 0.26,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    this.lensRing = new THREE.Mesh(new THREE.RingGeometry(1.10, 1.18, 40), this.ringMat);
-    this.lensGroup.add(this.lensRing);
-
+    // Single frameless circular quad (scaled down cleanly as the player approaches the shrinking core)
+    this.lensCore = new THREE.Mesh(new THREE.CircleGeometry(1.18, 36), this.lensMat);
+    this.lensGroup.add(this.lensCore);
     this.scene.add(this.lensGroup);
+  }
+
+  private ensureSelfAvatar(skinId: CharacterArchetypeId): RemoteCharacterAvatar | null {
+    // Only instantiate avatar in browser / DOM-stub environments where Canvas exists
+    if (typeof document === 'undefined') return null;
+    if (!this.selfAvatar) {
+      try {
+        this.selfAvatar = new RemoteCharacterAvatar('', skinId);
+        this.selfAvatarSkin = skinId;
+        // Hide nametag & place every mesh strictly on Layer 2 (main camera never renders it!)
+        this.selfAvatar.root.traverse((obj) => {
+          obj.layers.set(SELF_AVATAR_LAYER);
+          if (obj instanceof THREE.Sprite) obj.visible = false;
+        });
+        this.selfAvatar.root.visible = false;
+        this.scene.add(this.selfAvatar.root);
+      } catch {
+        return null;
+      }
+    } else if (this.selfAvatarSkin !== skinId) {
+      this.selfAvatarSkin = skinId;
+      this.selfAvatar.updateProfile('', skinId);
+      this.selfAvatar.root.traverse((obj) => {
+        obj.layers.set(SELF_AVATAR_LAYER);
+        if (obj instanceof THREE.Sprite) obj.visible = false;
+      });
+    }
+    return this.selfAvatar;
   }
 
   private ensurePortalRT(): THREE.WebGLRenderTarget {
@@ -170,20 +231,20 @@ export class RecursionAnomalyController {
     return this.currentScale;
   }
 
-  /** Resets world-local anomalies when switching realms/seeds (keeps consumed history per realm seed). */
+  /** Resets world-local anomalies when switching realms/seeds. */
   public resetForNewRealm(): void {
     this.nodes.length = 0;
     this.activeNode = null;
-    this.shrinkingNode = null;
-    this.cycleProgress = 0;
+    this.engagedNode = null;
+    this.currentDepth = 0;
     this.currentScale = 1.0;
     this.lensGroup.visible = false;
-    this.autoSpawnCooldown = 12.0;
+    if (this.selfAvatar) this.selfAvatar.root.visible = false;
+    this.autoSpawnCooldown = 10.0;
   }
 
   /**
-   * Attempts to spawn a "Recursion" anomaly at an explicit open-space position (used by F4 debug menu
-   * and open-space world discovery). Refuses cramped locations unless `bypassOpenCheck` is false-fallback.
+   * Attempts to spawn a "Recursion" anomaly at an explicit open-space position (used by F4 debug menu).
    */
   public spawnNearPlayer(
     playerPos: THREE.Vector3,
@@ -195,14 +256,13 @@ export class RecursionAnomalyController {
     const rightX = Math.cos(playerYaw);
     const rightZ = -Math.sin(playerYaw);
 
-    // Try several open distances in front of the player (prefer 5.5m ahead in open air)
     const candidates: Array<[number, number]> = [
       [5.5, 0],
       [4.2, 0],
       [7.0, 0],
       [5.5, 2.2],
       [5.5, -2.2],
-      [3.5, 0],
+      [3.6, 0],
     ];
 
     for (const [dist, side] of candidates) {
@@ -210,7 +270,7 @@ export class RecursionAnomalyController {
       const tz = playerPos.z + fwdZ * dist + rightZ * side;
       const ty = playerPos.y;
       if (world.isOpenSpaceForAnomaly(tx, ty, tz)) {
-        const pos = new THREE.Vector3(tx, ty + 1.35, tz);
+        const pos = new THREE.Vector3(tx, ty + 1.32, tz);
         const id = `f4_rec_${++this.spawnCounter}_${Math.round(tx)}_${Math.round(tz)}`;
         const node: RecursionAnomalyNode = {
           id,
@@ -220,7 +280,7 @@ export class RecursionAnomalyController {
         };
         this.nodes.push(node);
         this.activeNode = node;
-        return { ok: true, position: pos, messageRu: 'Аномалия «Рекурсия» появилась впереди.' };
+        return { ok: true, position: pos, messageRu: 'Аномалия «Рекурсия» появилась впереди (едва заметная рябь).' };
       }
     }
 
@@ -231,16 +291,14 @@ export class RecursionAnomalyController {
     };
   }
 
-  /**
-   * Direct spawn helper for deterministic tests and procedural open-space placement.
-   */
+  /** Direct spawn helper for deterministic tests and procedural open-space placement. */
   public spawnAtOpenPosition(
     id: string,
     position: THREE.Vector3,
     world: WorldGenerator
   ): boolean {
     if (this.consumedIds.has(id)) return false;
-    if (!world.isOpenSpaceForAnomaly(position.x, position.y - 1.35, position.z)) {
+    if (!world.isOpenSpaceForAnomaly(position.x, position.y - 1.32, position.z)) {
       return false;
     }
     const existing = this.nodes.find((n) => n.id === id);
@@ -256,8 +314,10 @@ export class RecursionAnomalyController {
   }
 
   /**
-   * Updates anomaly lifecycle, 2m shrinking cycle, 1-cycle permanent consumption,
-   * and optional low-res 30Hz RTT recursive projection (runs ONLY when near an active anomaly).
+   * Updates distance-driven Recursion anomaly:
+   * - Distance directly sets scale (`OUTER_RADIUS 3.25m -> NO_RETURN 0.48m`).
+   * - Backing away restores player to `1.0x` cleanly without collapsing.
+   * - Crossing the center point-of-no-return snaps to `1.0x`, triggers CRT air-collapse + pop, and deletes this instance forever.
    */
   public update(
     dt: number,
@@ -266,25 +326,29 @@ export class RecursionAnomalyController {
     playerYaw: number,
     camera: THREE.PerspectiveCamera,
     world: WorldGenerator,
-    renderer?: THREE.WebGLRenderer
+    renderer?: THREE.WebGLRenderer,
+    selfSync?: RecursionSelfAvatarSync
   ): RecursionUpdateResult {
     const clampedDt = Math.min(0.05, Math.max(0, dt));
 
-    // Rare organic open-space discovery spawn while exploring (> 28m from spawn)
+    // Organic open-space discovery spawn while exploring (naturally more frequent in Stairwell #37!)
+    const isStairwell = typeof world.getWorldTheme === 'function' && world.getWorldTheme() === 'stairwell';
     this.autoSpawnCooldown -= clampedDt;
-    if (this.autoSpawnCooldown <= 0 && this.nodes.filter((n) => n.state === 'active').length < 2) {
-      this.autoSpawnCooldown = 26.0;
+    if (this.autoSpawnCooldown <= 0 && this.nodes.filter((n) => n.state === 'active').length < (isStairwell ? 3 : 2)) {
+      this.autoSpawnCooldown = isStairwell ? 13.0 : 25.0;
       const distFromOrigin = Math.hypot(playerPos.x, playerPos.z);
-      if (distFromOrigin > 24.0) {
+      const minOriginDist = isStairwell ? 10.0 : 24.0;
+      if (distFromOrigin > minOriginDist) {
         const fwdX = -Math.sin(playerYaw);
         const fwdZ = -Math.cos(playerYaw);
-        const tx = playerPos.x + fwdX * 12.5;
-        const tz = playerPos.z + fwdZ * 12.5;
-        const cellId = `world_rec_${Math.round(tx / 18)}_${Math.round(playerPos.y / 15)}_${Math.round(tz / 18)}`;
+        const aheadDist = isStairwell ? 9.5 : 12.5;
+        const tx = playerPos.x + fwdX * aheadDist;
+        const tz = playerPos.z + fwdZ * aheadDist;
+        const cellId = `world_rec_${Math.round(tx / 16)}_${Math.round(playerPos.y / 6)}_${Math.round(tz / 16)}`;
         if (!this.consumedIds.has(cellId) && world.isOpenSpaceForAnomaly(tx, playerPos.y, tz)) {
           this.nodes.push({
             id: cellId,
-            position: new THREE.Vector3(tx, playerPos.y + 1.35, tz),
+            position: new THREE.Vector3(tx, playerPos.y + 1.32, tz),
             state: 'active',
             collapseTimer: 0,
           });
@@ -311,97 +375,90 @@ export class RecursionAnomalyController {
         }
         continue;
       }
-      const d = Math.hypot(playerPos.x - n.position.x, playerPos.z - n.position.z);
-      const dy = Math.abs(playerPos.y + 1.0 - n.position.y);
-      const dist3 = Math.hypot(d, dy);
-      if (dist3 < nearestDist) {
-        nearestDist = dist3;
+      const dHoriz = Math.hypot(playerPos.x - n.position.x, playerPos.z - n.position.z);
+      const dVert = Math.abs(playerPos.y + 1.1 - n.position.y);
+      // Horizontal distance dominates walking in/out; vertical band keeps floors cleanly separated
+      const dist = dVert > 2.2 ? Math.hypot(dHoriz, dVert) : dHoriz;
+      if (dist < nearestDist) {
+        nearestDist = dist;
         nearestActive = n;
       }
     }
 
     this.activeNode = nearestActive;
 
-    // 1. Check 2.0m shrinking trigger & 1-cycle completion
-    if (this.shrinkingNode && this.shrinkingNode.state !== 'active') {
-      this.shrinkingNode = null;
-    }
+    // 1. Pure distance-driven scale (player can freely walk in, shrink, pause, and back out to 1.0x!)
+    if (nearestActive && nearestDist < RECURSION_OUTER_RADIUS) {
+      this.engagedNode = nearestActive;
+      const rawDepth = THREE.MathUtils.clamp(
+        (RECURSION_OUTER_RADIUS - nearestDist) / (RECURSION_OUTER_RADIUS - RECURSION_NO_RETURN_RADIUS),
+        0,
+        1
+      );
+      // Smooth responsive damping so stepping forward shrinks and stepping backward regrows smoothly
+      const blend = Math.min(1, clampedDt * 11.0);
+      this.currentDepth = THREE.MathUtils.lerp(this.currentDepth, rawDepth, blend);
+      const eased = this.currentDepth * this.currentDepth * (3 - 2 * this.currentDepth);
+      this.currentScale = THREE.MathUtils.lerp(1.0, MIN_SCALE, eased);
 
-    if (!this.shrinkingNode && nearestActive && nearestDist <= TRIGGER_RADIUS) {
-      this.shrinkingNode = nearestActive;
-      this.cycleProgress = 0;
-    }
-
-    if (this.shrinkingNode) {
-      const n = this.shrinkingNode;
-      const distHoriz = Math.hypot(playerPos.x - n.position.x, playerPos.z - n.position.z);
-      const distY = Math.abs(playerPos.y + 1.0 - n.position.y);
-      const dist = Math.hypot(distHoriz, distY);
-
-      if (dist > RELEASE_RADIUS) {
-        // Player backed out early before completing the cycle: recover cleanly, keep anomaly intact
-        this.cycleProgress = Math.max(0, this.cycleProgress - clampedDt * 1.4);
-        if (this.cycleProgress <= 0.001) {
-          this.shrinkingNode = null;
-          this.currentScale = 1.0;
-        } else {
-          this.currentScale = THREE.MathUtils.lerp(1.0, MIN_SCALE, this.cycleProgress);
+      // Crossing the center point-of-no-return completes the recursion loop permanently!
+      if (nearestDist <= RECURSION_NO_RETURN_RADIUS) {
+        const fwdX = -Math.sin(playerYaw);
+        const fwdZ = -Math.cos(playerYaw);
+        const exitX = nearestActive.position.x + fwdX * 1.15;
+        const exitZ = nearestActive.position.z + fwdZ * 1.15;
+        if (world.isOpenSpaceForAnomaly(exitX, playerPos.y, exitZ)) {
+          cycleReturnPos = new THREE.Vector3(exitX, playerPos.y, exitZ);
         }
-      } else {
-        // Inside 2m radius: smoothly shrink 1.0 -> 0.24 through 1 full recursion cycle
-        const proximityBoost = 1.0 + (1.0 - Math.min(1, dist / TRIGGER_RADIUS)) * 0.45;
-        this.cycleProgress = Math.min(1.0, this.cycleProgress + (clampedDt / SHRINK_CYCLE_SECONDS) * proximityBoost);
-        const eased = this.cycleProgress * this.cycleProgress * (3 - 2 * this.cycleProgress);
-        this.currentScale = THREE.MathUtils.lerp(1.0, MIN_SCALE, eased);
 
-        if (this.cycleProgress >= 1.0) {
-          // 1 full recursion cycle completed!
-          // Return player seamlessly to 1.0 scale arriving from the side, trigger CRT air-collapse + vacuum pop,
-          // and permanently consume this anomaly node so it NEVER reappears at this spot!
-          const sideX = Math.cos(playerYaw) * 1.65;
-          const sideZ = -Math.sin(playerYaw) * 1.65;
-          const targetX = n.position.x + sideX;
-          const targetZ = n.position.z + sideZ;
-          if (world.isOpenSpaceForAnomaly(targetX, playerPos.y, targetZ)) {
-            cycleReturnPos = new THREE.Vector3(targetX, playerPos.y, targetZ);
-          }
-
-          n.state = 'collapsing';
-          n.collapseTimer = 0;
-          collapsingNode = n;
-          this.consumedIds.add(n.id);
-          this.shrinkingNode = null;
-          this.cycleProgress = 0;
-          this.currentScale = 1.0;
-          justCollapsed = true;
-        }
+        nearestActive.state = 'collapsing';
+        nearestActive.collapseTimer = 0;
+        collapsingNode = nearestActive;
+        this.consumedIds.add(nearestActive.id);
+        this.engagedNode = null;
+        this.currentDepth = 0;
+        this.currentScale = 1.0;
+        justCollapsed = true;
       }
     } else {
-      this.currentScale = THREE.MathUtils.lerp(this.currentScale, 1.0, Math.min(1, clampedDt * 8));
+      this.engagedNode = null;
+      this.currentDepth = THREE.MathUtils.lerp(this.currentDepth, 0, Math.min(1, clampedDt * 9.0));
+      if (this.currentDepth < 0.002) this.currentDepth = 0;
+      const eased = this.currentDepth * this.currentDepth * (3 - 2 * this.currentDepth);
+      this.currentScale = THREE.MathUtils.lerp(1.0, MIN_SCALE, eased);
       if (Math.abs(1.0 - this.currentScale) < 0.002) this.currentScale = 1.0;
     }
 
-    // 2. Position billboarded Recursion lens mesh & optionally render 30Hz low-res RTT perspective
+    // 2. Position frameless volumetric refraction core & render external enlarged self-perspective RTT
     const visualNode = collapsingNode ?? nearestActive;
-    if (visualNode && (collapsingNode || nearestDist <= 38.0)) {
+    if (visualNode && (collapsingNode || nearestDist <= 34.0)) {
       this.lensGroup.visible = true;
-      this.lensGroup.position.copy(visualNode.position);
+      // Gently lower the core toward the player's shrinking eye line so looking into the center stays immersive
+      const eyeOffsetY = THREE.MathUtils.lerp(0.0, -0.55, this.currentDepth);
+      this.lensGroup.position.set(
+        visualNode.position.x,
+        visualNode.position.y + eyeOffsetY,
+        visualNode.position.z
+      );
       this.lensGroup.quaternion.copy(camera.quaternion);
+
       const collapseFrac =
         visualNode.state === 'collapsing'
           ? Math.min(1, visualNode.collapseTimer / COLLAPSE_DURATION)
           : 0;
+
+      // Core visually contracts smoothly as player approaches so the perspective lives INSIDE the shrinking point!
+      const depthRadius = THREE.MathUtils.lerp(1.05, 0.52, this.currentDepth);
       const lensScale =
         visualNode.state === 'collapsing'
-          ? THREE.MathUtils.lerp(1.0, 0.05, collapseFrac)
-          : 1.0 + Math.sin(time * 2.1) * 0.04;
-      this.lensGroup.scale.set(lensScale, lensScale * (1.0 - collapseFrac * 0.88), 1.0);
+          ? THREE.MathUtils.lerp(0.65, 0.03, collapseFrac)
+          : depthRadius * (1.0 + Math.sin(time * 1.8) * 0.025);
+      this.lensGroup.scale.set(lensScale, lensScale * (1.0 - collapseFrac * 0.90), 1.0);
       this.lensMat.uniforms.uTime.value = time;
-      this.lensMat.uniforms.uIntensity.value = this.shrinkingNode ? this.cycleProgress : 0.0;
+      this.lensMat.uniforms.uDepth.value = this.currentDepth;
       this.lensMat.uniforms.uCollapse.value = collapseFrac;
-      this.ringMat.opacity = (0.24 + (this.shrinkingNode ? this.cycleProgress * 0.45 : 0)) * (1.0 - collapseFrac);
 
-      // Active-only 256×256 30Hz RTT render when player is within 13m of an active anomaly
+      // Active-only 256×256 30Hz RTT render when player is within 11m of an active anomaly
       if (
         renderer &&
         visualNode.state === 'active' &&
@@ -411,17 +468,54 @@ export class RecursionAnomalyController {
         if (nowMs - this.lastPortalRenderMs >= 33) {
           this.lastPortalRenderMs = nowMs;
           const rt = this.ensurePortalRT();
-          const scaleFactor = 1.0 / Math.max(MIN_SCALE, this.currentScale);
-          // Outer larger recursive vantage looking back over the anomaly point
-          this.scratchVec.copy(camera.position).sub(visualNode.position);
-          if (this.scratchVec.lengthSq() < 0.25) {
-            this.scratchVec.set(0, 1.4, 2.2);
+
+          // Sync local Layer-2 self-avatar at FULL macro scale (1.0x) so looking into the shrinking core
+          // shows an enlarged outside view of yourself stepping into the exact same spot!
+          const avatar = this.ensureSelfAvatar(selfSync?.skinId ?? this.selfAvatarSkin);
+          if (avatar) {
+            avatar.root.visible = true;
+            avatar.applyNetworkState(
+              playerPos.x,
+              playerPos.y,
+              playerPos.z,
+              selfSync?.vx ?? 0,
+              selfSync?.vy ?? 0,
+              selfSync?.vz ?? 0,
+              playerYaw,
+              selfSync?.pitch ?? 0,
+              selfSync?.animState ?? 'walk',
+              false,
+              selfSync?.flashlightOn ?? false,
+              false,
+              true
+            );
+            avatar.root.scale.setScalar(1.0);
+            avatar.update(0.033);
           }
-          this.portalCamera.position
-            .copy(visualNode.position)
-            .addScaledVector(this.scratchVec, Math.min(3.8, 1.35 * scaleFactor));
-          this.portalCamera.position.y += 0.65 * (scaleFactor - 0.6);
-          this.portalCamera.lookAt(visualNode.position);
+
+          // Place portalCamera at an enlarged external over-the-shoulder vantage looking back at YOU entering the point!
+          this.scratchVec.copy(playerPos).sub(visualNode.position);
+          this.scratchVec.y = 0;
+          if (this.scratchVec.lengthSq() < 0.04) {
+            this.scratchVec.set(Math.sin(playerYaw), 0, Math.cos(playerYaw));
+          } else {
+            this.scratchVec.normalize();
+          }
+          const macroDist = THREE.MathUtils.lerp(2.6, 4.4, this.currentDepth);
+          const sideAngle = 0.28;
+          const ox = this.scratchVec.x * Math.cos(sideAngle) - this.scratchVec.z * Math.sin(sideAngle);
+          const oz = this.scratchVec.x * Math.sin(sideAngle) + this.scratchVec.z * Math.cos(sideAngle);
+          this.scratchCamPos.set(
+            playerPos.x + ox * macroDist,
+            playerPos.y + 1.85 + this.currentDepth * 0.65,
+            playerPos.z + oz * macroDist
+          );
+          this.portalCamera.position.copy(this.scratchCamPos);
+          this.portalCamera.lookAt(
+            (playerPos.x + visualNode.position.x) * 0.5,
+            playerPos.y + 1.15,
+            (playerPos.z + visualNode.position.z) * 0.5
+          );
           this.portalCamera.updateMatrixWorld();
 
           const prevTarget = renderer.getRenderTarget();
@@ -431,10 +525,12 @@ export class RecursionAnomalyController {
           renderer.render(this.scene, this.portalCamera);
           renderer.setRenderTarget(prevTarget);
           this.lensGroup.visible = true;
+          if (avatar) avatar.root.visible = false;
         }
       }
     } else {
       this.lensGroup.visible = false;
+      if (this.selfAvatar) this.selfAvatar.root.visible = false;
     }
 
     // 3. Project collapsing anomaly position to screen UV for transparent CRT-TV horizontal collapse shader
@@ -454,13 +550,20 @@ export class RecursionAnomalyController {
         crtCollapse.uvX = THREE.MathUtils.clamp(this.scratchProj.x * 0.5 + 0.5, 0.05, 0.95);
         crtCollapse.uvY = THREE.MathUtils.clamp(this.scratchProj.y * 0.5 + 0.5, 0.05, 0.95);
         crtCollapse.progress = Math.min(1, collapsingNode.collapseTimer / COLLAPSE_DURATION);
+      } else {
+        // Even if player crossed straight through so the point is right behind them, keep centered collapse shimmer
+        crtCollapse.active = true;
+        crtCollapse.uvX = 0.5;
+        crtCollapse.uvY = 0.5;
+        crtCollapse.progress = Math.min(1, collapsingNode.collapseTimer / COLLAPSE_DURATION);
       }
     }
 
     return {
       playerScale: this.currentScale,
-      inRecursion: this.shrinkingNode !== null,
-      anomalyCenter: this.shrinkingNode ? this.shrinkingNode.position : null,
+      inRecursion: this.engagedNode !== null || this.currentDepth > 0.02,
+      recursionDepth: this.currentDepth,
+      anomalyCenter: this.engagedNode ? this.engagedNode.position : null,
       cycleReturnPos,
       justCollapsed,
       crtCollapse,
@@ -470,10 +573,13 @@ export class RecursionAnomalyController {
 
   public dispose(): void {
     this.scene.remove(this.lensGroup);
-    this.lensDisc.geometry.dispose();
-    this.lensRing.geometry.dispose();
+    this.lensCore.geometry.dispose();
     this.lensMat.dispose();
-    this.ringMat.dispose();
+    if (this.selfAvatar) {
+      this.scene.remove(this.selfAvatar.root);
+      this.selfAvatar.dispose();
+      this.selfAvatar = null;
+    }
     this.portalRT?.dispose();
     this.portalRT = null;
   }

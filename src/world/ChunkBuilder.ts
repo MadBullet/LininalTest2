@@ -8,6 +8,7 @@ import {
   type LandmarkPart,
   type WaterVolume,
 } from './GigastructureLandmarks';
+import { buildDedicatedBiomeChunk } from './BiomeGenerators';
 import {
   PLAQUE_LORE_ENTRIES,
   INTRO_LORE_INDEX,
@@ -999,6 +1000,16 @@ function appendArchitectureCell(
   for (const shelf of plan.shelves) {
     const bottom = base + shelf.y;
     const top = bottom + shelf.height;
+    // If two shelves overlap vertically in the same cell, inset the overlapping visual box slightly
+    // to eliminate Z-fighting (Screen 6 fix!) while preserving every physical collider & cellKey.
+    const overlapsExisting = chunk.shelfBoxes.some(
+      (o) =>
+        Math.abs(o.x - wx) < 0.2 &&
+        Math.abs(o.z - wz) < 0.2 &&
+        o.y + o.sy * 0.5 > bottom + 0.08 &&
+        o.y - o.sy * 0.5 < top - 0.08
+    );
+    const visualInset = overlapsExisting ? 0.04 : 0;
     const cellKey = shelf.keyed ? key : undefined;
     const core = concrete && !!shelf.structural && (shelf.solid || rand(5867) > 0.46);
     chunk.shelfBoxes.push({
@@ -1008,15 +1019,15 @@ function appendArchitectureCell(
       x: wx,
       y: (bottom + top) / 2,
       z: wz,
-      sx: GRID_PITCH,
+      sx: GRID_PITCH - visualInset,
       sy: shelf.height,
-      sz: GRID_PITCH,
+      sz: GRID_PITCH - visualInset,
       topY: top,
       tiltX: 0,
       tiltZ: 0,
       seedU: rand(5293) * 5,
       tint: 0.9,
-      hasCornice: !shelf.structural,
+      hasCornice: !shelf.structural && !overlapsExisting,
       isConcrete: concrete,
     });
     chunk.colliders.push({
@@ -1150,76 +1161,65 @@ export function buildChunkData(cx: number, cz: number, tier: number, params: Chu
   const startGZ = cz * CHUNK_CELLS;
   const theme: WorldBiomeTheme = params.worldTheme ?? 'archive';
 
-  for (let lx = 0; lx < CHUNK_CELLS; lx++) {
-    for (let lz = 0; lz < CHUNK_CELLS; lz++) {
-      const gx = startGX + lx;
-      const gz = startGZ + lz;
-      appendArchitectureCell(chunk, gx, gz, tier, params);
-
-      // Recursive Stairwell #37 motif woven directly into the procedural grid (self-similar repeating doors #37 & green-white piers)
-      if (theme === 'stairwell' && ((gx & 3) === 0) && ((gz & 3) === 2)) {
-        const isSpawn = tier === 0 && Math.abs(gx) <= 2 && gz >= -2 && gz <= 2;
-        if (!isSpawn) {
-          const rx = gx * GRID_PITCH;
-          const rz = gz * GRID_PITCH;
-          const ry = tier * TIER_STRIDE + ((Math.abs(gx ^ gz) % 3) * 3.35);
-          chunk.landmarkParts.push({
-            kind: 'stairwell_wall',
-            x: rx,
-            y: ry + 1.65,
-            z: rz,
-            sx: 2.0,
-            sy: 3.3,
-            sz: 0.28,
-          });
-          chunk.landmarkParts.push({
-            kind: 'door_37',
-            x: rx,
-            y: ry + 1.18,
-            z: rz + 0.16,
-            sx: 1.02,
-            sy: 2.28,
-            sz: 0.08,
-          });
-          if (((gx + gz) & 1) === 0) {
-            chunk.landmarkParts.push({
-              kind: 'emissive_blue',
-              x: rx,
-              y: ry + 1.65,
-              z: rz - 0.16,
-              sx: 1.35,
-              sy: 1.85,
-              sz: 0.08,
-              color: 0x628fd6,
-            });
-          }
-        }
+  if (theme !== 'archive') {
+    // v1.3: Mega-Atrium, Flooded Sluices & Stairwell #37 each use 100% bespoke non-bookshelf
+    // architectural generators with dedicated biome spawns and full collider coverage!
+    buildDedicatedBiomeChunk(chunk, theme, cx, cz, tier, params.worldSeed);
+  } else {
+    for (let lx = 0; lx < CHUNK_CELLS; lx++) {
+      for (let lz = 0; lz < CHUNK_CELLS; lz++) {
+        const gx = startGX + lx;
+        const gz = startGZ + lz;
+        appendArchitectureCell(chunk, gx, gz, tier, params);
       }
     }
-  }
 
-  // Gigastructure v1.2 landmarks, POIs & water volumes (skip for legacy default test seed 1337 archive to preserve exact test baselines)
-  if (!(params.worldSeed === 1337 && theme === 'archive')) {
-    const lm = generateChunkLandmarks(
-      cx,
-      cz,
-      tier,
-      params.worldSeed,
-      theme,
-      CHUNK_CELLS * GRID_PITCH,
-      tier * TIER_STRIDE
-    );
-    if (lm.parts.length > 0) {
-      for (let i = 0; i < lm.parts.length; i++) chunk.landmarkParts.push(lm.parts[i]);
+    // Prevent sand streams (and their paired floor sand drifts) intersecting shelf bodies (Screen 6 fix)
+    if (chunk.sandStreams.length > 0 && chunk.shelfBoxes.length > 0) {
+      const removedXZ: Array<[number, number]> = [];
+      chunk.sandStreams = chunk.sandStreams.filter((st) => {
+        const stBot = st.y - st.height * 0.5;
+        const stTop = st.y + st.height * 0.5;
+        const hitsShelf = chunk.shelfBoxes.some(
+          (sb) =>
+            Math.abs(sb.x - st.x) < sb.sx * 0.52 &&
+            Math.abs(sb.z - st.z) < sb.sz * 0.52 &&
+            sb.y + sb.sy * 0.5 > stBot + 0.1 &&
+            sb.y - sb.sy * 0.5 < stTop - 0.1
+        );
+        if (hitsShelf) removedXZ.push([st.x, st.z]);
+        return !hitsShelf;
+      });
+      if (removedXZ.length > 0) {
+        chunk.sandDrifts = chunk.sandDrifts.filter(
+          (dr) => !removedXZ.some(([rx, rz]) => Math.abs(dr.x - rx) < 0.05 && Math.abs(dr.z - rz) < 0.05)
+        );
+      }
     }
-    if (lm.colliders.length > 0) {
-      for (let i = 0; i < lm.colliders.length; i++) chunk.colliders.push(lm.colliders[i]);
-    }
-    if (lm.waters.length > 0) {
-      for (let i = 0; i < lm.waters.length; i++) chunk.waterVolumes.push(lm.waters[i]);
-    }
-    if (lm.anchors.length > 0) {
-      for (let i = 0; i < lm.anchors.length; i++) chunk.landmarkAnchors.push(lm.anchors[i]);
+
+    // Optional rare archive landmarks (skipped for legacy test seed 1337 to keep exact test baselines)
+    if (params.worldSeed !== 1337) {
+      const lm = generateChunkLandmarks(
+        cx,
+        cz,
+        tier,
+        params.worldSeed,
+        theme,
+        CHUNK_CELLS * GRID_PITCH,
+        tier * TIER_STRIDE
+      );
+      if (lm.parts.length > 0) {
+        for (let i = 0; i < lm.parts.length; i++) chunk.landmarkParts.push(lm.parts[i]);
+      }
+      if (lm.colliders.length > 0) {
+        for (let i = 0; i < lm.colliders.length; i++) chunk.colliders.push(lm.colliders[i]);
+      }
+      if (lm.waters.length > 0) {
+        for (let i = 0; i < lm.waters.length; i++) chunk.waterVolumes.push(lm.waters[i]);
+      }
+      if (lm.anchors.length > 0) {
+        for (let i = 0; i < lm.anchors.length; i++) chunk.landmarkAnchors.push(lm.anchors[i]);
+      }
     }
   }
 

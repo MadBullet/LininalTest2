@@ -18,6 +18,10 @@ export interface WaterVolume {
 
 export type LandmarkPartKind =
   | 'concrete'
+  | 'atrium_concrete'
+  | 'atrium_ceiling'
+  | 'sluice_concrete'
+  | 'stairwell_floor'
   | 'pool_tile'
   | 'stairwell_wall'
   | 'door_37'

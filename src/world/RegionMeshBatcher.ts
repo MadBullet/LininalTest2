@@ -48,7 +48,11 @@ export interface RegionSharedAssets {
   pageMat: THREE.MeshStandardMaterial;
   plaqueMats: THREE.MeshStandardMaterial[];
 
-  // v1.2 Gigastructure landmark & water materials (all shared across regions)
+  // v1.2 / v1.3 Gigastructure landmark & water materials (all shared across regions)
+  atriumConcreteMat: THREE.MeshStandardMaterial;
+  atriumCeilingMat: THREE.MeshStandardMaterial;
+  sluiceConcreteMat: THREE.MeshStandardMaterial;
+  stairwellFloorMat: THREE.MeshStandardMaterial;
   poolTileMat: THREE.MeshStandardMaterial;
   stairwellWallMat: THREE.MeshStandardMaterial;
   door37Mat: THREE.MeshStandardMaterial;
@@ -382,6 +386,10 @@ export class RegionMeshBatcher {
 
     const landmarkCounts: Record<LandmarkPartKind, number> = {
       concrete: 0,
+      atrium_concrete: 0,
+      atrium_ceiling: 0,
+      sluice_concrete: 0,
+      stairwell_floor: 0,
       pool_tile: 0,
       stairwell_wall: 0,
       door_37: 0,
@@ -622,9 +630,13 @@ export class RegionMeshBatcher {
       makeMesh(this.assets.noteGeo, mat, plateCounts[v], false, false)
     );
 
-    // v1.2 Gigastructure landmark & animated water InstancedMeshes (all frustum-culled per 2×2 region)
+    // v1.2 / v1.3 Gigastructure landmark & animated water InstancedMeshes (all frustum-culled per 2×2 region)
     const lmMeshes: Record<LandmarkPartKind, THREE.InstancedMesh | null> = {
       concrete: makeMesh(this.assets.unitBox, this.assets.concreteTopMat, landmarkCounts.concrete, true, true),
+      atrium_concrete: makeMesh(this.assets.unitBox, this.assets.atriumConcreteMat, landmarkCounts.atrium_concrete, true, true),
+      atrium_ceiling: makeMesh(this.assets.unitBox, this.assets.atriumCeilingMat, landmarkCounts.atrium_ceiling, false, false),
+      sluice_concrete: makeMesh(this.assets.unitBox, this.assets.sluiceConcreteMat, landmarkCounts.sluice_concrete, true, true),
+      stairwell_floor: makeMesh(this.assets.unitBox, this.assets.stairwellFloorMat, landmarkCounts.stairwell_floor, true, true),
       pool_tile: makeMesh(this.assets.unitBox, this.assets.poolTileMat, landmarkCounts.pool_tile, false, true),
       stairwell_wall: makeMesh(this.assets.unitBox, this.assets.stairwellWallMat, landmarkCounts.stairwell_wall, true, true),
       door_37: makeMesh(this.assets.unitBox, this.assets.door37Mat, landmarkCounts.door_37, false, true),
@@ -663,6 +675,10 @@ export class RegionMeshBatcher {
     const plaqueIdx = new Array<number>(plaqueMeshes.length).fill(0);
     const lmIdx: Record<LandmarkPartKind, number> = {
       concrete: 0,
+      atrium_concrete: 0,
+      atrium_ceiling: 0,
+      sluice_concrete: 0,
+      stairwell_floor: 0,
       pool_tile: 0,
       stairwell_wall: 0,
       door_37: 0,
@@ -798,14 +814,15 @@ export class RegionMeshBatcher {
             const pilPivotX = sb.x + Math.sin(sb.tiltZ) * pilHalfDrop;
             const pilPivotZ = sb.z - Math.sin(sb.tiltX) * pilHalfDrop;
 
+            // Inset slightly from outer cell boundary (+0.11m vs 0.18m width) so adjacent shelves never Z-fight (Screen 6 fix!)
             dummy.rotation.set(sb.tiltX, 0, sb.tiltZ);
-            dummy.position.set(pilPivotX - sb.sx * 0.5 + 0.09, sb.topY - pilHalfDrop, pilPivotZ - sb.sz * 0.5 + 0.09);
-            dummy.scale.set(0.18, pilH, 0.18);
+            dummy.position.set(pilPivotX - sb.sx * 0.5 + 0.11, sb.topY - pilHalfDrop, pilPivotZ - sb.sz * 0.5 + 0.11);
+            dummy.scale.set(0.16, pilH, 0.16);
             dummy.updateMatrix();
             shelfPilasterInst.setMatrixAt(pilasterIdx++, dummy.matrix);
 
-            dummy.position.set(pilPivotX + sb.sx * 0.5 - 0.09, sb.topY - pilHalfDrop, pilPivotZ + sb.sz * 0.5 - 0.09);
-            dummy.scale.set(0.18, pilH, 0.18);
+            dummy.position.set(pilPivotX + sb.sx * 0.5 - 0.11, sb.topY - pilHalfDrop, pilPivotZ + sb.sz * 0.5 - 0.11);
+            dummy.scale.set(0.16, pilH, 0.16);
             dummy.updateMatrix();
             shelfPilasterInst.setMatrixAt(pilasterIdx++, dummy.matrix);
           }
@@ -917,7 +934,9 @@ export class RegionMeshBatcher {
           const idx = lmIdx[lp.kind]++;
           dummy.position.set(lp.x, lp.y, lp.z);
           dummy.rotation.set(lp.rotX ?? 0, lp.rotY ?? 0, lp.rotZ ?? 0);
-          dummy.scale.set(lp.sx, lp.sy, lp.sz);
+          // SphereGeometry has radius=1 (diameter=2), so scale by 0.5 to match exact AABB collider diameter!
+          const sph = lp.kind === 'monolith_sphere' ? 0.5 : 1.0;
+          dummy.scale.set(lp.sx * sph, lp.sy * sph, lp.sz * sph);
           dummy.updateMatrix();
           im.setMatrixAt(idx, dummy.matrix);
           if (

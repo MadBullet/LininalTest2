@@ -44,12 +44,20 @@ export interface LibraryTextureSet {
   glowMap: THREE.Texture;
   plaqueMaps: THREE.Texture[];
 
-  // v1.2 Gigastructure biome textures
+  // v1.2 / v1.3 Gigastructure biome & Soviet wakeup room textures
   stairwellWallMap: THREE.Texture;
+  stairwellFloorMap?: THREE.Texture;
   door37Map: THREE.Texture;
+  atriumConcreteMap?: THREE.Texture;
+  sluiceConcreteMap?: THREE.Texture;
   poolTileMap: THREE.Texture;
   atriumCeilingMap: THREE.Texture;
   chalkMaps: THREE.Texture[];
+  sovietWallpaperMap?: THREE.Texture;
+  sovietRugMap?: THREE.Texture;
+  sovietFloorMap?: THREE.Texture;
+  pencilWindowMap?: THREE.Texture;
+  pencilWindowSecretMap?: THREE.Texture;
 }
 
 export interface TextureLoadProgress {
@@ -141,13 +149,21 @@ function assembleTextureSet(
     ],
 
     stairwellWallMap: getOpt('stairwellWallMap', 'concreteMap'),
+    stairwellFloorMap: getOpt('stairwellFloorMap', 'concreteMap'),
     door37Map: getOpt('door37Map', 'woodMap'),
+    atriumConcreteMap: getOpt('atriumConcreteMap', 'concreteMap'),
+    sluiceConcreteMap: getOpt('sluiceConcreteMap', 'concreteMap'),
     poolTileMap: getOpt('poolTileMap', 'marbleMap'),
     atriumCeilingMap: getOpt('atriumCeilingMap', 'ceilingMap'),
     chalkMaps: [
       getOpt('chalkMap_0', 'plaqueMap_0'),
       getOpt('chalkMap_1', 'plaqueMap_1'),
     ],
+    sovietWallpaperMap: getOpt('sovietWallpaperMap', 'concreteMap'),
+    sovietRugMap: getOpt('sovietRugMap', 'woodMap'),
+    sovietFloorMap: getOpt('sovietFloorMap', 'woodMap'),
+    pencilWindowMap: getOpt('pencilWindowMap', 'pageMap'),
+    pencilWindowSecretMap: getOpt('pencilWindowSecretMap', 'pageMap'),
   };
 }
 

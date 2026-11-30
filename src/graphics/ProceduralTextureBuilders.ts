@@ -1178,101 +1178,330 @@ function buildMiscJob(): Record<string, RawTextureBuffer> {
   });
 
   // ---------------------------------------------------------------------------
-  // v1.2 Gigastructure Biome Textures (compact 256px textures, GPU-only after upload)
+  // v1.3 High-detail Biome & Soviet Wakeup Room Textures (GPU-only after upload)
   // ---------------------------------------------------------------------------
 
-  // 1. Stairwell #37 two-tone Soviet green oil-paint + peeling plaster wall
+  // 1. Grim weathered Soviet Stairwell #37 wall (512x512): peeling dark-olive oil paint,
+  // exposed raw grey plaster patches, rust moisture streaks, nicotine-aged grime & cracks
   {
-    const w = 256, h = 256;
+    const w = 512, h = 512;
     const [, sCtx] = makeCanvas(w, h);
-    const sRand = mulberry32(3701);
-    // Upper white/cream aged plaster
-    sCtx.fillStyle = '#c8c3b4';
-    sCtx.fillRect(0, 0, w, Math.floor(h * 0.52));
-    // Lower iconic green stairwell paint
-    const gGrad = sCtx.createLinearGradient(0, h * 0.5, 0, h);
-    gGrad.addColorStop(0, '#4f7f63');
-    gGrad.addColorStop(0.65, '#3e6850');
-    gGrad.addColorStop(1, '#2f503e');
-    sCtx.fillStyle = gGrad;
-    sCtx.fillRect(0, Math.floor(h * 0.50), w, Math.ceil(h * 0.50));
-    // Dark green hand-painted border stripe
-    sCtx.fillStyle = '#2d4c3b';
-    sCtx.fillRect(0, Math.floor(h * 0.49), w, 6);
-    // Peeling plaster patches & moisture stains
-    for (let i = 0; i < 65; i++) {
-      const x = sRand() * w, y = sRand() * h;
-      const rw = 4 + sRand() * 18, rh = 3 + sRand() * 14;
-      sCtx.fillStyle = y < h * 0.5
-        ? `rgba(145, 136, 120, ${0.12 + sRand() * 0.22})`
-        : `rgba(186, 178, 158, ${0.08 + sRand() * 0.18})`;
-      sCtx.fillRect(x, y, rw, rh);
+    const sRand = mulberry32(3713);
+    const splitY = Math.floor(h * 0.48);
+
+    // Upper dirty, damp aged whitewash plaster
+    const topGrad = sCtx.createLinearGradient(0, 0, 0, splitY);
+    topGrad.addColorStop(0, '#7c7970');
+    topGrad.addColorStop(0.55, '#918d82');
+    topGrad.addColorStop(1, '#78756b');
+    sCtx.fillStyle = topGrad;
+    sCtx.fillRect(0, 0, w, splitY);
+
+    // Lower grim Soviet dark moss-green oil paint
+    const lowGrad = sCtx.createLinearGradient(0, splitY, 0, h);
+    lowGrad.addColorStop(0, '#365442');
+    lowGrad.addColorStop(0.4, '#2c4738');
+    lowGrad.addColorStop(0.85, '#22362b');
+    lowGrad.addColorStop(1, '#1a2720');
+    sCtx.fillStyle = lowGrad;
+    sCtx.fillRect(0, splitY, w, h - splitY);
+
+    // Uneven hand-painted dark border stripe + drips
+    sCtx.fillStyle = '#1b2f24';
+    sCtx.fillRect(0, splitY - 4, w, 10);
+    for (let d = 0; d < 28; d++) {
+      const dx = sRand() * w;
+      const dl = 6 + sRand() * 26;
+      sCtx.fillStyle = `rgba(25, 42, 33, ${0.35 + sRand() * 0.45})`;
+      sCtx.fillRect(dx, splitY + 4, 2 + sRand() * 3, dl);
     }
-    // Hairline plaster cracks
-    sCtx.strokeStyle = 'rgba(54, 48, 40, 0.35)';
-    sCtx.lineWidth = 1.2;
-    for (let c = 0; c < 10; c++) {
-      let cx = sRand() * w, cy = sRand() * h * 0.6;
+
+    // Damp soot & grime clouds across plaster and paint
+    for (let i = 0; i < 140; i++) {
+      const cx = sRand() * w;
+      const cy = sRand() * h;
+      const rad = 10 + sRand() * 48;
+      const g = sCtx.createRadialGradient(cx, cy, 1, cx, cy, rad);
+      const dark = sRand() > 0.35;
+      g.addColorStop(0, dark
+        ? `rgba(28, 25, 21, ${0.08 + sRand() * 0.16})`
+        : `rgba(110, 102, 88, ${0.06 + sRand() * 0.12})`);
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      sCtx.fillStyle = g;
+      sCtx.fillRect(cx - rad, cy - rad, rad * 2, rad * 2);
+    }
+
+    // Flaking/peeled oil paint patches exposing raw grey concrete plaster beneath
+    for (let p = 0; p < 55; p++) {
+      const px = sRand() * w;
+      const py = splitY + sRand() * (h - splitY - 12);
+      const pw = 8 + sRand() * 32;
+      const ph = 6 + sRand() * 26;
+      // Dark shadow rim of curled paint flake
+      sCtx.fillStyle = 'rgba(14, 18, 15, 0.58)';
+      sCtx.beginPath();
+      sCtx.moveTo(px, py);
+      sCtx.lineTo(px + pw, py + (sRand() - 0.5) * 8);
+      sCtx.lineTo(px + pw * 0.86, py + ph);
+      sCtx.lineTo(px + pw * 0.12, py + ph * 0.9);
+      sCtx.closePath();
+      sCtx.fill();
+      // Raw chipped plaster inside
+      sCtx.fillStyle = `rgb(${112 + Math.floor(sRand() * 24)}, ${108 + Math.floor(sRand() * 22)}, ${100 + Math.floor(sRand() * 20)})`;
+      sCtx.beginPath();
+      sCtx.moveTo(px + 2, py + 2);
+      sCtx.lineTo(px + pw - 2, py + 3);
+      sCtx.lineTo(px + pw * 0.82, py + ph - 2);
+      sCtx.lineTo(px + pw * 0.16, py + ph * 0.86);
+      sCtx.closePath();
+      sCtx.fill();
+    }
+
+    // Vertical rust & moisture seepage streaks from ceiling
+    for (let r = 0; r < 24; r++) {
+      const rx = sRand() * w;
+      const ry = sRand() * (h * 0.35);
+      const rh = 45 + sRand() * 170;
+      const rg = sCtx.createLinearGradient(0, ry, 0, ry + rh);
+      rg.addColorStop(0, `rgba(74, 48, 28, ${0.22 + sRand() * 0.24})`);
+      rg.addColorStop(0.6, `rgba(60, 46, 30, ${0.12 + sRand() * 0.12})`);
+      rg.addColorStop(1, 'rgba(60, 46, 30, 0)');
+      sCtx.fillStyle = rg;
+      sCtx.fillRect(rx, ry, 2 + sRand() * 7, rh);
+    }
+
+    // Deep plaster cracks & scratched marks
+    for (let c = 0; c < 22; c++) {
+      let cx = sRand() * w, cy = sRand() * h;
+      sCtx.strokeStyle = c % 3 === 0 ? 'rgba(18, 16, 14, 0.52)' : 'rgba(58, 52, 44, 0.38)';
+      sCtx.lineWidth = 0.9 + sRand() * 1.4;
       sCtx.beginPath();
       sCtx.moveTo(cx, cy);
-      for (let seg = 0; seg < 6; seg++) {
-        cx += (sRand() - 0.5) * 26;
-        cy += 4 + sRand() * 18;
+      for (let seg = 0; seg < 8; seg++) {
+        cx += (sRand() - 0.5) * 32;
+        cy += 6 + sRand() * 24;
         sCtx.lineTo(cx, cy);
       }
       sCtx.stroke();
     }
+
+    // Bottom baseboard grime band
+    const baseGrad = sCtx.createLinearGradient(0, h - 54, 0, h);
+    baseGrad.addColorStop(0, 'rgba(16, 16, 14, 0)');
+    baseGrad.addColorStop(1, 'rgba(12, 12, 10, 0.62)');
+    sCtx.fillStyle = baseGrad;
+    sCtx.fillRect(0, h - 54, w, 54);
+
     result.stairwellWallMap = {
       width: w,
       height: h,
-      data: extractPixels(sCtx, w, h, 24, 3702),
+      data: extractPixels(sCtx, w, h, 26, 3702),
       srgb: true,
       repeat: true,
     };
   }
 
-  // 2. Stairwell Door #37 wooden panel door with peephole, handle & stenciled "37"
+  // 1b. Weathered Soviet Stairwell concrete/terrazzo floor (512x512)
   {
-    const w = 256, h = 384;
+    const w = 512, h = 512;
+    const [, fCtx] = makeCanvas(w, h);
+    const fRand = mulberry32(3791);
+    fCtx.fillStyle = '#5c5a55';
+    fCtx.fillRect(0, 0, w, h);
+    // Worn tile joints
+    fCtx.strokeStyle = 'rgba(28, 26, 24, 0.45)';
+    fCtx.lineWidth = 2;
+    for (let g = 0; g <= w; g += 128) {
+      fCtx.beginPath();
+      fCtx.moveTo(g, 0); fCtx.lineTo(g, h);
+      fCtx.moveTo(0, g); fCtx.lineTo(w, g);
+      fCtx.stroke();
+    }
+    // Terrazzo stone chips & dusty scuff marks
+    for (let i = 0; i < 650; i++) {
+      const shade = Math.floor(58 + fRand() * 68);
+      fCtx.fillStyle = `rgba(${shade}, ${shade - 2}, ${shade - 5}, ${0.28 + fRand() * 0.35})`;
+      fCtx.fillRect(fRand() * w, fRand() * h, 1 + fRand() * 5, 1 + fRand() * 4);
+    }
+    for (let i = 0; i < 60; i++) {
+      const cx = fRand() * w, cy = fRand() * h, r = 16 + fRand() * 48;
+      const g = fCtx.createRadialGradient(cx, cy, 2, cx, cy, r);
+      g.addColorStop(0, `rgba(30, 29, 26, ${0.12 + fRand() * 0.14})`);
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      fCtx.fillStyle = g;
+      fCtx.fillRect(cx - r, cy - r, r * 2, r * 2);
+    }
+    result.stairwellFloorMap = {
+      width: w,
+      height: h,
+      data: extractPixels(fCtx, w, h, 24, 3792),
+      srgb: true,
+      repeat: true,
+    };
+  }
+
+  // 2. Grim weathered Soviet Apartment Door #37 (256x512): dark padded leatherette/painted wood,
+  // scratches, rusted lock plate, peephole, scuff marks & faded stenciled "37"
+  {
+    const w = 256, h = 512;
     const [, dCtx] = makeCanvas(w, h);
     const dRand = mulberry32(3737);
     const bg = dCtx.createLinearGradient(0, 0, w, h);
-    bg.addColorStop(0, '#99754c');
-    bg.addColorStop(0.5, '#86623d');
-    bg.addColorStop(1, '#6f4e2f');
+    bg.addColorStop(0, '#5a3d2a');
+    bg.addColorStop(0.5, '#483020');
+    bg.addColorStop(1, '#342116');
     dCtx.fillStyle = bg;
     dCtx.fillRect(0, 0, w, h);
-    // Vertical wood grain streaks
-    for (let i = 0; i < 80; i++) {
-      dCtx.fillStyle = `rgba(42, 26, 14, ${0.05 + dRand() * 0.1})`;
+
+    // Subtle quilted Soviet door leatherette diamond seams + weathered paint grain
+    dCtx.strokeStyle = 'rgba(20, 12, 8, 0.36)';
+    dCtx.lineWidth = 1.6;
+    for (let y = -w; y < h + w; y += 52) {
+      dCtx.beginPath();
+      dCtx.moveTo(16, y); dCtx.lineTo(w - 16, y + w - 32);
+      dCtx.moveTo(w - 16, y); dCtx.lineTo(16, y + w - 32);
+      dCtx.stroke();
+    }
+    for (let i = 0; i < 140; i++) {
+      dCtx.fillStyle = `rgba(24, 15, 10, ${0.08 + dRand() * 0.14})`;
       dCtx.fillRect(dRand() * w, 0, 1 + dRand() * 3, h);
     }
-    // Door frame trim & recessed panels
-    dCtx.strokeStyle = '#533922';
-    dCtx.lineWidth = 10;
-    dCtx.strokeRect(5, 5, w - 10, h - 10);
-    dCtx.lineWidth = 5;
-    dCtx.strokeRect(28, 28, w - 56, 150);
-    dCtx.strokeRect(28, 206, w - 56, 150);
-    // Peephole & brass handle
-    dCtx.fillStyle = '#24201c';
-    dCtx.beginPath();
-    dCtx.arc(w * 0.5, 132, 6, 0, Math.PI * 2);
-    dCtx.fill();
-    dCtx.fillStyle = '#c2a15e';
-    dCtx.fillRect(w - 44, 186, 20, 32);
-    dCtx.fillRect(w - 58, 198, 28, 7);
-    // Iconic stenciled number "37"
-    dCtx.fillStyle = '#241a12';
-    dCtx.font = 'bold 42px Georgia, serif';
+    // Scratches & chipped corners
+    dCtx.strokeStyle = 'rgba(138, 114, 92, 0.34)';
+    dCtx.lineWidth = 1.1;
+    for (let s = 0; s < 35; s++) {
+      const sx = 18 + dRand() * (w - 36);
+      const sy = 24 + dRand() * (h - 48);
+      dCtx.beginPath();
+      dCtx.moveTo(sx, sy);
+      dCtx.lineTo(sx + (dRand() - 0.5) * 28, sy + (dRand() - 0.5) * 24);
+      dCtx.stroke();
+    }
+    // Heavy dark door jamb & moulding frame
+    dCtx.strokeStyle = '#24170f';
+    dCtx.lineWidth = 14;
+    dCtx.strokeRect(7, 7, w - 14, h - 14);
+    dCtx.strokeStyle = '#6c4b34';
+    dCtx.lineWidth = 2;
+    dCtx.strokeRect(18, 18, w - 36, h - 36);
+
+    // Peephole with tarnished brass ring
+    dCtx.fillStyle = '#7b6844';
+    dCtx.beginPath(); dCtx.arc(w * 0.5, 174, 10, 0, Math.PI * 2); dCtx.fill();
+    dCtx.fillStyle = '#101012';
+    dCtx.beginPath(); dCtx.arc(w * 0.5, 174, 6, 0, Math.PI * 2); dCtx.fill();
+    // Tarnished lock plate & worn handle
+    dCtx.fillStyle = '#4c463c';
+    dCtx.fillRect(w - 46, 246, 22, 62);
+    dCtx.fillStyle = '#1b1815';
+    dCtx.fillRect(w - 38, 256, 6, 14);
+    dCtx.fillStyle = '#7e6c4b';
+    dCtx.fillRect(w - 66, 286, 36, 9);
+    // Scuffed lower kickplate dirt
+    const kick = dCtx.createLinearGradient(0, h - 90, 0, h);
+    kick.addColorStop(0, 'rgba(15, 12, 10, 0)');
+    kick.addColorStop(1, 'rgba(15, 12, 10, 0.58)');
+    dCtx.fillStyle = kick;
+    dCtx.fillRect(0, h - 90, w, 90);
+    // Faded metal/stenciled apartment number "37"
+    dCtx.fillStyle = '#c8beaa';
+    dCtx.font = 'bold 54px Georgia, serif';
     dCtx.textAlign = 'center';
-    dCtx.fillText('37', w * 0.5, 96);
+    dCtx.fillText('37', w * 0.5, 118);
+    dCtx.strokeStyle = 'rgba(20, 14, 10, 0.65)';
+    dCtx.lineWidth = 2;
+    dCtx.strokeText('37', w * 0.5, 118);
+
     result.door37Map = {
       width: w,
       height: h,
-      data: extractPixels(dCtx, w, h, 18, 3738),
+      data: extractPixels(dCtx, w, h, 20, 3738),
       srgb: true,
       repeat: false,
+    };
+  }
+
+  // 2b. Clean warm architectural formwork concrete for Mega-Atrium (512x512)
+  {
+    const w = 512, h = 512;
+    const [, aCtx] = makeCanvas(w, h);
+    const aRand = mulberry32(8401);
+    aCtx.fillStyle = '#9e978b';
+    aCtx.fillRect(0, 0, w, h);
+    // Formwork panel grid seams & tie-rod holes
+    aCtx.strokeStyle = 'rgba(66, 62, 55, 0.36)';
+    aCtx.lineWidth = 2;
+    for (let y = 0; y < h; y += 128) {
+      aCtx.beginPath(); aCtx.moveTo(0, y); aCtx.lineTo(w, y); aCtx.stroke();
+    }
+    for (let x = 0; x < w; x += 256) {
+      aCtx.beginPath(); aCtx.moveTo(x, 0); aCtx.lineTo(x, h); aCtx.stroke();
+    }
+    for (let y = 32; y < h; y += 128) {
+      for (let x = 48; x < w; x += 128) {
+        aCtx.fillStyle = 'rgba(54, 50, 44, 0.45)';
+        aCtx.beginPath(); aCtx.arc(x, y, 4.5, 0, Math.PI * 2); aCtx.fill();
+        aCtx.beginPath(); aCtx.arc(x, y + 64, 4.5, 0, Math.PI * 2); aCtx.fill();
+      }
+    }
+    for (let i = 0; i < 120; i++) {
+      const cx = aRand() * w, cy = aRand() * h, rad = 18 + aRand() * 52;
+      const g = aCtx.createRadialGradient(cx, cy, 1, cx, cy, rad);
+      const bright = aRand() > 0.5;
+      g.addColorStop(0, bright ? 'rgba(210, 204, 192, 0.08)' : 'rgba(64, 60, 52, 0.09)');
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      aCtx.fillStyle = g;
+      aCtx.fillRect(cx - rad, cy - rad, rad * 2, rad * 2);
+    }
+    result.atriumConcreteMap = {
+      width: w,
+      height: h,
+      data: extractPixels(aCtx, w, h, 16, 8402),
+      srgb: true,
+      repeat: true,
+    };
+  }
+
+  // 2c. Wet brutalist collector concrete for Flooded Sluices (512x512)
+  {
+    const w = 512, h = 512;
+    const [, slCtx] = makeCanvas(w, h);
+    const slRand = mulberry32(8501);
+    const bg = slCtx.createLinearGradient(0, 0, 0, h);
+    bg.addColorStop(0, '#5a6063');
+    bg.addColorStop(0.65, '#464d50');
+    bg.addColorStop(1, '#2b3533');
+    slCtx.fillStyle = bg;
+    slCtx.fillRect(0, 0, w, h);
+    // Horizontal concrete pour joints
+    slCtx.strokeStyle = 'rgba(22, 26, 28, 0.48)';
+    slCtx.lineWidth = 3;
+    for (let y = 0; y < h; y += 128) {
+      slCtx.beginPath(); slCtx.moveTo(0, y); slCtx.lineTo(w, y); slCtx.stroke();
+    }
+    // Vertical damp seepage streaks & mineral deposits
+    for (let i = 0; i < 65; i++) {
+      const sx = slRand() * w, sy = slRand() * h * 0.5;
+      const sh = 60 + slRand() * 240;
+      const g = slCtx.createLinearGradient(0, sy, 0, sy + sh);
+      g.addColorStop(0, slRand() > 0.3 ? 'rgba(20, 26, 28, 0.34)' : 'rgba(110, 118, 116, 0.16)');
+      g.addColorStop(1, 'rgba(20, 26, 28, 0)');
+      slCtx.fillStyle = g;
+      slCtx.fillRect(sx, sy, 3 + slRand() * 11, sh);
+    }
+    // Dark damp moss/waterline band along bottom edge
+    const moss = slCtx.createLinearGradient(0, h - 110, 0, h);
+    moss.addColorStop(0, 'rgba(24, 38, 32, 0)');
+    moss.addColorStop(1, 'rgba(18, 32, 27, 0.72)');
+    slCtx.fillStyle = moss;
+    slCtx.fillRect(0, h - 110, w, 110);
+
+    result.sluiceConcreteMap = {
+      width: w,
+      height: h,
+      data: extractPixels(slCtx, w, h, 24, 8502),
+      srgb: true,
+      repeat: true,
     };
   }
 
@@ -1281,15 +1510,15 @@ function buildMiscJob(): Record<string, RawTextureBuffer> {
     const w = 256, h = 256;
     const [, tCtx] = makeCanvas(w, h);
     const tRand = mulberry32(8101);
-    tCtx.fillStyle = '#b9e2e6';
+    tCtx.fillStyle = '#9ec6ca';
     tCtx.fillRect(0, 0, w, h);
     const tile = 16;
     for (let y = 0; y < h; y += tile) {
       for (let x = 0; x < w; x += tile) {
         const shade = tRand();
-        const r = Math.round(48 + shade * 46);
-        const g = Math.round(148 + shade * 48);
-        const b = Math.round(168 + shade * 44);
+        const r = Math.round(38 + shade * 38);
+        const g = Math.round(126 + shade * 42);
+        const b = Math.round(146 + shade * 38);
         tCtx.fillStyle = `rgb(${r},${g},${b})`;
         tCtx.fillRect(x + 1, y + 1, tile - 2, tile - 2);
       }
@@ -1307,15 +1536,15 @@ function buildMiscJob(): Record<string, RawTextureBuffer> {
   {
     const w = 256, h = 256;
     const [, cCtx] = makeCanvas(w, h);
-    cCtx.fillStyle = '#8b8373';
+    cCtx.fillStyle = '#7c7568';
     cCtx.fillRect(0, 0, w, h);
     const cell = 64;
     for (let y = 0; y < h; y += cell) {
       for (let x = 0; x < w; x += cell) {
         const g = cCtx.createRadialGradient(x + 32, y + 32, 4, x + 32, y + 32, 34);
-        g.addColorStop(0, '#fff7e2');
-        g.addColorStop(0.75, '#ebe0c4');
-        g.addColorStop(1, '#c4b89c');
+        g.addColorStop(0, '#f4ebd4');
+        g.addColorStop(0.75, '#dcd0b4');
+        g.addColorStop(1, '#b6aa90');
         cCtx.fillStyle = g;
         cCtx.fillRect(x + 4, y + 4, cell - 8, cell - 8);
       }
@@ -1329,17 +1558,17 @@ function buildMiscJob(): Record<string, RawTextureBuffer> {
     };
   }
 
-  // 5. Survivor chalk wall markings ("НАЗАД  ВОДА →", "НЕ СМОТРИ ВВЕРХ")
+  // 5. Survivor chalk wall markings ("НАЗАД  ВОДА →", "ЭТАЖ 37  ↑ ВЫХОД?")
   const chalkTexts = ['НАЗАД      ВОДА →', 'ЭТАЖ 37   ↑ ВЫХОД?'];
   chalkTexts.forEach((txt, idx) => {
     const w = 256, h = 96;
     const [, kCtx] = makeCanvas(w, h);
     kCtx.clearRect(0, 0, w, h);
-    kCtx.fillStyle = 'rgba(232, 236, 232, 0.84)';
+    kCtx.fillStyle = 'rgba(222, 228, 224, 0.82)';
     kCtx.font = 'bold 22px "Courier New", monospace';
     kCtx.textAlign = 'center';
     kCtx.fillText(txt, w * 0.5, 52);
-    kCtx.strokeStyle = 'rgba(220, 226, 224, 0.72)';
+    kCtx.strokeStyle = 'rgba(210, 218, 214, 0.68)';
     kCtx.lineWidth = 2.5;
     kCtx.beginPath();
     kCtx.moveTo(46, 68);
@@ -1353,6 +1582,309 @@ function buildMiscJob(): Record<string, RawTextureBuffer> {
       repeat: false,
     };
   });
+
+  // 6. Soviet Wakeup Room high-detail vintage paper wallpaper (512x512)
+  {
+    const w = 512, h = 512;
+    const [, wpCtx] = makeCanvas(w, h);
+    const wpRand = mulberry32(1984);
+    wpCtx.fillStyle = '#9e9277';
+    wpCtx.fillRect(0, 0, w, h);
+    // Vertical faded damask stripes
+    for (let x = 0; x < w; x += 32) {
+      wpCtx.fillStyle = (x / 32) % 2 === 0 ? 'rgba(122, 108, 82, 0.28)' : 'rgba(182, 170, 142, 0.16)';
+      wpCtx.fillRect(x, 0, 16, h);
+    }
+    // Delicate vintage Soviet floral-diamond motifs
+    for (let y = 16; y < h; y += 64) {
+      for (let x = 16; x < w; x += 64) {
+        const ox = x + ((y / 64) % 2) * 32;
+        wpCtx.strokeStyle = 'rgba(98, 78, 56, 0.40)';
+        wpCtx.lineWidth = 1.4;
+        wpCtx.beginPath();
+        wpCtx.moveTo(ox, y - 14);
+        wpCtx.lineTo(ox + 12, y);
+        wpCtx.lineTo(ox, y + 14);
+        wpCtx.lineTo(ox - 12, y);
+        wpCtx.closePath();
+        wpCtx.stroke();
+        wpCtx.fillStyle = 'rgba(128, 88, 66, 0.30)';
+        wpCtx.beginPath();
+        wpCtx.arc(ox, y, 4.2, 0, Math.PI * 2);
+        wpCtx.fill();
+      }
+    }
+    // Wallpaper sheet vertical seams & subtle sun-fade / damp ageing
+    wpCtx.strokeStyle = 'rgba(54, 46, 36, 0.35)';
+    wpCtx.lineWidth = 1.5;
+    for (let x = 128; x < w; x += 128) {
+      wpCtx.beginPath(); wpCtx.moveTo(x, 0); wpCtx.lineTo(x, h); wpCtx.stroke();
+    }
+    for (let i = 0; i < 65; i++) {
+      const cx = wpRand() * w, cy = wpRand() * h, rad = 20 + wpRand() * 64;
+      const g = wpCtx.createRadialGradient(cx, cy, 2, cx, cy, rad);
+      g.addColorStop(0, `rgba(74, 62, 46, ${0.06 + wpRand() * 0.10})`);
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      wpCtx.fillStyle = g;
+      wpCtx.fillRect(cx - rad, cy - rad, rad * 2, rad * 2);
+    }
+    result.sovietWallpaperMap = {
+      width: w,
+      height: h,
+      data: extractPixels(wpCtx, w, h, 16, 1985),
+      srgb: true,
+      repeat: true,
+    };
+  }
+
+  // 7. Iconic Soviet Wall Carpet (Ковёр на стене, 512x512)
+  {
+    const w = 512, h = 512;
+    const [, rCtx] = makeCanvas(w, h);
+    const rRand = mulberry32(1986);
+    // Deep crimson wool base
+    rCtx.fillStyle = '#6c1f1c';
+    rCtx.fillRect(0, 0, w, h);
+    // Multi-layered ornamental outer borders
+    const drawFrame = (pad: number, col: string, lw: number) => {
+      rCtx.strokeStyle = col;
+      rCtx.lineWidth = lw;
+      rCtx.strokeRect(pad, pad, w - pad * 2, h - pad * 2);
+    };
+    drawFrame(14, '#c79e59', 8);
+    drawFrame(26, '#1f232b', 14);
+    drawFrame(38, '#a6362b', 6);
+    drawFrame(54, '#d3b272', 5);
+    drawFrame(68, '#26342c', 12);
+    // Repeating border diamonds
+    rCtx.fillStyle = '#d3b272';
+    for (let p = 32; p <= w - 32; p += 24) {
+      for (const [bx, by] of [[p, 26], [p, h - 26], [26, p], [w - 26, p]]) {
+        rCtx.beginPath();
+        rCtx.moveTo(bx, by - 5); rCtx.lineTo(bx + 5, by);
+        rCtx.lineTo(bx, by + 5); rCtx.lineTo(bx - 5, by);
+        rCtx.closePath();
+        rCtx.fill();
+      }
+    }
+    // Central dark medallion & geometric rosettes
+    const cx = w * 0.5, cy = h * 0.5;
+    rCtx.fillStyle = '#1b2029';
+    rCtx.beginPath();
+    rCtx.moveTo(cx, 96); rCtx.lineTo(w - 96, cy);
+    rCtx.lineTo(cx, h - 96); rCtx.lineTo(96, cy);
+    rCtx.closePath();
+    rCtx.fill();
+    rCtx.strokeStyle = '#d3b272';
+    rCtx.lineWidth = 5;
+    rCtx.stroke();
+
+    rCtx.fillStyle = '#8b2922';
+    rCtx.beginPath();
+    rCtx.moveTo(cx, 148); rCtx.lineTo(w - 148, cy);
+    rCtx.lineTo(cx, h - 148); rCtx.lineTo(148, cy);
+    rCtx.closePath();
+    rCtx.fill();
+    rCtx.strokeStyle = '#e0c48a';
+    rCtx.lineWidth = 3;
+    rCtx.stroke();
+
+    // Inner starburst flower
+    rCtx.fillStyle = '#d3b272';
+    for (let k = 0; k < 8; k++) {
+      const a = (k / 8) * Math.PI * 2;
+      rCtx.beginPath();
+      rCtx.ellipse(cx + Math.cos(a) * 38, cy + Math.sin(a) * 38, 16, 7, a, 0, Math.PI * 2);
+      rCtx.fill();
+    }
+    rCtx.fillStyle = '#24322b';
+    rCtx.beginPath(); rCtx.arc(cx, cy, 18, 0, Math.PI * 2); rCtx.fill();
+
+    // Fine woven wool thread texture
+    for (let i = 0; i < 1800; i++) {
+      rCtx.fillStyle = rRand() > 0.5 ? 'rgba(255,240,210,0.06)' : 'rgba(10,6,4,0.12)';
+      rCtx.fillRect(rRand() * w, rRand() * h, 2, 1);
+    }
+    result.sovietRugMap = {
+      width: w,
+      height: h,
+      data: extractPixels(rCtx, w, h, 18, 1987),
+      srgb: true,
+      repeat: false,
+    };
+  }
+
+  // 8. Painted Soviet reddish-brown wooden floorboards (512x512)
+  {
+    const w = 512, h = 512;
+    const [, flCtx] = makeCanvas(w, h);
+    const flRand = mulberry32(1988);
+    flCtx.fillStyle = '#5a2d1d';
+    flCtx.fillRect(0, 0, w, h);
+    const boardW = 64;
+    for (let bx = 0; bx < w; bx += boardW) {
+      const tone = Math.floor((flRand() - 0.5) * 18);
+      flCtx.fillStyle = `rgb(${88 + tone}, ${44 + Math.floor(tone * 0.6)}, ${28 + Math.floor(tone * 0.4)})`;
+      flCtx.fillRect(bx + 1, 0, boardW - 2, h);
+      // Wood grain & worn heel scuffs
+      for (let g = 0; g < 24; g++) {
+        flCtx.fillStyle = `rgba(32, 14, 8, ${0.06 + flRand() * 0.1})`;
+        flCtx.fillRect(bx + 2 + flRand() * (boardW - 6), 0, 1 + flRand() * 2, h);
+      }
+      // Dark plank gap
+      flCtx.fillStyle = '#1c0c07';
+      flCtx.fillRect(bx, 0, 2, h);
+    }
+    // Worn paint patches in center
+    for (let s = 0; s < 30; s++) {
+      const cx = flRand() * w, cy = flRand() * h, rad = 14 + flRand() * 38;
+      const g = flCtx.createRadialGradient(cx, cy, 1, cx, cy, rad);
+      g.addColorStop(0, 'rgba(138, 92, 62, 0.14)');
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      flCtx.fillStyle = g;
+      flCtx.fillRect(cx - rad, cy - rad, rad * 2, rad * 2);
+    }
+    result.sovietFloorMap = {
+      width: w,
+      height: h,
+      data: extractPixels(flCtx, w, h, 14, 1989),
+      srgb: true,
+      repeat: true,
+    };
+  }
+
+  // 9. Pencil-drawn window directly on Soviet wallpaper (normal + creepy secret variant!)
+  const drawPencilWindow = (secret: boolean): RawTextureBuffer => {
+    const w = 512, h = 512;
+    const [, pCtx] = makeCanvas(w, h);
+    const pRand = mulberry32(secret ? 1999 : 1991);
+    // Wallpaper backing matching the bedroom wall
+    pCtx.fillStyle = '#9e9277';
+    pCtx.fillRect(0, 0, w, h);
+    for (let x = 0; x < w; x += 32) {
+      pCtx.fillStyle = (x / 32) % 2 === 0 ? 'rgba(122, 108, 82, 0.24)' : 'rgba(182, 170, 142, 0.14)';
+      pCtx.fillRect(x, 0, 16, h);
+    }
+    // Slight paper/chalk highlight where the child drew the window
+    const wx = 58, wy = 46, ww = 396, wh = 420;
+    pCtx.fillStyle = secret ? 'rgba(210, 206, 198, 0.45)' : 'rgba(232, 228, 214, 0.58)';
+    pCtx.fillRect(wx, wy, ww, wh);
+
+    // Helper for shaky hand-drawn pencil strokes
+    const sketchLine = (x1: number, y1: number, x2: number, y2: number, col: string, lw = 2.6, passes = 3) => {
+      pCtx.strokeStyle = col;
+      pCtx.lineWidth = lw;
+      for (let pass = 0; pass < passes; pass++) {
+        pCtx.beginPath();
+        pCtx.moveTo(x1 + (pRand() - 0.5) * 3.2, y1 + (pRand() - 0.5) * 3.2);
+        const midX = (x1 + x2) * 0.5 + (pRand() - 0.5) * 5;
+        const midY = (y1 + y2) * 0.5 + (pRand() - 0.5) * 5;
+        pCtx.quadraticCurveTo(midX, midY, x2 + (pRand() - 0.5) * 3.2, y2 + (pRand() - 0.5) * 3.2);
+        pCtx.stroke();
+      }
+    };
+
+    if (!secret) {
+      // Colored pencil sky hatching (pale blue)
+      for (let i = 0; i < 90; i++) {
+        const y = wy + 12 + i * 2.5;
+        sketchLine(wx + 12, y, wx + ww - 12, y - 6 + pRand() * 12, 'rgba(96, 152, 204, 0.36)', 3.2, 1);
+      }
+      // Yellow pencil sun & rays in top-right pane
+      pCtx.fillStyle = 'rgba(234, 198, 72, 0.72)';
+      pCtx.beginPath(); pCtx.arc(wx + ww - 86, wy + 78, 30, 0, Math.PI * 2); pCtx.fill();
+      for (let r = 0; r < 10; r++) {
+        const a = (r / 10) * Math.PI * 2;
+        sketchLine(
+          wx + ww - 86 + Math.cos(a) * 36, wy + 78 + Math.sin(a) * 36,
+          wx + ww - 86 + Math.cos(a) * 56, wy + 78 + Math.sin(a) * 56,
+          'rgba(220, 178, 52, 0.72)', 2.5, 1
+        );
+      }
+      // Distant Soviet panel apartment blocks & green trees drawn in pencil
+      pCtx.fillStyle = 'rgba(130, 128, 122, 0.58)';
+      pCtx.fillRect(wx + 24, wy + 215, 92, 165);
+      pCtx.fillRect(wx + 286, wy + 235, 84, 145);
+      sketchLine(wx + 24, wy + 215, wx + 116, wy + 215, '#4c4a46', 2, 2);
+      sketchLine(wx + 24, wy + 215, wx + 24, wy + 380, '#4c4a46', 2, 2);
+      sketchLine(wx + 116, wy + 215, wx + 116, wy + 380, '#4c4a46', 2, 2);
+      // Small lit windows in drawn panelka
+      pCtx.fillStyle = 'rgba(232, 214, 130, 0.62)';
+      for (let wy2 = wy + 235; wy2 < wy + 355; wy2 += 28) {
+        for (let wx2 = wx + 36; wx2 < wx + 104; wx2 += 24) {
+          pCtx.fillRect(wx2, wy2, 12, 15);
+        }
+      }
+      // Green crayon grass & two simple trees
+      for (let i = 0; i < 28; i++) {
+        const y = wy + 365 + i * 1.8;
+        sketchLine(wx + 10, y, wx + ww - 10, y + (pRand() - 0.5) * 6, 'rgba(66, 124, 62, 0.45)', 3.2, 1);
+      }
+      for (const tx of [wx + 165, wx + 235]) {
+        sketchLine(tx, wy + 375, tx, wy + 305, '#5e4028', 6, 2);
+        pCtx.fillStyle = 'rgba(62, 122, 64, 0.58)';
+        pCtx.beginPath(); pCtx.arc(tx, wy + 288, 30, 0, Math.PI * 2); pCtx.fill();
+      }
+    } else {
+      // SECRET VARIANT: Frantic black graphite cross-hatching, watching eye sun,
+      // endless dark megastructure grid outside, and scratched "37 · ПРОСНИСЬ"
+      for (let i = 0; i < 150; i++) {
+        const y = wy + 10 + i * 2.6;
+        sketchLine(wx + 10, y, wx + ww - 10, y + (pRand() - 0.5) * 18, 'rgba(24, 24, 28, 0.52)', 2.6, 1);
+      }
+      // Watching eye replacing the sun
+      const ex = wx + ww - 90, ey = wy + 84;
+      pCtx.fillStyle = 'rgba(224, 214, 196, 0.82)';
+      pCtx.beginPath();
+      pCtx.moveTo(ex - 42, ey);
+      pCtx.quadraticCurveTo(ex, ey - 32, ex + 42, ey);
+      pCtx.quadraticCurveTo(ex, ey + 32, ex - 42, ey);
+      pCtx.fill();
+      pCtx.strokeStyle = '#181616';
+      pCtx.lineWidth = 3;
+      pCtx.stroke();
+      pCtx.fillStyle = '#121012';
+      pCtx.beginPath(); pCtx.arc(ex, ey, 14, 0, Math.PI * 2); pCtx.fill();
+      pCtx.fillStyle = '#d8cec0';
+      pCtx.beginPath(); pCtx.arc(ex - 4, ey - 4, 3.5, 0, Math.PI * 2); pCtx.fill();
+      // Endless dark abyss grid / monolith
+      for (let gx = wx + 32; gx < wx + ww - 20; gx += 36) {
+        sketchLine(gx, wy + 170, gx, wy + wh - 16, 'rgba(18, 16, 18, 0.72)', 2.2, 1);
+      }
+      for (let gy = wy + 185; gy < wy + wh - 16; gy += 34) {
+        sketchLine(wx + 18, gy, wx + ww - 18, gy, 'rgba(18, 16, 18, 0.65)', 2.0, 1);
+      }
+      // Scratched pencil message along windowsill
+      pCtx.fillStyle = 'rgba(24, 18, 16, 0.88)';
+      pCtx.font = 'bold 28px "Courier New", monospace';
+      pCtx.textAlign = 'center';
+      pCtx.fillText('37 · НЕ ОКНО · ПРОСНИСЬ', w * 0.5, wy + wh - 24);
+    }
+
+    // Thick graphite window frame, mullions & sill (slightly crooked hand-drawn look)
+    const frameCol = '#2a2622';
+    sketchLine(wx, wy, wx + ww, wy, frameCol, 6, 3);
+    sketchLine(wx + ww, wy, wx + ww, wy + wh, frameCol, 6, 3);
+    sketchLine(wx + ww, wy + wh, wx, wy + wh, frameCol, 6, 3);
+    sketchLine(wx, wy + wh, wx, wy, frameCol, 6, 3);
+    // Inner crossbars (Soviet classic T-frame window)
+    sketchLine(wx, wy + 148, wx + ww, wy + 148, frameCol, 5, 3);
+    sketchLine(wx + ww * 0.5, wy + 148, wx + ww * 0.5, wy + wh, frameCol, 5, 3);
+    // Drawn windowsill & hand-sketched curtains on sides
+    sketchLine(wx - 22, wy + wh + 6, wx + ww + 22, wy + wh + 6, frameCol, 7, 3);
+    sketchLine(wx - 14, wy - 8, wx + 28, wy + wh * 0.55, 'rgba(72, 66, 62, 0.55)', 3, 2);
+    sketchLine(wx + ww + 14, wy - 8, wx + ww - 28, wy + wh * 0.55, 'rgba(72, 66, 62, 0.55)', 3, 2);
+
+    return {
+      width: w,
+      height: h,
+      data: extractPixels(pCtx, w, h, 14, secret ? 1998 : 1992),
+      srgb: true,
+      repeat: false,
+    };
+  };
+  result.pencilWindowMap = drawPencilWindow(false);
+  result.pencilWindowSecretMap = drawPencilWindow(true);
 
   return result;
 }

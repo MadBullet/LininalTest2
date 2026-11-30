@@ -12,29 +12,26 @@ export interface WorldThemePalette {
   titleRu: string;
   subtitleRu: string;
   shortLabelRu: string;
-  /** Sky / scene background hex */
-  bgHex: number;
-  /** Exponential + horizon fog colors (linear 0..1 RGB) */
-  fogNear: [number, number, number];
-  fogHorizon: [number, number, number];
-  fogAbyss: [number, number, number];
+  /** Calibrated sRGB hex colors so voidSphere, shader fog, and VolumetricFog match 1:1 */
+  fogNearHex: string;
+  fogHorizonHex: string;
+  fogAbyssHex: string;
+  skyTopHex: string;
   fogDensity: number;
-  /** Hemisphere ambient lighting */
-  hemiSky: [number, number, number];
-  hemiGround: [number, number, number];
+  /** Hemisphere ambient lighting (sRGB hex) */
+  hemiSkyHex: string;
+  hemiGroundHex: string;
   hemiIntensity: number;
-  /** Unshadowed overhead directional skylight (0 in archive, bright diffuse zenith in atrium/sluice) */
-  zenithColor: [number, number, number];
+  /** Unshadowed overhead directional skylight */
+  zenithHex: string;
   zenithIntensity: number;
-  /** Volumetric god-ray / haze tint */
-  volumetricTint: [number, number, number];
   /** Local practical lamp color & intensity multiplier */
   lampColor: string;
   lampIntensityScale: number;
   /** Tone mapping exposure & bloom */
   exposure: number;
   bloomStrength: number;
-  /** Water surface shallow/deep/foam tint (linear RGB) */
+  /** Realistic, restrained water palette (linear RGB, low luminosity so water never glows white!) */
   waterShallow: [number, number, number];
   waterDeep: [number, number, number];
   waterFoam: [number, number, number];
@@ -53,25 +50,24 @@ export const WORLD_THEME_PALETTES: Record<WorldBiomeTheme, WorldThemePalette> = 
     titleRu: 'ЛИМИНАЛЬНЫЙ АРХИВ',
     subtitleRu: 'Бесконечные деревянные каталоги, бездна и вкрапления бетонного опустения',
     shortLabelRu: 'Архив (классика)',
-    bgHex: 0x0b0805,
-    fogNear: [0.16, 0.14, 0.11],
-    fogHorizon: [0.06, 0.05, 0.04],
-    fogAbyss: [0.025, 0.02, 0.015],
-    fogDensity: 0.0135,
-    hemiSky: [0.31, 0.39, 0.44],
-    hemiGround: [0.24, 0.20, 0.17],
+    fogNearHex: '#091116',
+    fogHorizonHex: '#0f1b22',
+    fogAbyssHex: '#030609',
+    skyTopHex: '#070d12',
+    fogDensity: 0.0175,
+    hemiSkyHex: '#4f6470',
+    hemiGroundHex: '#3d342c',
     hemiIntensity: 0.16,
-    zenithColor: [0.75, 0.68, 0.56],
+    zenithHex: '#c0ae90',
     zenithIntensity: 0.0,
-    volumetricTint: [0.85, 0.72, 0.55],
     lampColor: '#e8b878',
     lampIntensityScale: 1.0,
     exposure: 0.92,
-    bloomStrength: 0.20,
-    waterShallow: [0.14, 0.34, 0.36],
-    waterDeep: [0.04, 0.11, 0.13],
-    waterFoam: [0.68, 0.78, 0.80],
-    underwaterTint: [0.10, 0.28, 0.30],
+    bloomStrength: 0.18,
+    waterShallow: [0.05, 0.12, 0.14],
+    waterDeep: [0.012, 0.032, 0.040],
+    waterFoam: [0.22, 0.28, 0.30],
+    underwaterTint: [0.07, 0.19, 0.22],
     architectureTint: '#a68767',
     trimTint: '#7c5e41',
     concreteBase: false,
@@ -79,85 +75,82 @@ export const WORLD_THEME_PALETTES: Record<WorldBiomeTheme, WorldThemePalette> = 
   atrium: {
     id: 'atrium',
     titleRu: 'СВЕТЛЫЙ МЕГА-АТРИУМ',
-    subtitleRu: 'Многоярусный бетонный мега-зал под светящимся потолком и осколки обычного мира',
+    subtitleRu: 'Колоссальные бетонные галереи под светящимися кессонами и осколки обычного мира',
     shortLabelRu: 'Мега-Атриум (бассейн / офис)',
-    bgHex: 0x3b3831,
-    fogNear: [0.46, 0.43, 0.37],
-    fogHorizon: [0.30, 0.28, 0.25],
-    fogAbyss: [0.11, 0.10, 0.09],
-    fogDensity: 0.0092,
-    hemiSky: [0.88, 0.83, 0.72],
-    hemiGround: [0.36, 0.34, 0.30],
-    hemiIntensity: 0.68,
-    zenithColor: [0.96, 0.89, 0.74],
-    zenithIntensity: 0.72,
-    volumetricTint: [0.95, 0.88, 0.72],
-    lampColor: '#f5e4bd',
-    lampIntensityScale: 0.92,
-    exposure: 1.02,
-    bloomStrength: 0.24,
-    waterShallow: [0.22, 0.76, 0.84],
-    waterDeep: [0.06, 0.34, 0.44],
-    waterFoam: [0.86, 0.96, 0.98],
-    underwaterTint: [0.14, 0.58, 0.68],
-    architectureTint: '#b4afa4',
-    trimTint: '#8e8a80',
+    fogNearHex: '#302c26',
+    fogHorizonHex: '#22201c',
+    fogAbyssHex: '#0d0c0a',
+    skyTopHex: '#282520',
+    fogDensity: 0.0185,
+    hemiSkyHex: '#d4cab6',
+    hemiGroundHex: '#4c463d',
+    hemiIntensity: 0.56,
+    zenithHex: '#efe2c6',
+    zenithIntensity: 0.55,
+    lampColor: '#f3e1b8',
+    lampIntensityScale: 0.88,
+    exposure: 0.98,
+    bloomStrength: 0.17,
+    waterShallow: [0.07, 0.28, 0.34],
+    waterDeep: [0.016, 0.095, 0.125],
+    waterFoam: [0.26, 0.42, 0.46],
+    underwaterTint: [0.08, 0.34, 0.42],
+    architectureTint: '#aba498',
+    trimTint: '#847e73',
     concreteBase: true,
   },
   sluice: {
     id: 'sluice',
     titleRu: 'ЗАТОПЛЕННЫЕ ШЛЮЗЫ',
-    subtitleRu: 'Бруталистские колодцы, холодный свет сверху, отражающие каналы и чёрные монолиты',
+    subtitleRu: 'Сырые бруталистские коллекторы, холодный свет сверху, каналы и Чёрная Сфера',
     shortLabelRu: 'Затопленные Шлюзы (Монолит)',
-    bgHex: 0x161b1f,
-    fogNear: [0.20, 0.25, 0.29],
-    fogHorizon: [0.11, 0.14, 0.17],
-    fogAbyss: [0.035, 0.045, 0.055],
-    fogDensity: 0.0112,
-    hemiSky: [0.64, 0.74, 0.84],
-    hemiGround: [0.18, 0.21, 0.23],
-    hemiIntensity: 0.52,
-    zenithColor: [0.78, 0.88, 0.98],
-    zenithIntensity: 0.62,
-    volumetricTint: [0.68, 0.80, 0.90],
-    lampColor: '#b9d4e8',
-    lampIntensityScale: 0.78,
-    exposure: 0.96,
-    bloomStrength: 0.19,
-    waterShallow: [0.18, 0.31, 0.36],
-    waterDeep: [0.04, 0.08, 0.10],
-    waterFoam: [0.76, 0.85, 0.90],
-    underwaterTint: [0.08, 0.20, 0.25],
-    architectureTint: '#7a8082',
-    trimTint: '#595f62',
+    fogNearHex: '#10161a',
+    fogHorizonHex: '#0b1014',
+    fogAbyssHex: '#040608',
+    skyTopHex: '#0d1318',
+    fogDensity: 0.0195,
+    hemiSkyHex: '#7e93a4',
+    hemiGroundHex: '#20262a',
+    hemiIntensity: 0.42,
+    zenithHex: '#a8bfd2',
+    zenithIntensity: 0.48,
+    lampColor: '#a8c6dc',
+    lampIntensityScale: 0.82,
+    exposure: 0.95,
+    bloomStrength: 0.15,
+    waterShallow: [0.042, 0.072, 0.088],
+    waterDeep: [0.010, 0.020, 0.026],
+    waterFoam: [0.16, 0.21, 0.24],
+    underwaterTint: [0.05, 0.12, 0.16],
+    architectureTint: '#6e7578',
+    trimTint: '#4f5659',
     concreteBase: true,
   },
   stairwell: {
     id: 'stairwell',
     titleRu: 'ПОДЪЕЗД №37',
-    subtitleRu: 'Рекурсивная лестничная клетка, зелёно-белые стены, анфилады дверей и синие сумерки',
+    subtitleRu: 'Мрачный рекурсивный мир облезлых панельных подъездов, дверей №37 и синих сумерек',
     shortLabelRu: 'Подъезд №37 (рекурсия)',
-    bgHex: 0x181f28,
-    fogNear: [0.22, 0.27, 0.29],
-    fogHorizon: [0.11, 0.15, 0.21],
-    fogAbyss: [0.04, 0.06, 0.09],
-    fogDensity: 0.0124,
-    hemiSky: [0.46, 0.60, 0.82],
-    hemiGround: [0.34, 0.42, 0.32],
-    hemiIntensity: 0.46,
-    zenithColor: [0.52, 0.68, 0.94],
-    zenithIntensity: 0.32,
-    volumetricTint: [0.58, 0.72, 0.92],
-    lampColor: '#f6cb78',
-    lampIntensityScale: 1.18,
-    exposure: 0.98,
-    bloomStrength: 0.22,
-    waterShallow: [0.16, 0.34, 0.36],
-    waterDeep: [0.05, 0.12, 0.16],
-    waterFoam: [0.72, 0.82, 0.88],
-    underwaterTint: [0.09, 0.24, 0.30],
-    architectureTint: '#9fb09e',
-    trimTint: '#4b745d',
+    fogNearHex: '#0d1216',
+    fogHorizonHex: '#080c10',
+    fogAbyssHex: '#030507',
+    skyTopHex: '#090e14',
+    fogDensity: 0.021,
+    hemiSkyHex: '#506478',
+    hemiGroundHex: '#262d26',
+    hemiIntensity: 0.30,
+    zenithHex: '#637ea3',
+    zenithIntensity: 0.22,
+    lampColor: '#e0ad58',
+    lampIntensityScale: 1.05,
+    exposure: 0.92,
+    bloomStrength: 0.15,
+    waterShallow: [0.04, 0.08, 0.09],
+    waterDeep: [0.012, 0.025, 0.032],
+    waterFoam: [0.16, 0.20, 0.22],
+    underwaterTint: [0.05, 0.14, 0.18],
+    architectureTint: '#727c71',
+    trimTint: '#364d3e',
     concreteBase: true,
   },
 };

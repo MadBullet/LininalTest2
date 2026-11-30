@@ -1,6 +1,9 @@
 export type SoundCategoryId =
   | 'ambient'
   | 'ambient_desolation'
+  | 'ambient_atrium'
+  | 'ambient_sluice'
+  | 'ambient_stairwell'
   | 'env_creak'
   | 'env_whisper'
   | 'walk_wood'
@@ -113,6 +116,72 @@ export const SOUND_CATALOG: SoundCategoryDef[] = [
         id: 'desol_house_room',
         label: 'Вариант Д — Мёртвая тишина бетонного бункера (House Room)',
         desc: 'Сухой глухой комнатный тон безжизненного помещения',
+        files: ['audio/amb_house_room.ogg'],
+      },
+    ],
+  },
+  {
+    id: 'ambient_atrium',
+    group: 'main',
+    title: '1В. Эмбиент локации: Светлый Мега-Атриум',
+    subtitle: 'Высокий воздушный гул гигантских бетонных галерей и кессонных сводов (2 варианта)',
+    isLoop: true,
+    defaultVariant: 'atrium_cold_draft',
+    variants: [
+      {
+        id: 'atrium_cold_draft',
+        label: 'Вариант А — Холодный сквозняк мега-атриума (Cold Draft) [По умолчанию]',
+        desc: 'Просторный воздушный резонанс гигантских бетонных пролётов',
+        files: ['audio/amb_cold_draft.ogg'],
+      },
+      {
+        id: 'atrium_scp_860',
+        label: 'Вариант Б — Сюрреалистичный светлый лабиринт (860-1)',
+        desc: 'Призрачная спокойная атмосфера застывшего пространства и бассейна',
+        files: ['audio/amb_scp_860.ogg'],
+      },
+    ],
+  },
+  {
+    id: 'ambient_sluice',
+    group: 'main',
+    title: '1Г. Эмбиент локации: Затопленные Шлюзы',
+    subtitle: 'Глубокий сырой гул подводных коллекторов и Чёрной Сферы Монолита (2 варианта)',
+    isLoop: true,
+    defaultVariant: 'sluice_trench',
+    variants: [
+      {
+        id: 'sluice_trench',
+        label: 'Вариант А — Глубина затопленного шлюза (Trench) [По умолчанию]',
+        desc: 'Сырой низкочастотный гул подводных переборок и тёмной воды',
+        files: ['audio/amb_scp_trench.ogg'],
+      },
+      {
+        id: 'sluice_dread',
+        label: 'Вариант Б — Гнетущая тишина Монолита (Dread)',
+        desc: 'Холодный резонанс вокруг Чёрной Сферы в затопленном зале',
+        files: ['audio/amb_dread.ogg'],
+      },
+    ],
+  },
+  {
+    id: 'ambient_stairwell',
+    group: 'main',
+    title: '1Д. Эмбиент локации: Подъезд №37',
+    subtitle: 'Мрачный глухой тон облезлых советских панельных подъездов и лестничных пролётов (2 варианта)',
+    isLoop: true,
+    defaultVariant: 'stairwell_corridor',
+    variants: [
+      {
+        id: 'stairwell_corridor',
+        label: 'Вариант А — Эхо пустой лестничной клетки (Corridor) [По умолчанию]',
+        desc: 'Тревожный протяжный гул бесконечных советских подъездов',
+        files: ['audio/amb_house_corridor.ogg'],
+      },
+      {
+        id: 'stairwell_room',
+        label: 'Вариант Б — Глухая тишина за дверью №37 (House Room)',
+        desc: 'Плотный давящий комнатный тон старой панельки в сумерках',
         files: ['audio/amb_house_room.ogg'],
       },
     ],

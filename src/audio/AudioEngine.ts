@@ -1,4 +1,5 @@
 import { SOUND_CATALOG, SoundCategoryId } from './SoundCatalog';
+import type { WorldBiomeTheme } from '../world/WorldThemes';
 
 export type SurfaceMaterial = 'stone' | 'wood' | 'concrete' | 'sand' | 'water';
 
@@ -31,6 +32,10 @@ const STORAGE_KEY = 'liminal_library_sound_choices_v9';
 
 const EXTRA_PRESENCE_FILES = [
   'audio/lamp_buzz_real.ogg',
+  'audio/env_door_creak.mp3',
+  'audio/env_note_rustle.wav',
+  'audio/amb_house_room.ogg',
+  'audio/amb_dread.ogg',
   'audio/fall_house_woosh.ogg',
   'audio/presence_breath_close.wav',
   'audio/presence_breather_far.wav',
@@ -166,6 +171,85 @@ export class AudioEngine {
     }
   }
 
+  private activeWorldTheme: WorldBiomeTheme = 'archive';
+  private wakeupRoomAudio = false;
+
+  private isAmbientCategory(catId: SoundCategoryId): boolean {
+    return (
+      catId === 'ambient' ||
+      catId === 'ambient_desolation' ||
+      catId === 'ambient_atrium' ||
+      catId === 'ambient_sluice' ||
+      catId === 'ambient_stairwell'
+    );
+  }
+
+  public getAmbientCategoryForTheme(theme: WorldBiomeTheme = this.activeWorldTheme): SoundCategoryId {
+    if (theme === 'atrium') return 'ambient_atrium';
+    if (theme === 'sluice') return 'ambient_sluice';
+    if (theme === 'stairwell') return 'ambient_stairwell';
+    return 'ambient';
+  }
+
+  public setWorldTheme(theme: WorldBiomeTheme): void {
+    if (this.activeWorldTheme === theme) return;
+    this.activeWorldTheme = theme;
+    if (this.initialized) {
+      this.applyActiveAmbient();
+    }
+  }
+
+  public setWakeupRoomAudio(active: boolean): void {
+    if (this.wakeupRoomAudio === active) return;
+    this.wakeupRoomAudio = active;
+    if (this.initialized) {
+      this.applyActiveAmbient();
+    }
+  }
+
+  public playDoorCreak(): void {
+    if (!this.ctx || !this.dryBus) return;
+    const buf = this.buffers.get('audio/env_door_creak.mp3');
+    if (!buf) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = 0.94 + Math.random() * 0.1;
+    const g = this.ctx.createGain();
+    g.gain.value = 0.58;
+    src.connect(g);
+    g.connect(this.dryBus);
+    src.start(0);
+  }
+
+  public playPencilWindowSecret(): void {
+    if (!this.ctx || !this.dryBus) return;
+    const now = this.ctx.currentTime;
+    const rustle = this.buffers.get('audio/env_note_rustle.wav');
+    if (rustle) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = rustle;
+      src.playbackRate.value = 0.82;
+      const g = this.ctx.createGain();
+      g.gain.value = 0.65;
+      src.connect(g);
+      g.connect(this.dryBus);
+      src.start(now);
+    }
+    // Subtle eerie sub-tone pulse behind the pencil sketch shift
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(92, now);
+    osc.frequency.exponentialRampToValueAtTime(48, now + 0.85);
+    const og = this.ctx.createGain();
+    og.gain.setValueAtTime(0.0001, now);
+    og.gain.linearRampToValueAtTime(0.18, now + 0.08);
+    og.gain.exponentialRampToValueAtTime(0.0001, now + 0.9);
+    osc.connect(og);
+    og.connect(this.dryBus);
+    osc.start(now);
+    osc.stop(now + 0.92);
+  }
+
   public getSelectedVariant(catId: SoundCategoryId): string {
     return this.selections[catId];
   }
@@ -173,7 +257,7 @@ export class AudioEngine {
   public setSelectedVariant(catId: SoundCategoryId, variantId: string): void {
     this.selections[catId] = variantId;
     this.saveSelections();
-    if ((catId === 'ambient' || catId === 'ambient_desolation') && this.initialized) {
+    if (this.isAmbientCategory(catId) && this.initialized) {
       this.applyActiveAmbient();
     }
     if (catId === 'freefall' && this.initialized) {
@@ -470,10 +554,16 @@ export class AudioEngine {
       this.ambientSampleSource = null;
     }
 
-    const sel = this.selections.ambient;
-    const cat = SOUND_CATALOG.find((c) => c.id === 'ambient');
-    const variant = cat?.variants.find((v) => v.id === sel) ?? cat?.variants[0];
-    const file = variant?.files[0];
+    let file: string | undefined;
+    if (this.wakeupRoomAudio) {
+      file = 'audio/amb_house_room.ogg';
+    } else {
+      const activeCatId = this.getAmbientCategoryForTheme(this.activeWorldTheme);
+      const sel = this.selections[activeCatId];
+      const cat = SOUND_CATALOG.find((c) => c.id === activeCatId) ?? SOUND_CATALOG.find((c) => c.id === 'ambient');
+      const variant = cat?.variants.find((v) => v.id === sel) ?? cat?.variants[0];
+      file = variant?.files[0];
+    }
     const buf = file ? this.buffers.get(file) : undefined;
     if (buf) {
       const src = this.ctx.createBufferSource();
@@ -2378,11 +2468,11 @@ export class AudioEngine {
     if (!this.ctx) return;
 
     const wasSameAmbientPreview =
-      (catId === 'ambient' || catId === 'ambient_desolation') && this.previewLoopId === variantId;
+      this.isAmbientCategory(catId) && this.previewLoopId === variantId;
     this.stopPreview();
     if (wasSameAmbientPreview) return;
 
-    if (catId === 'ambient' || catId === 'ambient_desolation') {
+    if (this.isAmbientCategory(catId)) {
       this.previewLoopId = variantId;
       if (this.ambientSampleSource) {
         try {

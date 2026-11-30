@@ -550,7 +550,7 @@ export class AtmosphereAndPost {
   ): void {
     this.voidSphere.position.copy(cameraPos);
 
-    // Smoothly shift sky dome, lighting & falling dust/sand grains for active WorldBiomeTheme (Variant B)
+    // Smoothly shift sky dome, lighting & volumetric fog to match WorldGenerator fog 1:1 (zero grey horizon holes!)
     const db = THREE.MathUtils.clamp(desolationBlend, 0, 1);
     const pal = getWorldThemePalette(this.worldTheme);
     if (this.worldTheme === 'archive') {
@@ -565,15 +565,20 @@ export class AtmosphereAndPost {
       this.hemiLight.groundColor.setRGB(0.24, 0.20, 0.17);
       this.hemiLight.intensity = 0.16;
       this.zenithLight.intensity = 0.0;
+      this.fogPass.uniforms.uUseThemeFog.value = 0.0;
     } else {
-      this.domeUniforms.uTopColor.value.setRGB(pal.fogNear[0] * 1.18, pal.fogNear[1] * 1.18, pal.fogNear[2] * 1.18);
-      this.domeUniforms.uHorizonColor.value.setRGB(pal.fogHorizon[0], pal.fogHorizon[1], pal.fogHorizon[2]);
-      this.domeUniforms.uAbyssColor.value.setRGB(pal.fogAbyss[0], pal.fogAbyss[1], pal.fogAbyss[2]);
-      this.hemiLight.color.setRGB(pal.hemiSky[0], pal.hemiSky[1], pal.hemiSky[2]);
-      this.hemiLight.groundColor.setRGB(pal.hemiGround[0], pal.hemiGround[1], pal.hemiGround[2]);
+      this.domeUniforms.uTopColor.value.set(pal.skyTopHex);
+      this.domeUniforms.uHorizonColor.value.set(pal.fogHorizonHex);
+      this.domeUniforms.uAbyssColor.value.set(pal.fogAbyssHex);
+      this.hemiLight.color.set(pal.hemiSkyHex);
+      this.hemiLight.groundColor.set(pal.hemiGroundHex);
       this.hemiLight.intensity = pal.hemiIntensity;
-      this.zenithLight.color.setRGB(pal.zenithColor[0], pal.zenithColor[1], pal.zenithColor[2]);
+      this.zenithLight.color.set(pal.zenithHex);
       this.zenithLight.intensity = pal.zenithIntensity;
+      this.fogPass.uniforms.uThemeHorizon.value.copy(this.domeUniforms.uHorizonColor.value);
+      this.fogPass.uniforms.uThemeAbyss.value.copy(this.domeUniforms.uAbyssColor.value);
+      this.fogPass.uniforms.uThemeVault.value.copy(this.domeUniforms.uTopColor.value);
+      this.fogPass.uniforms.uUseThemeFog.value = 1.0;
     }
     this.renderer.setClearColor(this.domeUniforms.uHorizonColor.value, 1);
     this.renderer.toneMappingExposure = THREE.MathUtils.lerp(

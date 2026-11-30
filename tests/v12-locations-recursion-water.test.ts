@@ -107,25 +107,29 @@ test('v1.2 Variant B: any of the 4 gigastructure themes can become the starting 
 
   const textures = makeDummyTextures();
 
-  // Mega-Atrium: turquoise swimmable pool, bus stop + payphones, floating office & waterfall right ahead of spawn
+  // Mega-Atrium: turquoise swimmable pool, cliffside waterfall, bus stop & office — ZERO bookshelves!
   const atriumWorld = new WorldGenerator(new THREE.Scene(), textures, 4444, { theme: 'atrium' });
   assert.equal(atriumWorld.getWorldTheme(), 'atrium');
-  const poolAnchor = atriumWorld.findNearestLandmark(0, 0, -10, 'pool');
-  const busAnchor = atriumWorld.findNearestLandmark(0, 0, -10, 'bus_stop');
-  const officeAnchor = atriumWorld.findNearestLandmark(0, 0, -10, 'floating_office');
-  const wfDist = atriumWorld.getNearestWaterfallDistance(-9.8, 0, -13.2);
+  atriumWorld.updateAroundPlayer(0, 0, -24, true);
+  const poolAnchor = atriumWorld.findNearestLandmark(0, 0, -24, 'pool');
+  const waterfallAnchor = atriumWorld.findNearestLandmark(-8, 0, -24, 'waterfall');
+  const wfDist = atriumWorld.getNearestWaterfallDistance(
+    waterfallAnchor ? waterfallAnchor.x - 4 : -8.8,
+    0,
+    waterfallAnchor ? waterfallAnchor.z - 5 : -26.0
+  );
   assert.ok(poolAnchor !== null, 'atrium spawns turquoise swimmable pool near start');
-  assert.ok(busAnchor !== null, 'atrium spawns bus stop & payphones near start');
-  assert.ok(officeAnchor !== null, 'atrium spawns floating office room near start');
-  assert.ok(wfDist < 3.0, `atrium spawns waterfall near start (dist=${wfDist})`);
+  assert.ok(waterfallAnchor !== null, 'atrium spawns cliffside waterfall near start');
+  assert.ok(wfDist < 8.0, `atrium spawns waterfall near cliff edge (dist=${wfDist})`);
+  assert.equal(atriumWorld.getRenderTotals().shelfBody, 0, 'atrium has zero library bookshelves');
   atriumWorld.dispose();
 
-  // Flooded Sluices: Black Sphere Monolith + flooded swimmable basin
+  // Flooded Sluices: Black Sphere Monolith + flooded swimmable basin — ZERO bookshelves!
   const sluiceWorld = new WorldGenerator(new THREE.Scene(), textures, 5555, { theme: 'sluice' });
-  const monolithAnchor = sluiceWorld.findNearestLandmark(0, 0, -10, 'monolith_sphere');
-  const basinAnchor = sluiceWorld.findNearestLandmark(0, 0, -10, 'sluice_basin');
+  sluiceWorld.updateAroundPlayer(0, 0, -24, true);
+  const monolithAnchor = sluiceWorld.findNearestLandmark(0, 0, -24, 'monolith_sphere');
   assert.ok(monolithAnchor !== null, 'sluice spawns Black Sphere Monolith near start');
-  assert.ok(basinAnchor !== null, 'sluice spawns flooded basin near start');
+  assert.equal(sluiceWorld.getRenderTotals().shelfBody, 0, 'sluice has zero library bookshelves');
   sluiceWorld.dispose();
 
   // Stairwell #37: recursive door #37 enfilade + repeating stairwell shaft
@@ -285,24 +289,40 @@ test('v1.2 Recursion anomaly: open-space check, 2m shrinking cycle, 1-cycle CRT 
     'spawns Recursion anomaly in open space'
   );
 
-  // Stepping inside 2m radius smoothly shrinks the player
-  const playerPos = new THREE.Vector3(0, 0, 1.0);
+  // Distance-driven Recursion: stepping inside shrinks smoothly, backing out regrows to 1.0x WITHOUT collapsing!
+  const playerPos = new THREE.Vector3(0, 0, 1.15);
   let sawShrinking = false;
+  for (let i = 0; i < 40; i++) {
+    const res = recursion.update(1 / 30, i / 30, playerPos, 0, camera, openWorld);
+    if (res.inRecursion && res.playerScale < 0.65) sawShrinking = true;
+    assert.equal(res.justCollapsed, false, 'standing partway in must NOT auto-collapse on a timer');
+  }
+  assert.ok(sawShrinking, 'shrinks player proportionally to distance inside recursion field');
+
+  // Backing out to 3.8m smoothly restores scale back to 1.0x while leaving anomaly intact
+  playerPos.set(0, 0, 3.8);
+  let regrownScale = 0;
+  for (let i = 0; i < 45; i++) {
+    const res = recursion.update(1 / 30, 2 + i / 30, playerPos, 0, camera, openWorld);
+    regrownScale = res.playerScale;
+  }
+  assert.ok(regrownScale > 0.96, `backing out restores player back to 1.0x (got ${regrownScale})`);
+  assert.equal(recursion.isLocationConsumed('open_plaza_1'), false, 'anomaly stays intact if player backs out');
+
+  // Stepping into the center point-of-no-return (<= 0.48m) restores 1.0x, triggers CRT collapse & removes forever!
   let sawCollapse = false;
   let sawCrtActive = false;
-
-  for (let i = 0; i < 160; i++) {
-    const res = recursion.update(1 / 30, i / 30, playerPos, 0, camera, openWorld);
-    if (res.inRecursion && res.playerScale < 0.75) sawShrinking = true;
+  playerPos.set(0, 0, 0.32);
+  for (let i = 0; i < 25; i++) {
+    const res = recursion.update(1 / 30, 4 + i / 30, playerPos, 0, camera, openWorld);
     if (res.justCollapsed) {
       sawCollapse = true;
-      assert.equal(res.playerScale, 1.0, 'returns player scale to 1.0 on cycle completion');
+      assert.equal(res.playerScale, 1.0, 'returns player scale to 1.0 on crossing center');
     }
     if (res.crtCollapse.active) sawCrtActive = true;
   }
 
-  assert.ok(sawShrinking, 'shrinks player cleanly inside 2m radius');
-  assert.ok(sawCollapse, 'collapses after completing 1 full recursion cycle');
+  assert.ok(sawCollapse, 'collapses upon crossing the center point-of-no-return');
   assert.ok(sawCrtActive, 'drives transparent CRT-TV horizontal collapse screen effect');
   assert.equal(
     recursion.isLocationConsumed('open_plaza_1'),

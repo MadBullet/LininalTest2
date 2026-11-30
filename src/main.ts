@@ -12,8 +12,6 @@ import {
 } from './graphics/ProceduralTextures';
 import { PlayerController } from './player/PlayerController';
 import { PresenceSystem } from './world/PresenceSystem';
-import { MajorCollapse } from './world/MajorCollapse';
-import { CollapseVisuals } from './world/CollapseVisuals';
 import { nearbySpatialFields, spatialFieldEffect, SpatialFieldWarnings } from './world/SpatialAnomalyField';
 import { YellowAnomaly, isYellowShelf, YELLOW_GRAVITY } from './world/YellowAnomaly';
 import { RecordPlayerDirector, RECORD_TRACKS, type RecordEvent } from './world/RecordPlayerDirector';
@@ -22,9 +20,11 @@ import { EyeEncounter } from './world/EyeEncounter';
 import { EyeTrialSession, type CaptureLocation } from './world/EyeTrialSession';
 import { EchoShelfDirector } from './world/EchoShelfDirector';
 import { RecursionAnomalyController } from './world/RecursionAnomaly';
+import { SovietWakeupRoom } from './world/SovietWakeupRoom';
 import {
   getWorldThemePalette,
   isValidWorldTheme,
+  pickThemeForSeed,
   type WorldBiomeTheme,
 } from './world/WorldThemes';
 import {
@@ -73,13 +73,12 @@ class LiminalLibraryGame {
   private atmosphere!: AtmosphereAndPost;
   private flashlightBounce!: FlashlightBounce;
   private recursionAnomaly!: RecursionAnomalyController;
+  private wakeupRoom!: SovietWakeupRoom;
+  private wakeupEyelidBlackout = 0;
   private f4ModalOpen = false;
   private performanceMode = false;
   private player!: PlayerController;
   private coop!: CoopManager;
-  private collapse = new MajorCollapse();
-  private collapseVisuals!: CollapseVisuals;
-  private collapseBroadcastTimer = 0;
   private lastHazardRoom: string | null = null;
   private lastHazardWorld = '';
   private spatialWarnings = new SpatialFieldWarnings();
@@ -281,7 +280,9 @@ class LiminalLibraryGame {
     this.presence = new PresenceSystem(this.scene, this.world, this.audio);
     this.atmosphere = new AtmosphereAndPost(this.renderer, this.scene, this.camera, textures);
     this.atmosphere.setWorldTheme(this.world.getWorldTheme());
+    this.audio.setWorldTheme(this.world.getWorldTheme());
     this.recursionAnomaly = new RecursionAnomalyController(this.scene);
+    this.wakeupRoom = new SovietWakeupRoom(this.scene, textures);
     this.flashlightBounce = new FlashlightBounce(this.scene, this.world);
     this.player = new PlayerController(this.camera, this.scene, this.world, this.audio);
     this.player.gazeLock = this.eye;
@@ -301,17 +302,20 @@ class LiminalLibraryGame {
         this.coop.publishWorldEvent('echo_snapshot', { state: this.echo.snapshot() });
       }
     };
-    this.collapseVisuals = new CollapseVisuals(this.scene, textures);
-    this.collapse.onWarning = event => {
-      this.audio.playShelfTipStart3D(true, event.x, event.y + 8, event.z);
-      if (this.player.isPlaying && Math.hypot(this.player.position.x - event.x, this.player.position.z - event.z) < 45) this.showBannerText('СВОД ТРЕЩИТ · ОСТОРОЖНО');
-    };
-    this.collapse.onImpact = event => this.audio.playShelfTipStart3D(true, event.x, event.y + 4, event.z);
-    this.player.onPlayerDeath = () => {
-      if (this.eyeTrial.isActive()) return;
-      const status = this.coop.getStatusSnapshot();
-      if (!status.inRoom || status.isHost) this.collapse.recordDeath();
-      else this.coop.requestWorldAction('player_death', {});
+    // Ceiling collapse (MajorCollapse) intentionally removed in v1.3 per player feedback.
+    // Every death in solo mode wakes the player back up in bed inside the Soviet Wakeup Room!
+    this.player.onRespawnOverride = (incrementCycle?: boolean) => {
+      if (this.eyeTrial.isActive()) return false;
+      if (incrementCycle && !this.coop.getStatusSnapshot().inRoom) {
+        this.player.cycleCount++;
+        this.player.phase = 'normal';
+        this.player.blackoutProgress = 0;
+        this.player.impactFlash = 0;
+        this.deathOverlay.classList.add('hidden');
+        this.enterSovietWakeupRoom(true);
+        return true;
+      }
+      return false;
     };
     this.coop.onWorldEvent = payload => {
       if (!payload.data || typeof payload.data !== 'object') return;
@@ -319,7 +323,6 @@ class LiminalLibraryGame {
       // Clear old state before applying the snapshot, not on the next frame.
       this.resetHazardsForWorldChange();
       const state = (payload.data as Record<string, unknown>).state;
-      if (payload.kind === 'collapse_snapshot') this.collapse.restore(state);
       if (payload.kind === 'record_snapshot') this.recordDirector.restore(state, this.lastHazardWorld);
       if (payload.kind === 'echo_snapshot') this.echo.restore(state, this.lastHazardWorld);
       if (payload.kind === 'yellow_snapshot') {
@@ -328,7 +331,6 @@ class LiminalLibraryGame {
       }
     };
     this.coop.onWorldRequest = (payload, senderId) => {
-      if (payload.kind === 'player_death') this.collapse.recordDeath();
       this.resetYellowForWorldChange();
       if (!payload.data || typeof payload.data !== 'object') return;
       const data = payload.data as Record<string, unknown>;
@@ -848,11 +850,19 @@ class LiminalLibraryGame {
       this.audio.resume();
       this.menuOverlay.classList.add('hidden');
       this.hud.classList.remove('hidden');
-      this.player.isPlaying = true;
 
       if (!this.hasStartedOnce) {
         this.hasStartedOnce = true;
-        this.showSectorBanner('threshold');
+        if (solo) {
+          // First game start opens with waking up in bed inside the Soviet Bedroom!
+          this.enterSovietWakeupRoom(true);
+        } else {
+          this.player.isPlaying = true;
+          this.audio.setWorldTheme(this.world.getWorldTheme());
+          this.showSectorBanner('threshold');
+        }
+      } else {
+        this.player.isPlaying = !this.wakeupRoom.isWakeupAnimationPlaying();
       }
 
       if (solo) {
@@ -908,6 +918,23 @@ class LiminalLibraryGame {
       }
 
       if (e.code === 'KeyE' && this.archiveReady && this.player.isPlaying && this.player.phase === 'normal' && !e.repeat) {
+        if (this.wakeupRoom?.isActive()) {
+          const hint = this.wakeupRoom.queryInteractionHint(this.player.position, this.camera);
+          if (hint.kind === 'door') {
+            if (this.wakeupRoom.beginOpenExitDoor()) {
+              this.audio.playDoorCreak();
+              this.plaqueCaption.classList.add('hidden');
+            }
+            return;
+          }
+          if (hint.kind === 'window') {
+            if (this.wakeupRoom.triggerWindowSecret()) {
+              this.audio.playPencilWindowSecret();
+              this.showBannerText('ЭТО НЕ ОКНО');
+            }
+            return;
+          }
+        }
         const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
         const note = this.world.findFocusedPlaque(this.camera.position, dir);
         if (note && this.world.collectNote(note)) {
@@ -1060,16 +1087,49 @@ class LiminalLibraryGame {
       this.recordBroadcastTimer = 0;
       this.syncRecordAudio(null);
       this.spatialWarnings.reset();
-      if (roomChanged) this.collapse.reset();
-      else this.collapse.clearWorld();
       this.world.setCollapseState([], null);
-      this.collapseBroadcastTimer = 0;
       this.recursionAnomaly?.resetForNewRealm();
       if (this.atmosphere && this.world) {
-        this.atmosphere.setWorldTheme(this.world.getWorldTheme());
+        const theme = this.world.getWorldTheme();
+        this.atmosphere.setWorldTheme(theme);
+        this.audio.setWorldTheme(theme);
       }
       this.syncF4ThemeLabel();
     }
+  }
+
+  private enterSovietWakeupRoom(playBedAnimation = true): void {
+    if (!this.wakeupRoom) return;
+    if (this.eyeTrial.isActive()) this.eyeTrial.cancel();
+    this.wakeupRoom.enter(playBedAnimation);
+    this.world.setExternalRoomMode(true, this.wakeupRoom.colliders);
+    this.audio.setWakeupRoomAudio(true);
+    this.player.toggleFlashlight(false);
+    this.player.recursionScale = 1.0;
+    this.player.teleportTo(this.wakeupRoom.standFeetPos.clone(), -1.18, -0.04);
+    this.player.isPlaying = !playBedAnimation;
+    this.wakeupEyelidBlackout = playBedAnimation ? 1.0 : 0.0;
+    this.showBannerText('КОМНАТА ПРОБУЖДЕНИЯ');
+  }
+
+  private exitSovietWakeupRoomToRandomRealm(): void {
+    if (!this.wakeupRoom) return;
+    this.wakeupRoom.exit();
+    this.world.setExternalRoomMode(false);
+    this.audio.setWakeupRoomAudio(false);
+
+    const nextSeed = Math.floor(Math.random() * 880000) + 2000;
+    const nextTheme = pickThemeForSeed(nextSeed);
+    this.world.switchRealm(false, nextSeed, 0, 2.35, nextTheme);
+    this.atmosphere.setWorldTheme(nextTheme);
+    this.audio.setWorldTheme(nextTheme);
+    this.recursionAnomaly.resetForNewRealm();
+    this.player.teleportTo(new THREE.Vector3(0, 0.05, 2.35), 0, -0.04);
+    this.player.isPlaying = true;
+    this.resetHazardsForWorldChange();
+    this.syncF4ThemeLabel();
+    const pal = getWorldThemePalette(nextTheme);
+    this.showBannerText(pal.titleRu);
   }
 
   private setupF4DebugMenu(): void {
@@ -1077,10 +1137,18 @@ class LiminalLibraryGame {
     const closeBtn = document.getElementById('btn-f4-close');
     const spawnBtn = document.getElementById('btn-f4-spawn-recursion');
     const tpLandmarkBtn = document.getElementById('btn-f4-tp-landmark');
+    const wakeupBtn = document.getElementById('btn-f4-wakeup-room');
     const statusEl = document.getElementById('f4-status-msg');
     if (!modal) return;
 
     closeBtn?.addEventListener('click', () => this.setF4DebugMenuOpen(false));
+
+    wakeupBtn?.addEventListener('click', () => {
+      if (!this.archiveReady) return;
+      this.enterSovietWakeupRoom(true);
+      if (statusEl) statusEl.textContent = 'Пробуждение в Советской комнате...';
+      this.setF4DebugMenuOpen(false);
+    });
 
     modal.querySelectorAll<HTMLButtonElement>('[data-f4-theme]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1162,9 +1230,16 @@ class LiminalLibraryGame {
   }
 
   private teleportToBiomeTheme(theme: WorldBiomeTheme): void {
+    if (this.wakeupRoom?.isActive()) {
+      this.wakeupRoom.exit();
+      this.world.setExternalRoomMode(false);
+      this.audio.setWakeupRoomAudio(false);
+      this.player.isPlaying = true;
+    }
     const newSeed = Math.floor(Math.random() * 800000) + 2000;
     this.world.switchRealm(false, newSeed, 0, 2.35, theme);
     this.atmosphere.setWorldTheme(theme);
+    this.audio.setWorldTheme(theme);
     this.recursionAnomaly.resetForNewRealm();
     this.player.teleportTo(new THREE.Vector3(0, 0.05, 2.35), 0, -0.04);
     this.resetHazardsForWorldChange();
@@ -1371,31 +1446,13 @@ class LiminalLibraryGame {
   }
 
   private updateHazards(dt: number): void {
+    if (this.wakeupRoom?.isActive()) {
+      this.spatialWarnings.reset();
+      this.player.setHazardEffects({ windX: 0, windZ: 0, speedScale: 1, gravityScale: 1, mist: 0 });
+      return;
+    }
     this.resetHazardsForWorldChange();
-    const status = this.coop.getStatusSnapshot();
-    const authoritative = !status.inRoom || status.isHost;
-    const positions = this.coop.getSharedPlayerLocations();
-    const allPositions = this.coop.getSharedPlayerLocations(false);
-    const running = positions.length > 0;
-    const anchor = positions[0];
-    // Resolve collapse target lazily ONLY when the collapse timer is actually due!
-    const collapseTarget =
-      authoritative && anchor
-        ? () => this.world.findCollapseSiteAhead(anchor.x, anchor.y, anchor.z, anchor.yaw)
-        : null;
-    const collapseChanged = running ? this.collapse.advance(dt, authoritative, collapseTarget, allPositions) : false;
-    this.world.setCollapseState(this.collapse.getAreas(), this.collapse.getEvent());
-    this.collapseVisuals.update(this.collapse.getEvent(), this.collapse.getAreas());
-    if (this.player.isPlaying && this.collapse.isImpactAt(this.player.position.x, this.player.position.y, this.player.position.z)) {
-      this.player.killByCollapse();
-    }
-    if (status.inRoom && status.isHost) {
-      this.collapseBroadcastTimer += dt;
-      if (collapseChanged || this.collapseBroadcastTimer >= 0.5) {
-        this.collapseBroadcastTimer = 0;
-        this.coop.publishWorldEvent('collapse_snapshot', { state: this.collapse.snapshot() });
-      }
-    }
+    // Ceiling collapse (MajorCollapse) completely disabled in v1.3 — zero collapse events or debris!
     this.updateEcho(dt);
     this.updateRecordEvent(dt);
     const { x, y, z } = this.player.position;
@@ -1438,15 +1495,46 @@ class LiminalLibraryGame {
     this.updateYellow(dt);
     this.updateHazards(dt);
 
+    // Soviet Wakeup Room animation & door exit transition
+    const inWakeupRoom = this.wakeupRoom?.isActive() ?? false;
+    let wakeupDoorFade = 0;
+    if (inWakeupRoom) {
+      const wakeStep = this.wakeupRoom.update(dt, this.elapsed);
+      if (wakeStep.exitTransitionReady) {
+        this.exitSovietWakeupRoomToRandomRealm();
+      } else if (wakeStep.pose.active) {
+        this.wakeupEyelidBlackout = Math.max(0, 1 - wakeStep.pose.eyelidOpen);
+        this.camera.position.copy(wakeStep.pose.eyePos);
+        this.camera.rotation.set(wakeStep.pose.pitch, wakeStep.pose.yaw, wakeStep.pose.roll, 'YXZ');
+      } else {
+        this.wakeupEyelidBlackout = Math.max(0, this.wakeupEyelidBlackout - dt * 4.5);
+        if (wakeStep.pose.justFinishedStandup) {
+          this.player.teleportTo(
+            wakeStep.pose.standFeetPos.clone(),
+            wakeStep.pose.standYaw,
+            wakeStep.pose.standPitch
+          );
+          this.player.isPlaying = true;
+        }
+        if (this.wakeupRoom.isDoorOpening()) {
+          wakeupDoorFade = 0.65;
+        }
+      }
+    } else {
+      this.wakeupEyelidBlackout = 0;
+    }
+
     if (this.player.isPlaying) {
       this.player.update(dt);
-      this.world.updateAroundPlayer(
-        this.player.position.x,
-        this.player.position.y,
-        this.player.position.z
-      );
+      if (!inWakeupRoom) {
+        this.world.updateAroundPlayer(
+          this.player.position.x,
+          this.player.position.y,
+          this.player.position.z
+        );
+      }
 
-      if (this.player.phase !== 'dead_blackout' && !this.eyeTrial.isActive()) {
+      if (!inWakeupRoom && this.player.phase !== 'dead_blackout' && !this.eyeTrial.isActive()) {
         const sec = this.world.getSectorAtWorldPos(
           this.player.position.x,
           this.player.position.z,
@@ -1459,8 +1547,8 @@ class LiminalLibraryGame {
           this.showSectorBanner(sec);
         }
       }
-    } else {
-      if (this.world.getPendingChunkCount() > 0) {
+    } else if (!inWakeupRoom || !this.wakeupRoom.isWakeupAnimationPlaying()) {
+      if (!inWakeupRoom && this.world.getPendingChunkCount() > 0) {
         this.world.updateAroundPlayer(
           this.player.position.x,
           this.player.position.y,
@@ -1508,26 +1596,38 @@ class LiminalLibraryGame {
       this.camera,
       horizSpeed,
       this.player.flashlightOn,
-      this.player.isPlaying && this.player.phase !== 'dead_blackout',
+      !inWakeupRoom && this.player.isPlaying && this.player.phase !== 'dead_blackout',
       this.player.yaw
     );
     this.player.setPresenceLightMultiplier(this.presence.getFlashlightMultiplier());
 
-    // A host pausing its own controls must not freeze shared world physics for guests.
-    const worldDt = this.player.isPlaying || this.coop.getStatusSnapshot().inRoom ? dt : 0;
-    const nearestLampDist = this.world.updatePerFrame(this.camera, this.elapsed, worldDt);
-    const downwardSpeed = Math.max(0, -this.player.velocity.y);
-    const desolationBlend = this.world.getDesolationFactorAtWorldPos(
-      this.camera.position.x, this.camera.position.y, this.camera.position.z
+    // Update water flashlight reflection uniform every frame (zero extra draw calls!)
+    this.world.setFlashlightWaterUniforms(
+      this.camera.position,
+      this.listenerFwdScratch,
+      this.player.isPlaying && this.player.flashlightOn
     );
+
+    // A host pausing its own controls must not freeze shared world physics for guests.
+    const worldDt = !inWakeupRoom && (this.player.isPlaying || this.coop.getStatusSnapshot().inRoom) ? dt : 0;
+    const nearestLampDist = inWakeupRoom ? 2.5 : this.world.updatePerFrame(this.camera, this.elapsed, worldDt);
+    const downwardSpeed = Math.max(0, -this.player.velocity.y);
+    const desolationBlend = inWakeupRoom
+      ? 0
+      : this.world.getDesolationFactorAtWorldPos(
+          this.camera.position.x, this.camera.position.y, this.camera.position.z
+        );
     this.audio.update(dt, nearestLampDist, this.player.isPlaying ? downwardSpeed : 0, desolationBlend);
 
     if (this.player.isPlaying && !this.hudHidden) {
-      const canMantle = this.player.canMantleAhead();
+      const canMantle = !inWakeupRoom && this.player.canMantleAhead();
       this.scratchCamDir.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
-      const plaque = this.world.findFocusedPlaque(this.camera.position, this.scratchCamDir);
+      const wakeHint = inWakeupRoom
+        ? this.wakeupRoom.queryInteractionHint(this.player.position, this.camera)
+        : { kind: null, text: '' };
+      const plaque = inWakeupRoom ? null : this.world.findFocusedPlaque(this.camera.position, this.scratchCamDir);
 
-      const reticleInteractive = canMantle || plaque !== null;
+      const reticleInteractive = canMantle || plaque !== null || wakeHint.kind !== null;
       if (reticleInteractive !== this.hudLastReticleInteractive) {
         this.hudLastReticleInteractive = reticleInteractive;
         this.reticle.classList.toggle('interactive', reticleInteractive);
@@ -1538,19 +1638,26 @@ class LiminalLibraryGame {
         this.mantleHint.classList.toggle('hidden', mantleHidden);
       }
 
-      const showPlaque = plaque !== null && this.player.phase === 'normal';
-      if (showPlaque !== this.hudLastPlaqueVisible) {
-        this.hudLastPlaqueVisible = showPlaque;
-        this.plaqueCaption.classList.toggle('hidden', !showPlaque);
+      const showCaption = (plaque !== null || wakeHint.kind !== null) && this.player.phase === 'normal';
+      if (showCaption !== this.hudLastPlaqueVisible) {
+        this.hudLastPlaqueVisible = showCaption;
+        this.plaqueCaption.classList.toggle('hidden', !showCaption);
       }
-      if (showPlaque && plaque) {
-        if (plaque.codeText !== this.hudLastPlaqueCode) {
-          this.hudLastPlaqueCode = plaque.codeText;
-          this.plaqueCode.textContent = plaque.codeText;
+      if (showCaption) {
+        const codeTxt = wakeHint.kind !== null ? wakeHint.text : plaque!.codeText;
+        const subTxt =
+          wakeHint.kind === 'door'
+            ? 'Шагнуть в новый слой сна'
+            : wakeHint.kind === 'window'
+              ? (this.wakeupRoom.isWindowSecretRevealed() ? 'Оно смотрит на тебя из-под штрихов' : 'Нарисовано цветными карандашами прямо на обоях')
+              : plaque!.subText;
+        if (codeTxt !== this.hudLastPlaqueCode) {
+          this.hudLastPlaqueCode = codeTxt;
+          this.plaqueCode.textContent = codeTxt;
         }
-        if (plaque.subText !== this.hudLastPlaqueSub) {
-          this.hudLastPlaqueSub = plaque.subText;
-          this.plaqueSub.textContent = plaque.subText;
+        if (subTxt !== this.hudLastPlaqueSub) {
+          this.hudLastPlaqueSub = subTxt;
+          this.plaqueSub.textContent = subTxt;
         }
       }
 
@@ -1591,16 +1698,37 @@ class LiminalLibraryGame {
       }
     }
 
-    // v1.2 Recursion anomaly (2m shrink, active-only 30Hz RTT, 1-cycle CRT air-collapse + vacuum pop)
-    const recState = this.recursionAnomaly.update(
-      dt,
-      this.elapsed,
-      this.player.position,
-      this.player.yaw,
-      this.camera,
-      this.world,
-      this.player.isPlaying ? this.renderer : undefined
-    );
+    // v1.3 Distance-driven Recursion anomaly (subtle air shimmer, walk forward/back freely,
+    // external enlarged Layer-2 self-silhouette inside core, point-of-no-return CRT collapse)
+    const recState = inWakeupRoom
+      ? {
+          playerScale: 1.0,
+          inRecursion: false,
+          recursionDepth: 0,
+          anomalyCenter: null,
+          cycleReturnPos: null,
+          justCollapsed: false,
+          crtCollapse: { active: false, uvX: 0.5, uvY: 0.5, progress: 0 },
+          nearestActiveDist: Infinity,
+        }
+      : this.recursionAnomaly.update(
+          dt,
+          this.elapsed,
+          this.player.position,
+          this.player.yaw,
+          this.camera,
+          this.world,
+          this.player.isPlaying ? this.renderer : undefined,
+          {
+            skinId: this.coop.getLocalModelId(),
+            animState: this.player.getAnimState(),
+            flashlightOn: this.player.flashlightOn,
+            pitch: this.player.pitch,
+            vx: this.player.velocity.x,
+            vy: this.player.velocity.y,
+            vz: this.player.velocity.z,
+          }
+        );
     this.player.recursionScale = recState.playerScale;
     if (recState.cycleReturnPos) {
       this.player.position.copy(recState.cycleReturnPos);
@@ -1611,18 +1739,21 @@ class LiminalLibraryGame {
     }
 
     // v1.2 Underwater low-pass filter & ambient waterfall sound
-    this.audio.setUnderwaterState(this.player.isPlaying && this.player.isUnderwater);
-    const wfDist = this.world.getNearestWaterfallDistance(
-      this.player.position.x,
-      this.player.position.y,
-      this.player.position.z
-    );
+    this.audio.setUnderwaterState(!inWakeupRoom && this.player.isPlaying && this.player.isUnderwater);
+    const wfDist = inWakeupRoom
+      ? Infinity
+      : this.world.getNearestWaterfallDistance(
+          this.player.position.x,
+          this.player.position.y,
+          this.player.position.z
+        );
     this.audio.setWaterfallProximity(
-      this.player.isPlaying && wfDist < 28 ? Math.max(0, 1 - wfDist / 28) : 0
+      !inWakeupRoom && this.player.isPlaying && wfDist < 28 ? Math.max(0, 1 - wfDist / 28) : 0
     );
 
-    this.atmosphere.setWorldTheme(this.world.getWorldTheme());
-    this.flashlightBounce.update(dt, this.camera, this.player.isPlaying && this.player.flashlightOn && !this.performanceMode);
+    this.atmosphere.setWorldTheme(inWakeupRoom ? 'archive' : this.world.getWorldTheme());
+    this.flashlightBounce.update(dt, this.camera, !inWakeupRoom && this.player.isPlaying && this.player.flashlightOn && !this.performanceMode);
+    const effectiveBlackout = Math.max(this.player.blackoutProgress, this.wakeupEyelidBlackout, wakeupDoorFade);
     this.atmosphere.updateAndRender(
       dt,
       this.elapsed,
@@ -1630,13 +1761,13 @@ class LiminalLibraryGame {
       downwardSpeed,
       this.player.veilMistPulse,
       this.player.impactFlash,
-      this.player.blackoutProgress,
-      this.presence.getDreadLevel(),
-      anomaly,
+      effectiveBlackout,
+      inWakeupRoom ? 0 : this.presence.getDreadLevel(),
+      inWakeupRoom ? { active: false, strength: 0, uvX: 0.5, uvY: 0.5, radius: 0.25 } : anomaly,
       desolationBlend,
       this.player.isPlaying && this.player.flashlightOn,
       this.player.isPlaying,
-      this.player.isPlaying && this.player.isUnderwater,
+      !inWakeupRoom && this.player.isPlaying && this.player.isUnderwater,
       recState.crtCollapse
     );
   }

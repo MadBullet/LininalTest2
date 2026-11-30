@@ -9,6 +9,10 @@ export interface VolumetricFogUniforms {
   uTime: { value: number };
   uDesolation: { value: number };
   uFlashlight: { value: number };
+  uThemeHorizon: { value: THREE.Color };
+  uThemeAbyss: { value: THREE.Color };
+  uThemeVault: { value: THREE.Color };
+  uUseThemeFog: { value: number };
 }
 
 /**
@@ -54,6 +58,10 @@ export class VolumetricFogPass extends Pass {
       uTime: { value: 0 },
       uDesolation: { value: 0 },
       uFlashlight: { value: 0 },
+      uThemeHorizon: { value: new THREE.Color('#0f1b22') },
+      uThemeAbyss: { value: new THREE.Color('#030609') },
+      uThemeVault: { value: new THREE.Color('#070d12') },
+      uUseThemeFog: { value: 0 },
     };
 
     const sharedVertexShader = `
@@ -75,6 +83,10 @@ export class VolumetricFogPass extends Pass {
         uniform float uTime;
         uniform float uDesolation;
         uniform float uFlashlight;
+        uniform vec3 uThemeHorizon;
+        uniform vec3 uThemeAbyss;
+        uniform vec3 uThemeVault;
+        uniform float uUseThemeFog;
         varying vec2 vUv;
 
         // Fast arithmetic 3D hash (zero sin() calls — ~3-4x faster on GPU & artifact-free on mediump).
@@ -131,13 +143,17 @@ export class VolumetricFogPass extends Pass {
           vec3 horizFog = mix(vec3(0.0055, 0.0115, 0.0170), vec3(0.0085, 0.0110, 0.0118), uDesolation);
           vec3 abyssFog = mix(vec3(0.0014, 0.0032, 0.0052), vec3(0.0022, 0.0030, 0.0034), uDesolation);
           vec3 vaultFog = mix(vec3(0.0026, 0.0058, 0.0088), vec3(0.0042, 0.0055, 0.0062), uDesolation);
+          horizFog = mix(horizFog, uThemeHorizon, uUseThemeFog);
+          abyssFog = mix(abyssFog, uThemeAbyss, uUseThemeFog);
+          vaultFog = mix(vaultFog, uThemeVault, uUseThemeFog);
           vec3 ambientFogCol = ray.y < 0.0
             ? mix(horizFog, abyssFog, smoothstep(0.0, 0.45, -ray.y))
             : mix(horizFog, vaultFog, smoothstep(0.0, 0.42, ray.y));
 
           vec3 cameraForward = normalize((uCameraWorld * vec4(0.0, 0.0, -1.0, 0.0)).xyz);
           float cosTheta = dot(ray, cameraForward);
-          float beamProfile = smoothstep(0.83, 0.945, cosTheta) * uFlashlight;
+          // Match widened v1.3 flashlight beam so volumetric dust fills the broader cone naturally
+          float beamProfile = smoothstep(0.71, 0.90, cosTheta) * uFlashlight;
 
           float transmittance = 1.0;
           vec3 inScatter = vec3(0.0);
