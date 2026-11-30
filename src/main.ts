@@ -21,6 +21,12 @@ import { RecordPlayerVisuals, isLookingAtEye } from './world/RecordPlayerVisuals
 import { EyeEncounter } from './world/EyeEncounter';
 import { EyeTrialSession, type CaptureLocation } from './world/EyeTrialSession';
 import { EchoShelfDirector } from './world/EchoShelfDirector';
+import { RecursionAnomalyController } from './world/RecursionAnomaly';
+import {
+  getWorldThemePalette,
+  isValidWorldTheme,
+  type WorldBiomeTheme,
+} from './world/WorldThemes';
 import {
   getTierIndexAtY,
   getTierCeilingY,
@@ -66,6 +72,8 @@ class LiminalLibraryGame {
   private presence!: PresenceSystem;
   private atmosphere!: AtmosphereAndPost;
   private flashlightBounce!: FlashlightBounce;
+  private recursionAnomaly!: RecursionAnomalyController;
+  private f4ModalOpen = false;
   private performanceMode = false;
   private player!: PlayerController;
   private coop!: CoopManager;
@@ -267,9 +275,13 @@ class LiminalLibraryGame {
       textures = createLibraryTextures(maxAniso);
     }
 
-    this.world = new WorldGenerator(this.scene, textures, 1337);
+    // Variant B: any of the 4 gigastructure layers can become the starting realm on a fresh launch!
+    const initialSeed = Math.floor(Math.random() * 899999) + 1000;
+    this.world = new WorldGenerator(this.scene, textures, initialSeed === 1337 ? 1338 : initialSeed);
     this.presence = new PresenceSystem(this.scene, this.world, this.audio);
     this.atmosphere = new AtmosphereAndPost(this.renderer, this.scene, this.camera, textures);
+    this.atmosphere.setWorldTheme(this.world.getWorldTheme());
+    this.recursionAnomaly = new RecursionAnomalyController(this.scene);
     this.flashlightBounce = new FlashlightBounce(this.scene, this.world);
     this.player = new PlayerController(this.camera, this.scene, this.world, this.audio);
     this.player.gazeLock = this.eye;
@@ -877,7 +889,7 @@ class LiminalLibraryGame {
     });
 
     document.addEventListener('pointerlockchange', () => {
-      if (this.archiveReady && !document.pointerLockElement && this.player.isPlaying) {
+      if (this.archiveReady && !document.pointerLockElement && this.player.isPlaying && !this.f4ModalOpen) {
         this.openPauseOverlay(this.coop.getStatusSnapshot().inRoom ? 'coop' : 'main');
       }
     });
@@ -934,10 +946,23 @@ class LiminalLibraryGame {
         }
       }
 
+      if (e.code === 'F4' && !e.repeat && this.archiveReady) {
+        e.preventDefault();
+        this.toggleF4DebugMenu();
+        return;
+      }
+
+      if (e.code === 'Escape' && this.f4ModalOpen) {
+        this.setF4DebugMenuOpen(false);
+        return;
+      }
+
       if (e.code === 'Escape' && this.archiveReady && this.player.isPlaying && !document.pointerLockElement) {
         this.openPauseOverlay(this.coop.getStatusSnapshot().inRoom ? 'coop' : 'main');
       }
     });
+
+    this.setupF4DebugMenu();
 
     const optSens = document.getElementById('opt-sens') as HTMLInputElement;
     const optFov = document.getElementById('opt-fov') as HTMLInputElement;
@@ -997,7 +1022,11 @@ class LiminalLibraryGame {
   }
 
   private showSectorBanner(sector: SectorKind): void {
-    const label = SECTOR_NAMES_RU[sector];
+    const theme = this.world?.getWorldTheme() ?? 'archive';
+    const label =
+      theme === 'archive'
+        ? SECTOR_NAMES_RU[sector]
+        : `${getWorldThemePalette(theme).titleRu} · ${SECTOR_NAMES_RU[sector]}`;
     this.statusSector.textContent = label;
     this.showBannerText(label);
   }
@@ -1035,7 +1064,113 @@ class LiminalLibraryGame {
       else this.collapse.clearWorld();
       this.world.setCollapseState([], null);
       this.collapseBroadcastTimer = 0;
+      this.recursionAnomaly?.resetForNewRealm();
+      if (this.atmosphere && this.world) {
+        this.atmosphere.setWorldTheme(this.world.getWorldTheme());
+      }
+      this.syncF4ThemeLabel();
     }
+  }
+
+  private setupF4DebugMenu(): void {
+    const modal = document.getElementById('f4-debug-modal');
+    const closeBtn = document.getElementById('btn-f4-close');
+    const spawnBtn = document.getElementById('btn-f4-spawn-recursion');
+    const tpLandmarkBtn = document.getElementById('btn-f4-tp-landmark');
+    const statusEl = document.getElementById('f4-status-msg');
+    if (!modal) return;
+
+    closeBtn?.addEventListener('click', () => this.setF4DebugMenuOpen(false));
+
+    modal.querySelectorAll<HTMLButtonElement>('[data-f4-theme]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!this.archiveReady) return;
+        const raw = btn.dataset.f4Theme;
+        if (!isValidWorldTheme(raw)) return;
+        this.teleportToBiomeTheme(raw);
+        const pal = getWorldThemePalette(raw);
+        if (statusEl) statusEl.textContent = `Телепортация в слой: ${pal.titleRu}`;
+        this.setF4DebugMenuOpen(false);
+      });
+    });
+
+    tpLandmarkBtn?.addEventListener('click', () => {
+      if (!this.archiveReady) return;
+      const anchor = this.world.findNearestLandmark(
+        this.player.position.x,
+        this.player.position.y,
+        this.player.position.z
+      );
+      if (anchor) {
+        this.player.teleportTo(new THREE.Vector3(anchor.x, anchor.y, anchor.z), 0, 0);
+        this.world.updateAroundPlayer(anchor.x, anchor.y, anchor.z, true);
+        if (statusEl) statusEl.textContent = `Телепорт: ${anchor.labelRu}`;
+        this.showBannerText(anchor.labelRu.toUpperCase());
+        this.setF4DebugMenuOpen(false);
+      } else if (statusEl) {
+        statusEl.textContent = 'Поблизости нет ориентиров — выберите один из новых слоёв выше.';
+      }
+    });
+
+    spawnBtn?.addEventListener('click', () => {
+      if (!this.archiveReady) return;
+      const res = this.recursionAnomaly.spawnNearPlayer(
+        this.player.position,
+        this.player.yaw,
+        this.world
+      );
+      if (statusEl) statusEl.textContent = res.messageRu;
+      if (res.ok) {
+        this.showBannerText('АНОМАЛИЯ · РЕКУРСИЯ');
+        this.setF4DebugMenuOpen(false);
+      }
+    });
+  }
+
+  private syncF4ThemeLabel(): void {
+    if (!this.world) return;
+    const theme = this.world.getWorldTheme();
+    const pal = getWorldThemePalette(theme);
+    const label = document.getElementById('f4-current-theme');
+    if (label) label.textContent = pal.titleRu;
+    document.querySelectorAll<HTMLButtonElement>('[data-f4-theme]').forEach((btn) => {
+      btn.classList.toggle('active-theme', btn.dataset.f4Theme === theme);
+    });
+  }
+
+  private toggleF4DebugMenu(): void {
+    this.setF4DebugMenuOpen(!this.f4ModalOpen);
+  }
+
+  private setF4DebugMenuOpen(open: boolean): void {
+    const modal = document.getElementById('f4-debug-modal');
+    if (!modal) return;
+    this.f4ModalOpen = open;
+    modal.classList.toggle('hidden', !open);
+    if (open) {
+      this.syncF4ThemeLabel();
+      if (document.pointerLockElement) {
+        document.exitPointerLock();
+      }
+    } else if (this.archiveReady && this.player.isPlaying) {
+      try {
+        this.renderer.domElement.requestPointerLock();
+      } catch {
+        // Browser may require explicit canvas click
+      }
+    }
+  }
+
+  private teleportToBiomeTheme(theme: WorldBiomeTheme): void {
+    const newSeed = Math.floor(Math.random() * 800000) + 2000;
+    this.world.switchRealm(false, newSeed, 0, 2.35, theme);
+    this.atmosphere.setWorldTheme(theme);
+    this.recursionAnomaly.resetForNewRealm();
+    this.player.teleportTo(new THREE.Vector3(0, 0.05, 2.35), 0, -0.04);
+    this.resetHazardsForWorldChange();
+    this.syncF4ThemeLabel();
+    const pal = getWorldThemePalette(theme);
+    this.showBannerText(pal.titleRu);
   }
 
   private resetYellowForWorldChange(): void {
@@ -1456,6 +1591,37 @@ class LiminalLibraryGame {
       }
     }
 
+    // v1.2 Recursion anomaly (2m shrink, active-only 30Hz RTT, 1-cycle CRT air-collapse + vacuum pop)
+    const recState = this.recursionAnomaly.update(
+      dt,
+      this.elapsed,
+      this.player.position,
+      this.player.yaw,
+      this.camera,
+      this.world,
+      this.player.isPlaying ? this.renderer : undefined
+    );
+    this.player.recursionScale = recState.playerScale;
+    if (recState.cycleReturnPos) {
+      this.player.position.copy(recState.cycleReturnPos);
+    }
+    if (recState.justCollapsed) {
+      this.audio.playRecursionCollapse();
+      this.showBannerText('РЕКУРСИЯ · СХЛОПЫВАНИЕ');
+    }
+
+    // v1.2 Underwater low-pass filter & ambient waterfall sound
+    this.audio.setUnderwaterState(this.player.isPlaying && this.player.isUnderwater);
+    const wfDist = this.world.getNearestWaterfallDistance(
+      this.player.position.x,
+      this.player.position.y,
+      this.player.position.z
+    );
+    this.audio.setWaterfallProximity(
+      this.player.isPlaying && wfDist < 28 ? Math.max(0, 1 - wfDist / 28) : 0
+    );
+
+    this.atmosphere.setWorldTheme(this.world.getWorldTheme());
     this.flashlightBounce.update(dt, this.camera, this.player.isPlaying && this.player.flashlightOn && !this.performanceMode);
     this.atmosphere.updateAndRender(
       dt,
@@ -1469,7 +1635,9 @@ class LiminalLibraryGame {
       anomaly,
       desolationBlend,
       this.player.isPlaying && this.player.flashlightOn,
-      this.player.isPlaying
+      this.player.isPlaying,
+      this.player.isPlaying && this.player.isUnderwater,
+      recState.crtCollapse
     );
   }
 }

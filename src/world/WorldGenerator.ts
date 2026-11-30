@@ -32,6 +32,12 @@ import {
   type RegionRenderTotals,
   type RegionSharedAssets,
 } from './RegionMeshBatcher';
+import {
+  getWorldThemePalette,
+  pickThemeForSeed,
+  type WorldBiomeTheme,
+} from './WorldThemes';
+import type { LandmarkAnchor, WaterKind, WaterVolume } from './GigastructureLandmarks';
 
 export {
   GRID_PITCH,
@@ -115,9 +121,15 @@ export class WorldGenerator {
   private scene: THREE.Scene;
   private textures: LibraryTextureSet;
   private worldSeed = 1337;
+  private worldTheme: WorldBiomeTheme = 'archive';
   private sectorOffsetX = 0;
   private sectorOffsetZ = 0;
   private isAlternateAbyssRealm = false;
+  private waterUniforms = {
+    uWaterShallow: { value: new THREE.Color(0.14, 0.34, 0.36) },
+    uWaterDeep: { value: new THREE.Color(0.04, 0.11, 0.13) },
+    uWaterFoam: { value: new THREE.Color(0.68, 0.78, 0.80) },
+  };
   private trialStage: EyeTrialStage | null = null;
   private worldObjects: THREE.Object3D[] = [];
   private trialVisibility = new Map<THREE.Object3D, boolean>();
@@ -221,10 +233,16 @@ export class WorldGenerator {
     uCameraPos: { value: new THREE.Vector3() },
   };
 
-  constructor(scene: THREE.Scene, textures: LibraryTextureSet, seed = 1337, _options: { experimentalMegastructure?: boolean; verticalLibrary?: boolean } = {}) {
+  constructor(
+    scene: THREE.Scene,
+    textures: LibraryTextureSet,
+    seed = 1337,
+    options: { experimentalMegastructure?: boolean; verticalLibrary?: boolean; theme?: WorldBiomeTheme } = {}
+  ) {
     this.scene = scene;
     this.textures = textures;
     this.worldSeed = seed;
+    this.worldTheme = options.theme ?? pickThemeForSeed(seed);
     const existingSceneObjects = new Set(scene.children);
 
     this.applyRenderDistanceFog();
@@ -238,6 +256,7 @@ export class WorldGenerator {
     this.buildInstancedPools();
     this.buildLampLightPool(8);
     this.buildAnomalyVisualPool();
+    this.applyThemeVisualPalette();
 
     for (let i = 0; i < this.lampLights.length; i++) {
       this.nearestLampSlots.push({ lp: null, idx: -1, d2: Infinity });
@@ -304,6 +323,29 @@ export class WorldGenerator {
     this.regionBatcher.dispose();
   }
 
+  public getWorldTheme(): WorldBiomeTheme {
+    return this.worldTheme;
+  }
+
+  private applyThemeVisualPalette(): void {
+    const pal = getWorldThemePalette(this.worldTheme);
+    this.fogUniforms.uFogNearColor.value.setRGB(pal.fogNear[0], pal.fogNear[1], pal.fogNear[2]);
+    this.fogUniforms.uFogHorizonColor.value.setRGB(pal.fogHorizon[0], pal.fogHorizon[1], pal.fogHorizon[2]);
+    this.fogUniforms.uFogAbyssColor.value.setRGB(pal.fogAbyss[0], pal.fogAbyss[1], pal.fogAbyss[2]);
+    this.waterUniforms.uWaterShallow.value.setRGB(pal.waterShallow[0], pal.waterShallow[1], pal.waterShallow[2]);
+    this.waterUniforms.uWaterDeep.value.setRGB(pal.waterDeep[0], pal.waterDeep[1], pal.waterDeep[2]);
+    this.waterUniforms.uWaterFoam.value.setRGB(pal.waterFoam[0], pal.waterFoam[1], pal.waterFoam[2]);
+    if (this.sharedAssets) {
+      this.sharedAssets.concreteTopMat.color.set(pal.architectureTint);
+      this.sharedAssets.concreteTrimMat.color.set(pal.trimTint);
+    }
+    const lampCol = new THREE.Color(pal.lampColor);
+    for (let i = 0; i < this.lampLights.length; i++) {
+      this.lampLights[i].color.copy(lampCol);
+    }
+    this.applyRenderDistanceFog();
+  }
+
   private getChunkBuildParams(): ChunkBuildParams {
     return {
       worldSeed: this.worldSeed,
@@ -311,6 +353,7 @@ export class WorldGenerator {
       sectorOffsetZ: this.sectorOffsetZ,
       isAlternateAbyssRealm: this.isAlternateAbyssRealm,
       plaqueVariantCount: Math.max(1, this.textures.plaqueMaps.length),
+      worldTheme: this.worldTheme,
     };
   }
 
@@ -589,10 +632,13 @@ export class WorldGenerator {
     alternateAbyssRealm: boolean,
     newSeed: number,
     playerX: number,
-    playerZ: number
+    playerZ: number,
+    forcedTheme?: WorldBiomeTheme
   ): void {
     this.isAlternateAbyssRealm = alternateAbyssRealm;
     this.worldSeed = newSeed;
+    this.worldTheme = forcedTheme ?? pickThemeForSeed(newSeed);
+    this.applyThemeVisualPalette();
     if (alternateAbyssRealm) {
       this.sectorOffsetX = 460;
       this.sectorOffsetZ = -620;
@@ -625,6 +671,122 @@ export class WorldGenerator {
     this.updateAroundPlayer(playerX, 0, playerZ, true);
   }
 
+  /** O(1) water check around world position (x, feetY, z) using only nearby loaded chunks. */
+  public queryWaterAt(
+    x: number,
+    feetY: number,
+    z: number,
+    eyeOffset = 1.56
+  ): {
+    inWater: boolean;
+    submergedDepth: number;
+    eyeSubmerged: boolean;
+    surfaceY: number;
+    bottomY: number;
+    kind: WaterKind;
+  } | null {
+    const chunkSpan = CHUNK_CELLS * GRID_PITCH;
+    const cx0 = Math.floor(x / chunkSpan);
+    const cz0 = Math.floor(z / chunkSpan);
+    const tier0 = getArchitectureBandAtY(feetY);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dt = -1; dt <= 1; dt++) {
+          const ch = this.chunks.get(`${cx0 + dx},${cz0 + dz},${tier0 + dt}`);
+          if (!ch || !ch.waterVolumes || ch.waterVolumes.length === 0) continue;
+          for (let i = 0; i < ch.waterVolumes.length; i++) {
+            const wv = ch.waterVolumes[i];
+            if (wv.kind === 'waterfall') continue;
+            if (
+              x >= wv.minX &&
+              x <= wv.maxX &&
+              z >= wv.minZ &&
+              z <= wv.maxZ &&
+              feetY <= wv.surfaceY + 0.08 &&
+              feetY + eyeOffset >= wv.bottomY - 0.15
+            ) {
+              const depth = Math.max(0, wv.surfaceY - feetY);
+              return {
+                inWater: true,
+                submergedDepth: depth,
+                eyeSubmerged: feetY + eyeOffset < wv.surfaceY - 0.03,
+                surfaceY: wv.surfaceY,
+                bottomY: wv.bottomY,
+                kind: wv.kind,
+              };
+            }
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  /** Returns distance in meters to the closest loaded waterfall curtain (or Infinity). */
+  public getNearestWaterfallDistance(x: number, y: number, z: number): number {
+    const waters = this.regionBatcher.getAllWaterVolumes();
+    let bestD2 = Infinity;
+    for (let i = 0; i < waters.length; i++) {
+      const wv = waters[i];
+      if (wv.kind !== 'waterfall') continue;
+      const cx = (wv.minX + wv.maxX) * 0.5;
+      const cy = Math.max(wv.bottomY, Math.min(wv.surfaceY, y));
+      const cz = (wv.minZ + wv.maxZ) * 0.5;
+      const dx = x - cx, dy = y - cy, dz = z - cz;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < bestD2) bestD2 = d2;
+    }
+    return bestD2 === Infinity ? Infinity : Math.sqrt(bestD2);
+  }
+
+  /** Finds the nearest generated v1.2 landmark anchor (optionally filtered by kind). */
+  public findNearestLandmark(
+    x: number,
+    y: number,
+    z: number,
+    kindFilter?: LandmarkAnchor['kind']
+  ): LandmarkAnchor | null {
+    const anchors = this.regionBatcher.getAllLandmarkAnchors();
+    let best: LandmarkAnchor | null = null;
+    let bestD2 = Infinity;
+    for (let i = 0; i < anchors.length; i++) {
+      const a = anchors[i];
+      if (kindFilter && a.kind !== kindFilter) continue;
+      const dx = a.x - x, dy = a.y - y, dz = a.z - z;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        best = a;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Checks whether `(x, floorY, z)` has open, non-cramped breathing room (clearance >= 2.15m horizontally
+   * and >= 2.8m vertically) — required so the "Recursion" anomaly only manifests in open spaces.
+   */
+  public isOpenSpaceForAnomaly(x: number, floorY: number, z: number): boolean {
+    const radius = 2.15;
+    const minY = floorY + 0.35;
+    const maxY = floorY + 2.85;
+    const nearby: AABBCollider[] = [];
+    this.queryNearbyColliders(x, z, nearby, radius + 1.5, minY, maxY);
+    for (let i = 0; i < nearby.length; i++) {
+      const c = nearby[i];
+      if (c.topY <= minY || c.minY >= maxY) continue;
+      if (
+        x + radius > c.minX &&
+        x - radius < c.maxX &&
+        z + radius > c.minZ &&
+        z - radius < c.maxZ
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   private buildEntranceBalcony(): void {
     this.entranceColliders = [];
 
@@ -633,13 +795,13 @@ export class WorldGenerator {
       normalMap: this.textures.marbleNormal,
       normalScale: new THREE.Vector2(0.42, 0.42),
       roughnessMap: this.textures.marbleRoughness,
-      roughness: 0.54,
-      metalness: 0.05,
+      roughness: 0.88,
+      metalness: 0.0,
     });
     this.textures.marbleMap.repeat.set(3.2, 2.2);
     this.textures.marbleNormal.repeat.set(3.2, 2.2);
     this.textures.marbleRoughness.repeat.set(3.2, 2.2);
-    this.applyAtmosphericFogShader(marbleMat);
+    this.applyAtmosphericFogShader(marbleMat, true);
 
     const balcW = 11.30;
     const balcD = 7.15;
@@ -653,10 +815,11 @@ export class WorldGenerator {
     const curbMat = new THREE.MeshStandardMaterial({
       map: this.textures.marbleMap,
       normalMap: this.textures.marbleNormal,
-      roughness: 0.78,
+      roughness: 0.92,
+      metalness: 0.0,
       color: new THREE.Color('#6b635a'),
     });
-    this.applyAtmosphericFogShader(curbMat);
+    this.applyAtmosphericFogShader(curbMat, true);
 
     const curbTop = new THREE.Mesh(new THREE.BoxGeometry(balcW, 0.06, 0.34), curbMat);
     curbTop.position.set(0, 0.02, -1.39);
@@ -856,6 +1019,14 @@ export class WorldGenerator {
         .replace('#include <normal_fragment_maps>', THREE.ShaderChunk.normal_fragment_maps.replace(/vNormalMapUv/g, 'shelfUV'))
         .replace('#include <roughnessmap_fragment>', THREE.ShaderChunk.roughnessmap_fragment.replace(/vRoughnessMapUv/g, 'shelfUV'))
         .replace(
+          '#include <lights_fragment_end>',
+          `#include <lights_fragment_end>
+           // Eliminate center-screen flashlight specular glare on matte wood/concrete shelves
+           // while preserving soft diffuse bounce and full normal-map relief.
+           reflectedLight.directSpecular *= 0.04;
+           reflectedLight.indirectSpecular *= 0.14;`
+        )
+        .replace(
           '#include <fog_fragment>',
           `float distS = length(vWorldPosShelf - uCameraPos);
            float distFog = max(
@@ -883,8 +1054,8 @@ export class WorldGenerator {
       normalMap: this.textures.shelfNormal,
       normalScale: new THREE.Vector2(1.45, 1.45),
       roughnessMap: this.textures.shelfRoughness,
-      roughness: 0.88,
-      metalness: 0.03,
+      roughness: 0.94,
+      metalness: 0.0,
     });
     this.configureShelfMaterialShader(shelfMat, '0.085, 0.058, 0.038', this.textures.shelfHeight);
 
@@ -893,8 +1064,8 @@ export class WorldGenerator {
       normalMap: this.textures.woodNormal,
       normalScale: new THREE.Vector2(0.85, 0.85),
       roughnessMap: this.textures.woodRoughness,
-      roughness: 0.72,
-      metalness: 0.04,
+      roughness: 0.94,
+      metalness: 0.0,
       color: new THREE.Color('#a68767'),
     });
     this.applyWorldPlanarShader(topWoodMat, 0.55);
@@ -906,8 +1077,8 @@ export class WorldGenerator {
       map: this.textures.woodMap,
       normalMap: this.textures.woodNormal,
       normalScale: new THREE.Vector2(0.65, 0.65),
-      roughness: 0.78,
-      metalness: 0.05,
+      roughness: 0.94,
+      metalness: 0.0,
       color: new THREE.Color('#7c5e41'),
     });
     this.applyWorldPlanarShader(corniceMat, 0.55);
@@ -920,8 +1091,8 @@ export class WorldGenerator {
       normalMap: this.textures.desolationShelfNormal,
       normalScale: new THREE.Vector2(1.65, 1.65),
       roughnessMap: this.textures.desolationShelfRoughness,
-      roughness: 0.93,
-      metalness: 0.02,
+      roughness: 0.96,
+      metalness: 0.0,
     });
     this.configureShelfMaterialShader(desolShelfMat, '0.16, 0.16, 0.15', this.textures.desolationShelfHeight);
 
@@ -930,8 +1101,8 @@ export class WorldGenerator {
       normalMap: this.textures.concreteNormal,
       normalScale: new THREE.Vector2(1.15, 1.15),
       roughnessMap: this.textures.concreteRoughness,
-      roughness: 0.89,
-      metalness: 0.03,
+      roughness: 0.96,
+      metalness: 0.0,
       color: new THREE.Color('#9e9c96'),
     });
     this.applyWorldPlanarShader(concreteTopMat, 0.36);
@@ -940,8 +1111,8 @@ export class WorldGenerator {
       map: this.textures.concreteMap,
       normalMap: this.textures.concreteNormal,
       normalScale: new THREE.Vector2(1.25, 1.25),
-      roughness: 0.92,
-      metalness: 0.03,
+      roughness: 0.96,
+      metalness: 0.0,
       color: new THREE.Color('#7f7e78'),
     });
     this.applyWorldPlanarShader(concreteTrimMat, 0.34);
@@ -1120,6 +1291,221 @@ export class WorldGenerator {
       return pm;
     });
 
+    // -------------------------------------------------------------------------
+    // 5. v1.2 Gigastructure Landmarks & Animated GPU Water Shaders
+    // -------------------------------------------------------------------------
+    const sphereGeo = new THREE.SphereGeometry(1, 28, 22);
+    const waterPlaneGeo = new THREE.PlaneGeometry(1, 1);
+
+    const poolTileTex = this.textures.poolTileMap ?? this.textures.marbleMap;
+    const poolTileMat = new THREE.MeshStandardMaterial({
+      map: poolTileTex,
+      roughness: 0.36,
+      metalness: 0.08,
+    });
+    poolTileTex?.repeat?.set(4, 4);
+    this.applyAtmosphericFogShader(poolTileMat);
+
+    const stairwellWallMat = new THREE.MeshStandardMaterial({
+      map: this.textures.stairwellWallMap ?? this.textures.concreteMap,
+      roughness: 0.94,
+      metalness: 0.0,
+    });
+    this.applyAtmosphericFogShader(stairwellWallMat, true);
+
+    const door37Mat = new THREE.MeshStandardMaterial({
+      map: this.textures.door37Map ?? this.textures.woodMap,
+      roughness: 0.88,
+      metalness: 0.0,
+    });
+    this.applyAtmosphericFogShader(door37Mat, true);
+
+    const glassCyanMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#ffffff'),
+      roughness: 0.14,
+      metalness: 0.15,
+      transparent: true,
+      opacity: 0.44,
+    });
+    this.applyAtmosphericFogShader(glassCyanMat);
+
+    const emissiveWarmMat = new THREE.MeshBasicMaterial({
+      map: this.textures.atriumCeilingMap ?? this.textures.ceilingMap,
+      color: new THREE.Color('#ffffff'),
+    });
+
+    const emissiveBlueMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color('#ffffff'),
+    });
+
+    // Colossal polished Black Monolith Sphere (Photo 2): mirror-smooth metallic obsidian catching RealtimeReflections!
+    const monolithSphereMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#090b0d'),
+      roughness: 0.07,
+      metalness: 0.95,
+    });
+    this.applyAtmosphericFogShader(monolithSphereMat);
+
+    const propAccentMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#ffffff'),
+      roughness: 0.82,
+      metalness: 0.08,
+    });
+    this.applyAtmosphericFogShader(propAccentMat, true);
+
+    const chalkTexList =
+      Array.isArray(this.textures.chalkMaps) && this.textures.chalkMaps.length > 0
+        ? this.textures.chalkMaps
+        : [this.textures.plaqueMaps[0], this.textures.plaqueMaps[0]];
+    const chalkMats = chalkTexList.map(
+      (tex) =>
+        new THREE.MeshBasicMaterial({
+          map: tex,
+          transparent: true,
+          opacity: 0.88,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+        })
+    );
+
+    // Single shared GPU ShaderMaterial for pools & shallow reflective canals (zero CPU vertex updates!)
+    const waterSurfaceMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      uniforms: {
+        uTime: this.sandStreamTimeUniform,
+        uWaterShallow: this.waterUniforms.uWaterShallow,
+        uWaterDeep: this.waterUniforms.uWaterDeep,
+        uWaterFoam: this.waterUniforms.uWaterFoam,
+        uFogNearColor: this.fogUniforms.uFogNearColor,
+        uFogHorizonColor: this.fogUniforms.uFogHorizonColor,
+        uFogDensity: this.fogUniforms.uFogDensity,
+        uFogFadeStart: this.fogUniforms.uFogFadeStart,
+        uFogFadeEnd: this.fogUniforms.uFogFadeEnd,
+        uCameraPos: this.fogUniforms.uCameraPos,
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        varying vec3 vWP;
+        void main() {
+          vUv = uv;
+          vec4 wp = vec4(position, 1.0);
+          #ifdef USE_INSTANCING
+            wp = instanceMatrix * wp;
+          #endif
+          wp = modelMatrix * wp;
+          vWP = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform vec3 uWaterShallow;
+        uniform vec3 uWaterDeep;
+        uniform vec3 uWaterFoam;
+        uniform vec3 uFogNearColor;
+        uniform vec3 uFogHorizonColor;
+        uniform float uFogDensity;
+        uniform float uFogFadeStart;
+        uniform float uFogFadeEnd;
+        uniform vec3 uCameraPos;
+        varying vec2 vUv;
+        varying vec3 vWP;
+        void main() {
+          vec2 p = vWP.xz * 0.72;
+          float w1 = sin(p.x * 2.4 + uTime * 1.35 + sin(p.y * 1.9 - uTime * 0.85));
+          float w2 = cos(p.y * 3.1 - uTime * 1.15 + cos(p.x * 2.2 + uTime * 0.92));
+          float w3 = sin((p.x + p.y) * 4.5 + uTime * 1.8);
+          float ripple = (w1 + w2) * 0.35 + w3 * 0.16;
+          vec3 n = normalize(vec3(w1 * 0.09, 1.0, w2 * 0.09));
+          vec3 viewDir = normalize(uCameraPos - vWP);
+          float fresnel = pow(1.0 - max(abs(dot(viewDir, n)), 0.0), 3.0);
+
+          float caustic = smoothstep(0.32, 0.92, ripple * 0.5 + 0.5);
+          float edgeDist = min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y));
+          float edgeFoam = (1.0 - smoothstep(0.0, 0.065, edgeDist)) * (0.45 + 0.35 * caustic);
+
+          vec3 col = mix(uWaterDeep, uWaterShallow, clamp(0.45 + caustic * 0.42, 0.0, 1.0));
+          col = mix(col, uWaterFoam, clamp(fresnel * 0.52 + edgeFoam * 0.45 + pow(caustic, 4.0) * 0.18, 0.0, 0.9));
+
+          float dist = length(vWP - uCameraPos);
+          float fogF = clamp(
+            max(1.0 - exp(-pow(dist * uFogDensity, 1.32)), smoothstep(uFogFadeStart, uFogFadeEnd, dist)),
+            0.0,
+            1.0
+          );
+          vec3 fogCol = mix(uFogNearColor, uFogHorizonColor, smoothstep(10.0, uFogFadeEnd, dist));
+          float alpha = clamp(0.62 + fresnel * 0.28 + edgeFoam * 0.22, 0.56, 0.92);
+          gl_FragColor = vec4(mix(col, fogCol, fogF), alpha * (1.0 - fogF * 0.65));
+        }
+      `,
+    });
+
+    // Vertical cascading waterfall GPU ShaderMaterial
+    const waterfallMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      uniforms: {
+        uTime: this.sandStreamTimeUniform,
+        uWaterShallow: this.waterUniforms.uWaterShallow,
+        uWaterFoam: this.waterUniforms.uWaterFoam,
+        uFogNearColor: this.fogUniforms.uFogNearColor,
+        uFogHorizonColor: this.fogUniforms.uFogHorizonColor,
+        uFogDensity: this.fogUniforms.uFogDensity,
+        uFogFadeStart: this.fogUniforms.uFogFadeStart,
+        uFogFadeEnd: this.fogUniforms.uFogFadeEnd,
+        uCameraPos: this.fogUniforms.uCameraPos,
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        varying vec3 vWP;
+        void main() {
+          vUv = uv;
+          vec4 wp = vec4(position, 1.0);
+          #ifdef USE_INSTANCING
+            wp = instanceMatrix * wp;
+          #endif
+          wp = modelMatrix * wp;
+          vWP = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform vec3 uWaterShallow;
+        uniform vec3 uWaterFoam;
+        uniform vec3 uFogNearColor;
+        uniform vec3 uFogHorizonColor;
+        uniform float uFogDensity;
+        uniform float uFogFadeStart;
+        uniform float uFogFadeEnd;
+        uniform vec3 uCameraPos;
+        varying vec2 vUv;
+        varying vec3 vWP;
+        void main() {
+          float edgeX = smoothstep(0.0, 0.16, vUv.x) * (1.0 - smoothstep(0.84, 1.0, vUv.x));
+          float edgeY = smoothstep(0.0, 0.14, vUv.y) * (1.0 - smoothstep(0.92, 1.0, vUv.y));
+          float s1 = 0.5 + 0.5 * sin(vUv.x * 28.0 + sin(vUv.y * 12.0 + uTime * 9.0));
+          float s2 = 0.5 + 0.5 * sin(vUv.x * 52.0 - uTime * 3.0 + vUv.y * 24.0 + uTime * 13.5);
+          float foam = smoothstep(0.32, 0.88, s1 * 0.6 + s2 * 0.45);
+          vec3 col = mix(uWaterShallow * 1.15, uWaterFoam, foam * 0.72 + (1.0 - vUv.y) * 0.22);
+          float dist = length(vWP - uCameraPos);
+          float fogF = clamp(
+            max(1.0 - exp(-pow(dist * uFogDensity, 1.32)), smoothstep(uFogFadeStart, uFogFadeEnd, dist)),
+            0.0,
+            1.0
+          );
+          vec3 fogCol = mix(uFogNearColor, uFogHorizonColor, smoothstep(10.0, uFogFadeEnd, dist));
+          float alpha = edgeX * edgeY * (0.42 + foam * 0.42);
+          if (alpha < 0.02) discard;
+          gl_FragColor = vec4(mix(col, fogCol, fogF), alpha * (1.0 - fogF * 0.8));
+        }
+      `,
+    });
+
     this.sharedAssets = {
       unitBox,
       tendrilGeo,
@@ -1131,6 +1517,8 @@ export class WorldGenerator {
       folioGeo,
       pageGeo,
       noteGeo,
+      sphereGeo,
+      waterPlaneGeo,
       shelfMat,
       desolShelfMat,
       topWoodMat,
@@ -1147,6 +1535,17 @@ export class WorldGenerator {
       folioMat,
       pageMat,
       plaqueMats,
+      poolTileMat,
+      stairwellWallMat,
+      door37Mat,
+      glassCyanMat,
+      emissiveWarmMat,
+      emissiveBlueMat,
+      monolithSphereMat,
+      propAccentMat,
+      chalkMats,
+      waterSurfaceMat,
+      waterfallMat,
     };
 
     this.regionBatcher = new RegionMeshBatcher(this.sharedAssets);
@@ -1241,6 +1640,13 @@ export class WorldGenerator {
            varying vec3 vWPWood;`
         )
         .replace(
+          '#include <lights_fragment_end>',
+          `#include <lights_fragment_end>
+           // Suppress direct specular glare from flashlight / center-screen bounce on matte wood & concrete.
+           reflectedLight.directSpecular *= 0.04;
+           reflectedLight.indirectSpecular *= 0.14;`
+        )
+        .replace(
           '#include <fog_fragment>',
           `float distW = length(vWPWood - uCameraPos);
            float fW = max(
@@ -1255,7 +1661,7 @@ export class WorldGenerator {
     };
   }
 
-  private applyAtmosphericFogShader(mat: THREE.MeshStandardMaterial): void {
+  private applyAtmosphericFogShader(mat: THREE.MeshStandardMaterial, suppressMatteSpecular = false): void {
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uFogNearColor = this.fogUniforms.uFogNearColor;
       shader.uniforms.uFogHorizonColor = this.fogUniforms.uFogHorizonColor;
@@ -1278,6 +1684,14 @@ export class WorldGenerator {
            vWorldPosCustom = wpC.xyz;`
         );
 
+      if (suppressMatteSpecular) {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <lights_fragment_end>',
+          `#include <lights_fragment_end>
+           reflectedLight.directSpecular *= 0.04;
+           reflectedLight.indirectSpecular *= 0.14;`
+        );
+      }
       shader.fragmentShader = shader.fragmentShader
         .replace(
           '#include <common>',

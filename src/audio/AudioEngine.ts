@@ -1,6 +1,6 @@
 import { SOUND_CATALOG, SoundCategoryId } from './SoundCatalog';
 
-export type SurfaceMaterial = 'stone' | 'wood' | 'concrete' | 'sand';
+export type SurfaceMaterial = 'stone' | 'wood' | 'concrete' | 'sand' | 'water';
 
 export type PresenceSoundKind =
   | 'corner_whisper'
@@ -63,6 +63,7 @@ const EXTRA_PRESENCE_FILES = [
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private underwaterFilter: BiquadFilterNode | null = null;
   private dryBus: GainNode | null = null;
   private wetBus: GainNode | null = null;
 
@@ -76,12 +77,15 @@ export class AudioEngine {
   private activeDreadVariant = '';
   private duckUntilTime = 0;
 
-  // Proximity lamp buzz (real recorded file) & freefall wind nodes
+  // Proximity lamp buzz (real recorded file), freefall wind & v1.2 waterfall / water buffers
   private lampHumGain: GainNode | null = null;
   private lampHumSource: AudioBufferSourceNode | null = null;
   private windBusGain: GainNode | null = null;
   private windSampleSource: AudioBufferSourceNode | null = null;
   private activeWindVariant = '';
+  private waterfallBusGain: GainNode | null = null;
+  private waterNoiseBuffer: AudioBuffer | null = null;
+  private isUnderwater = false;
 
   // Decoded real audio buffers
   private buffers = new Map<string, AudioBuffer>();
@@ -218,7 +222,15 @@ export class AudioEngine {
 
     const master = ctx.createGain();
     master.gain.value = this.volume;
-    master.connect(compressor);
+
+    const uwFilter = ctx.createBiquadFilter();
+    uwFilter.type = 'lowpass';
+    uwFilter.frequency.value = 22000;
+    uwFilter.Q.value = 0.7;
+    this.underwaterFilter = uwFilter;
+
+    master.connect(uwFilter);
+    uwFilter.connect(compressor);
     compressor.connect(ctx.destination);
     this.masterGain = master;
 
@@ -246,9 +258,45 @@ export class AudioEngine {
     this.setupDreadLoopBus(ctx);
     this.setupLampHumBus(ctx);
     this.setupWindBus(ctx);
+    this.setupWaterBus(ctx);
 
     this.initialized = true;
     this.loadingPromise = this.loadAllCatalogFiles(ctx);
+  }
+
+  private setupWaterBus(ctx: AudioContext): void {
+    // Pre-generate a smooth pink-ish water noise loop buffer once (zero per-frame allocations)
+    const length = Math.floor(ctx.sampleRate * 2.4);
+    const buf = ctx.createBuffer(2, length, ctx.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = buf.getChannelData(ch);
+      let b0 = 0, b1 = 0, b2 = 0;
+      for (let i = 0; i < length; i++) {
+        const white = Math.random() * 2 - 1;
+        b0 = 0.997 * b0 + white * 0.029;
+        b1 = 0.985 * b1 + white * 0.032;
+        b2 = 0.950 * b2 + white * 0.048;
+        data[i] = Math.max(-1, Math.min(1, (b0 + b1 + b2 + white * 0.08) * 1.4));
+      }
+    }
+    this.waterNoiseBuffer = buf;
+
+    if (!this.masterGain) return;
+    const wfFilter = ctx.createBiquadFilter();
+    wfFilter.type = 'bandpass';
+    wfFilter.frequency.value = 780;
+    wfFilter.Q.value = 0.45;
+    const wfGain = ctx.createGain();
+    wfGain.gain.value = 0.0;
+    wfFilter.connect(wfGain);
+    wfGain.connect(this.masterGain);
+    this.waterfallBusGain = wfGain;
+
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.loop = true;
+    src.connect(wfFilter);
+    src.start();
   }
 
   private setupDreadLoopBus(ctx: AudioContext): void {
@@ -1373,6 +1421,10 @@ export class AudioEngine {
   ): void {
     this.footLeft = !this.footLeft;
     this.stepCursor++;
+    if (surface === 'water') {
+      this.playWaterSplash(sprinting ? 0.56 : 0.34, true);
+      return;
+    }
     const rate =
       (this.footLeft ? 0.96 : 1.03) * (sprinting ? 1.08 : 0.98) + (Math.random() - 0.5) * 0.04;
     const gain = (sprinting ? 0.44 : 0.28) * (isPreview ? 1.35 : 1.0);
@@ -1381,6 +1433,147 @@ export class AudioEngine {
     const buf = this.pickSurfaceStepBuffer(surface, overrideVariant);
     const boost = surface === 'wood' && (overrideVariant ?? this.selections.walk_wood) === 'wood_survive' ? 1.15 : 1.0;
     this.playBufferOneShot(buf, { gain: gain * boost, wet, rate, trackPreview: isPreview });
+  }
+
+  /** Plays a short water splash (shallow wading footstep or full dive/exit plunge). */
+  public playWaterSplash(intensity = 0.85, shallowStep = false): void {
+    if (!this.ctx || !this.dryBus || !this.waterNoiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const dur = shallowStep ? 0.22 : 0.58;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.waterNoiseBuffer;
+    src.playbackRate.value = (shallowStep ? 1.35 : 0.85) + Math.random() * 0.28;
+
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(shallowStep ? 1450 : 920, now);
+    bp.frequency.exponentialRampToValueAtTime(shallowStep ? 540 : 280, now + dur);
+    bp.Q.value = shallowStep ? 1.1 : 0.65;
+
+    const env = this.ctx.createGain();
+    const peak = Math.min(0.65, 0.36 * intensity);
+    env.gain.setValueAtTime(0.001, now);
+    env.gain.linearRampToValueAtTime(peak, now + (shallowStep ? 0.015 : 0.035));
+    env.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+    src.connect(bp);
+    bp.connect(env);
+    env.connect(this.dryBus);
+    if (this.wetBus) {
+      const wetSend = this.ctx.createGain();
+      wetSend.gain.value = 0.38;
+      env.connect(wetSend);
+      wetSend.connect(this.wetBus);
+    }
+    src.start(now, Math.random() * 1.4, dur + 0.04);
+  }
+
+  /** Soft breaststroke / treading water audio cue while swimming. */
+  public playSwimStroke(): void {
+    if (!this.ctx || !this.dryBus || !this.waterNoiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const dur = 0.42;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.waterNoiseBuffer;
+    src.playbackRate.value = 0.72 + Math.random() * 0.16;
+
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'bandpass';
+    lp.frequency.setValueAtTime(420, now);
+    lp.frequency.exponentialRampToValueAtTime(680, now + 0.16);
+    lp.frequency.exponentialRampToValueAtTime(240, now + dur);
+    lp.Q.value = 1.2;
+
+    const env = this.ctx.createGain();
+    env.gain.setValueAtTime(0.001, now);
+    env.gain.linearRampToValueAtTime(0.22, now + 0.10);
+    env.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+    src.connect(lp);
+    lp.connect(env);
+    env.connect(this.dryBus);
+    src.start(now, Math.random() * 1.4, dur + 0.04);
+  }
+
+  /** Smoothly engages muffled underwater low-pass filtering when player head is submerged. */
+  public setUnderwaterState(underwater: boolean): void {
+    if (this.isUnderwater === underwater) return;
+    this.isUnderwater = underwater;
+    if (!this.ctx || !this.underwaterFilter) return;
+    const now = this.ctx.currentTime;
+    this.underwaterFilter.frequency.cancelScheduledValues(now);
+    this.underwaterFilter.frequency.setTargetAtTime(underwater ? 480 : 22000, now, 0.07);
+  }
+
+  /** Sets continuous waterfall ambient rumble based on proximity (0 = silent, 1 = right beside falls). */
+  public setWaterfallProximity(proximity01: number): void {
+    if (!this.ctx || !this.waterfallBusGain) return;
+    const target = Math.max(0, Math.min(1, proximity01)) * 0.28;
+    this.waterfallBusGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.14);
+  }
+
+  /**
+   * Characteristic vacuum pop + CRT television collapse snap for the "Recursion" anomaly:
+   * rapid vacuum implosion sub-thump + falling CRT horizontal-scanline whine + crisp air snap!
+   */
+  public playRecursionCollapse(): void {
+    if (!this.ctx || !this.dryBus) return;
+    const now = this.ctx.currentTime;
+
+    // 1. Vacuum implosion pop ("chpok" - tight descending pressure thump 195Hz -> 36Hz)
+    const subOsc = this.ctx.createOscillator();
+    subOsc.type = 'sine';
+    subOsc.frequency.setValueAtTime(195, now);
+    subOsc.frequency.exponentialRampToValueAtTime(52, now + 0.055);
+    subOsc.frequency.exponentialRampToValueAtTime(34, now + 0.24);
+    const subGain = this.ctx.createGain();
+    subGain.gain.setValueAtTime(0.001, now);
+    subGain.gain.linearRampToValueAtTime(0.68, now + 0.008);
+    subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+    subOsc.connect(subGain);
+    subGain.connect(this.dryBus);
+    if (this.wetBus) {
+      const wetSub = this.ctx.createGain();
+      wetSub.gain.value = 0.42;
+      subGain.connect(wetSub);
+      wetSub.connect(this.wetBus);
+    }
+    subOsc.start(now);
+    subOsc.stop(now + 0.28);
+
+    // 2. CRT flyback / horizontal collapse whistle (5.4kHz -> 240Hz rapid downward zip)
+    const crtOsc = this.ctx.createOscillator();
+    crtOsc.type = 'triangle';
+    crtOsc.frequency.setValueAtTime(5400, now);
+    crtOsc.frequency.exponentialRampToValueAtTime(820, now + 0.09);
+    crtOsc.frequency.exponentialRampToValueAtTime(210, now + 0.22);
+    const crtGain = this.ctx.createGain();
+    crtGain.gain.setValueAtTime(0.001, now);
+    crtGain.gain.linearRampToValueAtTime(0.14, now + 0.012);
+    crtGain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    crtOsc.connect(crtGain);
+    crtGain.connect(this.dryBus);
+    crtOsc.start(now);
+    crtOsc.stop(now + 0.26);
+
+    // 3. Crisp vacuum air-snap transient
+    if (this.waterNoiseBuffer) {
+      const snapSrc = this.ctx.createBufferSource();
+      snapSrc.buffer = this.waterNoiseBuffer;
+      snapSrc.playbackRate.value = 2.4;
+      const hp = this.ctx.createBiquadFilter();
+      hp.type = 'bandpass';
+      hp.frequency.setValueAtTime(2600, now);
+      hp.frequency.exponentialRampToValueAtTime(420, now + 0.09);
+      hp.Q.value = 1.6;
+      const snapGain = this.ctx.createGain();
+      snapGain.gain.setValueAtTime(0.45, now);
+      snapGain.gain.exponentialRampToValueAtTime(0.001, now + 0.10);
+      snapSrc.connect(hp);
+      hp.connect(snapGain);
+      snapGain.connect(this.dryBus);
+      snapSrc.start(now, 0.2, 0.12);
+    }
   }
 
   public playWallStep(verticalPush: boolean, overrideVariant?: string, isPreview = false): void {

@@ -582,6 +582,8 @@ export class CoopManager {
           Boolean(msg.flashlight),
           peer.speaking
         );
+        const recScale = typeof msg.recScale === 'number' ? msg.recScale : 1.0;
+        peer.avatar.setRecursionState(recScale);
         break;
       }
 
@@ -748,6 +750,9 @@ export class CoopManager {
         speaking: this.voice.isTransmittingNow(),
         playing: this.player.isPlaying,
         eyeTrial: this.world.isEyeTrialActive(),
+        ...(this.player.recursionScale < 0.99
+          ? { recScale: Number(this.player.recursionScale.toFixed(3)) }
+          : {}),
       })
     );
   }

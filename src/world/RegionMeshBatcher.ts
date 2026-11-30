@@ -5,6 +5,7 @@ import type {
   LampInstance,
   PlaqueInstance,
 } from './ChunkBuilder';
+import type { LandmarkAnchor, LandmarkPartKind, WaterVolume } from './GigastructureLandmarks';
 
 export const REGION_CHUNKS = 2;
 
@@ -27,6 +28,8 @@ export interface RegionSharedAssets {
   folioGeo: THREE.BoxGeometry;
   pageGeo: THREE.PlaneGeometry;
   noteGeo: THREE.PlaneGeometry;
+  sphereGeo: THREE.SphereGeometry;
+  waterPlaneGeo: THREE.PlaneGeometry;
 
   shelfMat: THREE.MeshStandardMaterial;
   desolShelfMat: THREE.MeshStandardMaterial;
@@ -44,6 +47,19 @@ export interface RegionSharedAssets {
   folioMat: THREE.MeshStandardMaterial;
   pageMat: THREE.MeshStandardMaterial;
   plaqueMats: THREE.MeshStandardMaterial[];
+
+  // v1.2 Gigastructure landmark & water materials (all shared across regions)
+  poolTileMat: THREE.MeshStandardMaterial;
+  stairwellWallMat: THREE.MeshStandardMaterial;
+  door37Mat: THREE.MeshStandardMaterial;
+  glassCyanMat: THREE.MeshStandardMaterial;
+  emissiveWarmMat: THREE.MeshBasicMaterial;
+  emissiveBlueMat: THREE.MeshBasicMaterial;
+  monolithSphereMat: THREE.MeshStandardMaterial;
+  propAccentMat: THREE.MeshStandardMaterial;
+  chalkMats: THREE.MeshBasicMaterial[];
+  waterSurfaceMat: THREE.ShaderMaterial;
+  waterfallMat: THREE.ShaderMaterial;
 }
 
 export interface RegionRenderTotals {
@@ -66,6 +82,8 @@ export interface RegionRenderTotals {
   folio: number;
   page: number;
   plaque: number;
+  landmarks: number;
+  waters: number;
 }
 
 export interface RegionBuildFilters {
@@ -86,6 +104,8 @@ interface RegionBucket {
   lamps: LampInstance[];
   plaques: PlaqueInstance[];
   anomalyChambers: AnomalyChamberInstance[];
+  landmarkAnchors: LandmarkAnchor[];
+  waterVolumes: WaterVolume[];
 }
 
 const FOLIO_PALETTE = [
@@ -124,6 +144,8 @@ function emptyTotals(): RegionRenderTotals {
     folio: 0,
     page: 0,
     plaque: 0,
+    landmarks: 0,
+    waters: 0,
   };
 }
 
@@ -229,8 +251,30 @@ export class RegionMeshBatcher {
       sum.folio += t.folio;
       sum.page += t.page;
       sum.plaque += t.plaque;
+      sum.landmarks += t.landmarks;
+      sum.waters += t.waters;
     }
     return sum;
+  }
+
+  public getAllLandmarkAnchors(): LandmarkAnchor[] {
+    const out: LandmarkAnchor[] = [];
+    for (const bucket of this.regions.values()) {
+      for (let i = 0; i < bucket.landmarkAnchors.length; i++) {
+        out.push(bucket.landmarkAnchors[i]);
+      }
+    }
+    return out;
+  }
+
+  public getAllWaterVolumes(): WaterVolume[] {
+    const out: WaterVolume[] = [];
+    for (const bucket of this.regions.values()) {
+      for (let i = 0; i < bucket.waterVolumes.length; i++) {
+        out.push(bucket.waterVolumes[i]);
+      }
+    }
+    return out;
   }
 
   /**
@@ -333,6 +377,24 @@ export class RegionMeshBatcher {
     const lamps: LampInstance[] = [];
     const plaques: PlaqueInstance[] = [];
     const anomalyChambers: AnomalyChamberInstance[] = [];
+    const landmarkAnchors: LandmarkAnchor[] = [];
+    const waterVolumes: WaterVolume[] = [];
+
+    const landmarkCounts: Record<LandmarkPartKind, number> = {
+      concrete: 0,
+      pool_tile: 0,
+      stairwell_wall: 0,
+      door_37: 0,
+      glass_cyan: 0,
+      emissive_warm: 0,
+      emissive_blue: 0,
+      monolith_sphere: 0,
+      prop_accent: 0,
+      chalk_0: 0,
+      chalk_1: 0,
+    };
+    let waterSurfaceCount = 0;
+    let waterfallCount = 0;
 
     const box = this.scratchBox;
     const pt = this.scratchPoint;
@@ -440,6 +502,45 @@ export class RegionMeshBatcher {
         totals.plaque++;
         expandBox(pq.x, pq.y + 0.05, pq.z, 0.4, 0.2, 0.4);
       }
+
+      if (ch.landmarkAnchors) {
+        for (let i = 0; i < ch.landmarkAnchors.length; i++) {
+          landmarkAnchors.push(ch.landmarkAnchors[i]);
+        }
+      }
+      if (ch.landmarkParts) {
+        totals.landmarks += ch.landmarkParts.length;
+        for (let i = 0; i < ch.landmarkParts.length; i++) {
+          const lp = ch.landmarkParts[i];
+          landmarkCounts[lp.kind]++;
+          const rad = lp.kind === 'monolith_sphere' ? lp.sx + 0.5 : 0;
+          expandBox(
+            lp.x,
+            lp.y,
+            lp.z,
+            rad || lp.sx * 0.5 + 0.25,
+            rad || lp.sy * 0.5 + 0.25,
+            rad || lp.sz * 0.5 + 0.25
+          );
+        }
+      }
+      if (ch.waterVolumes) {
+        totals.waters += ch.waterVolumes.length;
+        for (let i = 0; i < ch.waterVolumes.length; i++) {
+          const wv = ch.waterVolumes[i];
+          waterVolumes.push(wv);
+          if (wv.kind === 'waterfall') waterfallCount++;
+          else waterSurfaceCount++;
+          expandBox(
+            (wv.minX + wv.maxX) * 0.5,
+            (wv.bottomY + wv.surfaceY) * 0.5,
+            (wv.minZ + wv.maxZ) * 0.5,
+            (wv.maxX - wv.minX) * 0.5 + 0.4,
+            (wv.surfaceY - wv.bottomY) * 0.5 + 0.4,
+            (wv.maxZ - wv.minZ) * 0.5 + 0.4
+          );
+        }
+      }
     }
 
     const boundingSphere = new THREE.Sphere();
@@ -521,8 +622,26 @@ export class RegionMeshBatcher {
       makeMesh(this.assets.noteGeo, mat, plateCounts[v], false, false)
     );
 
+    // v1.2 Gigastructure landmark & animated water InstancedMeshes (all frustum-culled per 2×2 region)
+    const lmMeshes: Record<LandmarkPartKind, THREE.InstancedMesh | null> = {
+      concrete: makeMesh(this.assets.unitBox, this.assets.concreteTopMat, landmarkCounts.concrete, true, true),
+      pool_tile: makeMesh(this.assets.unitBox, this.assets.poolTileMat, landmarkCounts.pool_tile, false, true),
+      stairwell_wall: makeMesh(this.assets.unitBox, this.assets.stairwellWallMat, landmarkCounts.stairwell_wall, true, true),
+      door_37: makeMesh(this.assets.unitBox, this.assets.door37Mat, landmarkCounts.door_37, false, true),
+      glass_cyan: makeMesh(this.assets.unitBox, this.assets.glassCyanMat, landmarkCounts.glass_cyan, false, false),
+      emissive_warm: makeMesh(this.assets.unitBox, this.assets.emissiveWarmMat, landmarkCounts.emissive_warm, false, false),
+      emissive_blue: makeMesh(this.assets.unitBox, this.assets.emissiveBlueMat, landmarkCounts.emissive_blue, false, false),
+      monolith_sphere: makeMesh(this.assets.sphereGeo, this.assets.monolithSphereMat, landmarkCounts.monolith_sphere, true, true),
+      prop_accent: makeMesh(this.assets.unitBox, this.assets.propAccentMat, landmarkCounts.prop_accent, false, true),
+      chalk_0: makeMesh(this.assets.unitBox, this.assets.chalkMats[0], landmarkCounts.chalk_0, false, false),
+      chalk_1: makeMesh(this.assets.unitBox, this.assets.chalkMats[1] ?? this.assets.chalkMats[0], landmarkCounts.chalk_1, false, false),
+    };
+    const waterSurfaceInst = makeMesh(this.assets.waterPlaneGeo, this.assets.waterSurfaceMat, waterSurfaceCount, false, false);
+    const waterfallInst = makeMesh(this.assets.streamGeo, this.assets.waterfallMat, waterfallCount, false, false);
+
     // Pass 2: populate exact instance matrices & colors
     const dummy = this.dummy;
+    const scratchCol = new THREE.Color();
     let shelfIdx = 0;
     let capIdx = 0;
     let corniceIdx = 0;
@@ -542,6 +661,21 @@ export class RegionMeshBatcher {
     let folioIdx = 0;
     let pageIdx = 0;
     const plaqueIdx = new Array<number>(plaqueMeshes.length).fill(0);
+    const lmIdx: Record<LandmarkPartKind, number> = {
+      concrete: 0,
+      pool_tile: 0,
+      stairwell_wall: 0,
+      door_37: 0,
+      glass_cyan: 0,
+      emissive_warm: 0,
+      emissive_blue: 0,
+      monolith_sphere: 0,
+      prop_accent: 0,
+      chalk_0: 0,
+      chalk_1: 0,
+    };
+    let waterSurfIdx = 0;
+    let waterfallIdx = 0;
 
     for (let ci = 0; ci < regionChunks.length; ci++) {
       const ch = regionChunks[ci];
@@ -774,6 +908,58 @@ export class RegionMeshBatcher {
           pm.setMatrixAt(plaqueIdx[v]++, dummy.matrix);
         }
       }
+
+      if (ch.landmarkParts) {
+        for (let i = 0; i < ch.landmarkParts.length; i++) {
+          const lp = ch.landmarkParts[i];
+          const im = lmMeshes[lp.kind];
+          if (!im) continue;
+          const idx = lmIdx[lp.kind]++;
+          dummy.position.set(lp.x, lp.y, lp.z);
+          dummy.rotation.set(lp.rotX ?? 0, lp.rotY ?? 0, lp.rotZ ?? 0);
+          dummy.scale.set(lp.sx, lp.sy, lp.sz);
+          dummy.updateMatrix();
+          im.setMatrixAt(idx, dummy.matrix);
+          if (
+            lp.kind === 'prop_accent' ||
+            lp.kind === 'emissive_warm' ||
+            lp.kind === 'emissive_blue' ||
+            lp.kind === 'glass_cyan'
+          ) {
+            scratchCol.setHex(lp.color ?? 0xffffff);
+            im.setColorAt(idx, scratchCol);
+          }
+        }
+      }
+
+      if (ch.waterVolumes) {
+        for (let i = 0; i < ch.waterVolumes.length; i++) {
+          const wv = ch.waterVolumes[i];
+          if (wv.kind === 'waterfall') {
+            if (waterfallInst) {
+              const cx = (wv.minX + wv.maxX) * 0.5;
+              const cz = (wv.minZ + wv.maxZ) * 0.5;
+              const h = Math.max(0.5, wv.surfaceY - wv.bottomY);
+              const w = Math.max(0.4, wv.maxX - wv.minX);
+              dummy.position.set(cx, wv.bottomY + h * 0.5, cz);
+              dummy.rotation.set(0, wv.rotY ?? 0, 0);
+              dummy.scale.set(w, h, 1);
+              dummy.updateMatrix();
+              waterfallInst.setMatrixAt(waterfallIdx++, dummy.matrix);
+            }
+          } else if (waterSurfaceInst) {
+            const cx = (wv.minX + wv.maxX) * 0.5;
+            const cz = (wv.minZ + wv.maxZ) * 0.5;
+            const w = Math.max(0.4, wv.maxX - wv.minX);
+            const d = Math.max(0.4, wv.maxZ - wv.minZ);
+            dummy.position.set(cx, wv.surfaceY, cz);
+            dummy.rotation.set(-Math.PI * 0.5, 0, 0);
+            dummy.scale.set(w, d, 1);
+            dummy.updateMatrix();
+            waterSurfaceInst.setMatrixAt(waterSurfIdx++, dummy.matrix);
+          }
+        }
+      }
     }
 
     for (let i = 0; i < meshes.length; i++) {
@@ -794,6 +980,8 @@ export class RegionMeshBatcher {
       lamps,
       plaques,
       anomalyChambers,
+      landmarkAnchors,
+      waterVolumes,
     };
   }
 }

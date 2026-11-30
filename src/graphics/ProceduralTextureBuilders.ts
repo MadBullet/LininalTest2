@@ -1177,6 +1177,183 @@ function buildMiscJob(): Record<string, RawTextureBuffer> {
     };
   });
 
+  // ---------------------------------------------------------------------------
+  // v1.2 Gigastructure Biome Textures (compact 256px textures, GPU-only after upload)
+  // ---------------------------------------------------------------------------
+
+  // 1. Stairwell #37 two-tone Soviet green oil-paint + peeling plaster wall
+  {
+    const w = 256, h = 256;
+    const [, sCtx] = makeCanvas(w, h);
+    const sRand = mulberry32(3701);
+    // Upper white/cream aged plaster
+    sCtx.fillStyle = '#c8c3b4';
+    sCtx.fillRect(0, 0, w, Math.floor(h * 0.52));
+    // Lower iconic green stairwell paint
+    const gGrad = sCtx.createLinearGradient(0, h * 0.5, 0, h);
+    gGrad.addColorStop(0, '#4f7f63');
+    gGrad.addColorStop(0.65, '#3e6850');
+    gGrad.addColorStop(1, '#2f503e');
+    sCtx.fillStyle = gGrad;
+    sCtx.fillRect(0, Math.floor(h * 0.50), w, Math.ceil(h * 0.50));
+    // Dark green hand-painted border stripe
+    sCtx.fillStyle = '#2d4c3b';
+    sCtx.fillRect(0, Math.floor(h * 0.49), w, 6);
+    // Peeling plaster patches & moisture stains
+    for (let i = 0; i < 65; i++) {
+      const x = sRand() * w, y = sRand() * h;
+      const rw = 4 + sRand() * 18, rh = 3 + sRand() * 14;
+      sCtx.fillStyle = y < h * 0.5
+        ? `rgba(145, 136, 120, ${0.12 + sRand() * 0.22})`
+        : `rgba(186, 178, 158, ${0.08 + sRand() * 0.18})`;
+      sCtx.fillRect(x, y, rw, rh);
+    }
+    // Hairline plaster cracks
+    sCtx.strokeStyle = 'rgba(54, 48, 40, 0.35)';
+    sCtx.lineWidth = 1.2;
+    for (let c = 0; c < 10; c++) {
+      let cx = sRand() * w, cy = sRand() * h * 0.6;
+      sCtx.beginPath();
+      sCtx.moveTo(cx, cy);
+      for (let seg = 0; seg < 6; seg++) {
+        cx += (sRand() - 0.5) * 26;
+        cy += 4 + sRand() * 18;
+        sCtx.lineTo(cx, cy);
+      }
+      sCtx.stroke();
+    }
+    result.stairwellWallMap = {
+      width: w,
+      height: h,
+      data: extractPixels(sCtx, w, h, 24, 3702),
+      srgb: true,
+      repeat: true,
+    };
+  }
+
+  // 2. Stairwell Door #37 wooden panel door with peephole, handle & stenciled "37"
+  {
+    const w = 256, h = 384;
+    const [, dCtx] = makeCanvas(w, h);
+    const dRand = mulberry32(3737);
+    const bg = dCtx.createLinearGradient(0, 0, w, h);
+    bg.addColorStop(0, '#99754c');
+    bg.addColorStop(0.5, '#86623d');
+    bg.addColorStop(1, '#6f4e2f');
+    dCtx.fillStyle = bg;
+    dCtx.fillRect(0, 0, w, h);
+    // Vertical wood grain streaks
+    for (let i = 0; i < 80; i++) {
+      dCtx.fillStyle = `rgba(42, 26, 14, ${0.05 + dRand() * 0.1})`;
+      dCtx.fillRect(dRand() * w, 0, 1 + dRand() * 3, h);
+    }
+    // Door frame trim & recessed panels
+    dCtx.strokeStyle = '#533922';
+    dCtx.lineWidth = 10;
+    dCtx.strokeRect(5, 5, w - 10, h - 10);
+    dCtx.lineWidth = 5;
+    dCtx.strokeRect(28, 28, w - 56, 150);
+    dCtx.strokeRect(28, 206, w - 56, 150);
+    // Peephole & brass handle
+    dCtx.fillStyle = '#24201c';
+    dCtx.beginPath();
+    dCtx.arc(w * 0.5, 132, 6, 0, Math.PI * 2);
+    dCtx.fill();
+    dCtx.fillStyle = '#c2a15e';
+    dCtx.fillRect(w - 44, 186, 20, 32);
+    dCtx.fillRect(w - 58, 198, 28, 7);
+    // Iconic stenciled number "37"
+    dCtx.fillStyle = '#241a12';
+    dCtx.font = 'bold 42px Georgia, serif';
+    dCtx.textAlign = 'center';
+    dCtx.fillText('37', w * 0.5, 96);
+    result.door37Map = {
+      width: w,
+      height: h,
+      data: extractPixels(dCtx, w, h, 18, 3738),
+      srgb: true,
+      repeat: false,
+    };
+  }
+
+  // 3. Turquoise mosaic pool tile (Atrium swimming pool)
+  {
+    const w = 256, h = 256;
+    const [, tCtx] = makeCanvas(w, h);
+    const tRand = mulberry32(8101);
+    tCtx.fillStyle = '#b9e2e6';
+    tCtx.fillRect(0, 0, w, h);
+    const tile = 16;
+    for (let y = 0; y < h; y += tile) {
+      for (let x = 0; x < w; x += tile) {
+        const shade = tRand();
+        const r = Math.round(48 + shade * 46);
+        const g = Math.round(148 + shade * 48);
+        const b = Math.round(168 + shade * 44);
+        tCtx.fillStyle = `rgb(${r},${g},${b})`;
+        tCtx.fillRect(x + 1, y + 1, tile - 2, tile - 2);
+      }
+    }
+    result.poolTileMap = {
+      width: w,
+      height: h,
+      data: extractPixels(tCtx, w, h, 8, 8102),
+      srgb: true,
+      repeat: true,
+    };
+  }
+
+  // 4. Luminous coffered grid ceiling for Mega-Atrium
+  {
+    const w = 256, h = 256;
+    const [, cCtx] = makeCanvas(w, h);
+    cCtx.fillStyle = '#8b8373';
+    cCtx.fillRect(0, 0, w, h);
+    const cell = 64;
+    for (let y = 0; y < h; y += cell) {
+      for (let x = 0; x < w; x += cell) {
+        const g = cCtx.createRadialGradient(x + 32, y + 32, 4, x + 32, y + 32, 34);
+        g.addColorStop(0, '#fff7e2');
+        g.addColorStop(0.75, '#ebe0c4');
+        g.addColorStop(1, '#c4b89c');
+        cCtx.fillStyle = g;
+        cCtx.fillRect(x + 4, y + 4, cell - 8, cell - 8);
+      }
+    }
+    result.atriumCeilingMap = {
+      width: w,
+      height: h,
+      data: extractPixels(cCtx, w, h, 6, 8202),
+      srgb: true,
+      repeat: true,
+    };
+  }
+
+  // 5. Survivor chalk wall markings ("НАЗАД  ВОДА →", "НЕ СМОТРИ ВВЕРХ")
+  const chalkTexts = ['НАЗАД      ВОДА →', 'ЭТАЖ 37   ↑ ВЫХОД?'];
+  chalkTexts.forEach((txt, idx) => {
+    const w = 256, h = 96;
+    const [, kCtx] = makeCanvas(w, h);
+    kCtx.clearRect(0, 0, w, h);
+    kCtx.fillStyle = 'rgba(232, 236, 232, 0.84)';
+    kCtx.font = 'bold 22px "Courier New", monospace';
+    kCtx.textAlign = 'center';
+    kCtx.fillText(txt, w * 0.5, 52);
+    kCtx.strokeStyle = 'rgba(220, 226, 224, 0.72)';
+    kCtx.lineWidth = 2.5;
+    kCtx.beginPath();
+    kCtx.moveTo(46, 68);
+    kCtx.lineTo(208, 66);
+    kCtx.stroke();
+    result[`chalkMap_${idx}`] = {
+      width: w,
+      height: h,
+      data: extractPixels(kCtx, w, h, 4, 8300 + idx),
+      srgb: true,
+      repeat: false,
+    };
+  });
+
   return result;
 }
 

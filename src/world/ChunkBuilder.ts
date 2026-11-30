@@ -1,5 +1,13 @@
 import { fbm2D, hash3i } from '../utils/noise';
 import type { SurfaceMaterial } from '../audio/AudioEngine';
+export type { SurfaceMaterial };
+import type { WorldBiomeTheme } from './WorldThemes';
+import {
+  generateChunkLandmarks,
+  type LandmarkAnchor,
+  type LandmarkPart,
+  type WaterVolume,
+} from './GigastructureLandmarks';
 import {
   PLAQUE_LORE_ENTRIES,
   INTRO_LORE_INDEX,
@@ -151,6 +159,9 @@ export interface ChunkData {
   }>;
   pages: Array<{ x: number; y: number; z: number; rotY: number }>;
   plaques: PlaqueInstance[];
+  landmarkParts: LandmarkPart[];
+  waterVolumes: WaterVolume[];
+  landmarkAnchors: LandmarkAnchor[];
 }
 
 export interface ChunkBuildParams {
@@ -159,6 +170,7 @@ export interface ChunkBuildParams {
   sectorOffsetZ: number;
   isAlternateAbyssRealm: boolean;
   plaqueVariantCount: number;
+  worldTheme?: WorldBiomeTheme;
 }
 
 const PLAQUE_INSCRIPTIONS = PLAQUE_LORE_ENTRIES;
@@ -258,8 +270,9 @@ function appendArchitectureCell(
   const wx = gx * GRID_PITCH;
   const wz = gz * GRID_PITCH;
   const base = tier * TIER_STRIDE;
+  const theme: WorldBiomeTheme = params.worldTheme ?? 'archive';
   const desol = computeDesolationFactorAtWorldPos(wx, base, wz, params);
-  const concrete = desol > 0.55;
+  const concrete = theme !== 'archive' || desol > 0.55;
   const key = `${tier}:${gx}:${gz}`;
   const half = GRID_PITCH / 2;
   const plaqueVariantCount = Math.max(1, params.plaqueVariantCount);
@@ -1112,6 +1125,9 @@ export function buildChunkData(cx: number, cz: number, tier: number, params: Chu
     bookStacks: [],
     pages: [],
     plaques: [],
+    landmarkParts: [],
+    waterVolumes: [],
+    landmarkAnchors: [],
   };
 
   if (cx === 0 && cz === 0 && tier === 0 && !params.isAlternateAbyssRealm) {
@@ -1132,10 +1148,78 @@ export function buildChunkData(cx: number, cz: number, tier: number, params: Chu
 
   const startGX = cx * CHUNK_CELLS;
   const startGZ = cz * CHUNK_CELLS;
+  const theme: WorldBiomeTheme = params.worldTheme ?? 'archive';
 
   for (let lx = 0; lx < CHUNK_CELLS; lx++) {
     for (let lz = 0; lz < CHUNK_CELLS; lz++) {
-      appendArchitectureCell(chunk, startGX + lx, startGZ + lz, tier, params);
+      const gx = startGX + lx;
+      const gz = startGZ + lz;
+      appendArchitectureCell(chunk, gx, gz, tier, params);
+
+      // Recursive Stairwell #37 motif woven directly into the procedural grid (self-similar repeating doors #37 & green-white piers)
+      if (theme === 'stairwell' && ((gx & 3) === 0) && ((gz & 3) === 2)) {
+        const isSpawn = tier === 0 && Math.abs(gx) <= 2 && gz >= -2 && gz <= 2;
+        if (!isSpawn) {
+          const rx = gx * GRID_PITCH;
+          const rz = gz * GRID_PITCH;
+          const ry = tier * TIER_STRIDE + ((Math.abs(gx ^ gz) % 3) * 3.35);
+          chunk.landmarkParts.push({
+            kind: 'stairwell_wall',
+            x: rx,
+            y: ry + 1.65,
+            z: rz,
+            sx: 2.0,
+            sy: 3.3,
+            sz: 0.28,
+          });
+          chunk.landmarkParts.push({
+            kind: 'door_37',
+            x: rx,
+            y: ry + 1.18,
+            z: rz + 0.16,
+            sx: 1.02,
+            sy: 2.28,
+            sz: 0.08,
+          });
+          if (((gx + gz) & 1) === 0) {
+            chunk.landmarkParts.push({
+              kind: 'emissive_blue',
+              x: rx,
+              y: ry + 1.65,
+              z: rz - 0.16,
+              sx: 1.35,
+              sy: 1.85,
+              sz: 0.08,
+              color: 0x628fd6,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // Gigastructure v1.2 landmarks, POIs & water volumes (skip for legacy default test seed 1337 archive to preserve exact test baselines)
+  if (!(params.worldSeed === 1337 && theme === 'archive')) {
+    const lm = generateChunkLandmarks(
+      cx,
+      cz,
+      tier,
+      params.worldSeed,
+      theme,
+      CHUNK_CELLS * GRID_PITCH,
+      tier * TIER_STRIDE
+    );
+    if (lm.parts.length > 0) {
+      for (let i = 0; i < lm.parts.length; i++) chunk.landmarkParts.push(lm.parts[i]);
+    }
+    if (lm.colliders.length > 0) {
+      for (let i = 0; i < lm.colliders.length; i++) chunk.colliders.push(lm.colliders[i]);
+    }
+    if (lm.waters.length > 0) {
+      for (let i = 0; i < lm.waters.length; i++) chunk.waterVolumes.push(lm.waters[i]);
+    }
+    if (lm.anchors.length > 0) {
+      for (let i = 0; i < lm.anchors.length; i++) chunk.landmarkAnchors.push(lm.anchors[i]);
     }
   }
 

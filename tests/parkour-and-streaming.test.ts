@@ -228,20 +228,26 @@ test('Wallrun neck-tethered camera limits, progressive edge resistance, and Q qu
     for (let i = 0; i < 80; i++) player.applyLookDelta(-0.25, 0);
     assert.ok(Math.abs(player.yaw - baseYaw) <= 1.33, `right neck clamp respected (${player.yaw - baseYaw})`);
 
-    // Re-center and test Q 180-deg quickturn
+    // Re-center and test Q 180-deg quickturn (smoother 0.32s, halts upward climb, horizon +~3 deg)
     player.yaw = baseYaw;
     const yawBefore = player.yaw;
+    const yBeforeQ = player.position.y;
     send('keydown', 'KeyQ');
     assert.equal(calls.playQuickturn, 1, 'quickturn sound triggered');
+    assert.equal(player.velocity.y, 0, 'vertical wallrun Q immediately halts upward climb');
 
-    for (let i = 0; i < 28; i++) player.update(1 / 120);
+    for (let i = 0; i < 40; i++) player.update(1 / 120);
     assert.ok(
       Math.abs(Math.abs(player.yaw - yawBefore) - Math.PI) < 0.05,
       `vertical wallrun Q rotated 180 deg (${yawBefore} -> ${player.yaw})`
     );
     assert.ok(
-      player.pitch > 0.10 && player.pitch < 0.25,
-      `pitch leveled slightly above horizon (${player.pitch})`
+      Math.abs(player.position.y - yBeforeQ) < 0.05,
+      `vertical wallrun Q holds chosen height without climbing further (${yBeforeQ} -> ${player.position.y})`
+    );
+    assert.ok(
+      player.pitch > 0.02 && player.pitch < 0.10,
+      `pitch leveled closer to horizon but slightly above center (${player.pitch})`
     );
     assert.notEqual(player.phase, 'mantling', 'quickturn suppresses auto-mantling back onto the wall');
 
@@ -252,7 +258,7 @@ test('Wallrun neck-tethered camera limits, progressive edge resistance, and Q qu
     assert.ok(player.velocity.y > 6.5, `strong vertical wall kick (${player.velocity.y})`);
   });
 
-  // 2) Horizontal wallrun: hard <= 90 deg neck limit away from wall, weighted resistance, & Q turns ~70-80 deg away from wall
+  // 2) Horizontal wallrun: hard <= 68 deg neck limit away from wall (~150-160 deg visible sector with FOV), weighted resistance, & Q turns ~62 deg away
   withDomStubs((send) => {
     const ground = box(-20, 20, -30, 30, -1, 0, 'stone');
     const rightWall = box(1.0, 2.0, -20, 4, 0, 12, 'wood');
@@ -277,43 +283,44 @@ test('Wallrun neck-tethered camera limits, progressive edge resistance, and Q qu
     assert.equal(player.phase, 'wallrun_horiz', 'entered horizontal wallrun');
     const baseYaw = player.wallBaseYaw; // 0 (along -Z)
 
-    // Measure turn speed near center vs near the 90-degree away-from-wall neck stop
+    // Measure turn speed near center vs near the 68-degree away-from-wall neck stop
     player.yaw = baseYaw;
     player.applyLookDelta(0.10, 0);
     const stepCenter = Math.abs(player.yaw - baseYaw);
 
-    player.yaw = baseYaw + 1.40; // ~80 deg away from right wall (limit = 90 deg = 1.5708 rad)
+    player.yaw = baseYaw + THREE.MathUtils.degToRad(62); // near 68 deg neck stop
     const beforeEdge = player.yaw;
     player.applyLookDelta(0.10, 0);
     const stepNearEdge = Math.abs(player.yaw - beforeEdge);
     assert.ok(
       stepNearEdge < stepCenter * 0.45,
-      `horizontal wallrun turn gets progressively heavier near 90 deg neck stop (${stepNearEdge.toFixed(4)} vs ${stepCenter.toFixed(4)})`
+      `horizontal wallrun turn gets progressively heavier near 68 deg neck stop (${stepNearEdge.toFixed(4)} vs ${stepCenter.toFixed(4)})`
     );
 
-    // Turning away from wall (left, +yaw) CANNOT exceed 90 degrees
+    // Turning away from wall (left, +yaw) CANNOT exceed ~68 degrees
     for (let i = 0; i < 60; i++) player.applyLookDelta(0.25, 0);
-    const maxAway = player.yaw - baseYaw;
-    assert.ok(maxAway <= Math.PI * 0.5 + 1e-4 && maxAway > 1.5, `hard 90 deg clamp away from wall (${maxAway})`);
+    const maxAwayDeg = ((player.yaw - baseYaw) * 180) / Math.PI;
+    assert.ok(maxAwayDeg <= 68.1 && maxAwayDeg >= 67.5, `hard ~68 deg clamp away from wall (${maxAwayDeg.toFixed(2)} deg)`);
 
-    // Turning INTO right wall (-yaw) is tightly constrained so camera doesn't clip into wall
+    // Turning INTO right wall (-yaw) is tightly constrained (~10 deg) so camera doesn't clip into wall
     for (let i = 0; i < 60; i++) player.applyLookDelta(-0.25, 0);
-    assert.ok(player.yaw - baseYaw >= -0.30, `cannot turn deep into solid wall (${player.yaw - baseYaw})`);
+    const maxTowardDeg = ((player.yaw - baseYaw) * 180) / Math.PI;
+    assert.ok(maxTowardDeg >= -10.5 && maxTowardDeg <= -9.5, `cannot turn deep into solid wall (${maxTowardDeg.toFixed(2)} deg)`);
 
-    // Reset to forward along wall and press Q: must turn ~70-80 deg AWAY from right wall (+yaw)
+    // Reset to forward along wall and press Q: must turn ~62 deg AWAY from right wall (+yaw)
     player.yaw = baseYaw;
     send('keydown', 'KeyQ');
     assert.equal(calls.playQuickturn, 1, 'quickturn sound triggered on horizontal wallrun');
 
-    for (let i = 0; i < 24; i++) player.update(1 / 120);
+    for (let i = 0; i < 30; i++) player.update(1 / 120);
     const turnedDeg = ((player.yaw - baseYaw) * 180) / Math.PI;
     assert.ok(
-      turnedDeg >= 70 && turnedDeg <= 80,
-      `horizontal wallrun Q turned ~70-80 deg away from right wall (${turnedDeg.toFixed(1)} deg)`
+      turnedDeg >= 58 && turnedDeg <= 67,
+      `horizontal wallrun Q turned ~62 deg away from right wall (${turnedDeg.toFixed(1)} deg)`
     );
     assert.ok(
-      player.pitch > 0.10 && player.pitch < 0.25,
-      `horizontal wallrun pitch leveled slightly above horizon (${player.pitch})`
+      player.pitch > 0.02 && player.pitch < 0.10,
+      `horizontal wallrun pitch leveled closer to horizon (${player.pitch})`
     );
     assert.equal(player.phase, 'wallrun_horiz', 'remains on wall briefly so player can kick off after turning');
 

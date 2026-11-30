@@ -30,7 +30,8 @@ export type PlayerAnimState =
   | 'fall'
   | 'wallrun_horiz'
   | 'wallrun_vert'
-  | 'mantle';
+  | 'mantle'
+  | 'swim';
 
 const STAND_EYE_HEIGHT = 1.70;
 const CROUCH_EYE_HEIGHT = 1.04;
@@ -64,14 +65,14 @@ const SPRINGBOARD_FWD_BOOST_TIME = 0.85;
 const SPRINGBOARD_GRACE_TIME = 0.14;
 
 // Mirror's Edge Neck-Tethered Wallrun Camera Limits & Quickturn (Q)
-const WALLRUN_HORIZ_AWAY_MAX_YAW = Math.PI * 0.5; // Hard 90 deg neck limit turning away from the wall
-const WALLRUN_HORIZ_WALL_MAX_YAW = 0.28; // ~16 deg limit glancing toward the wall beside your shoulder
+const WALLRUN_HORIZ_AWAY_MAX_YAW = (68 * Math.PI) / 180; // ~68 deg away from wall (~150-160 deg total visible arc with FOV)
+const WALLRUN_HORIZ_WALL_MAX_YAW = (10 * Math.PI) / 180; // ~10 deg glance toward wall beside shoulder
 const WALLRUN_VERT_MAX_YAW = 1.32; // ~76 deg symmetric left/right neck limit on vertical climb
-const QUICKTURN_DURATION = 0.22; // Vertical wallrun 180 deg quickturn
-const QUICKTURN_HORIZ_DURATION = 0.18; // Horizontal wallrun 76 deg away-from-wall turn
-const QUICKTURN_HORIZ_ANGLE_RAD = (76 * Math.PI) / 180; // ~70-80 deg turn opposite the wall
-const QUICKTURN_TARGET_PITCH = 0.16; // Slightly above horizon so opposite ledges are immediately framed
-const WALLRUN_QUICKTURN_HANG = 0.28; // Brief apex hang to jump cleanly off after quickturning
+const QUICKTURN_DURATION = 0.32; // Smoother vertical wallrun 180 deg quickturn
+const QUICKTURN_HORIZ_DURATION = 0.22; // Horizontal wallrun smooth turn away from wall
+const QUICKTURN_HORIZ_ANGLE_RAD = (62 * Math.PI) / 180; // Turn opposite the wall within the 68 deg limit
+const QUICKTURN_TARGET_PITCH = 0.055; // Close to horizon (+3.15 deg), slightly above exact center
+const WALLRUN_QUICKTURN_HANG = 0.42; // Crisp apex pause to jump cleanly off at the exact chosen height
 
 // Landing Skill Roll (Ctrl / C before touchdown)
 const ROLL_MIN_DROP = 2.4;
@@ -141,6 +142,14 @@ export class PlayerController {
   private springboardPlantVelZ = 0;
   private springboardPlantCarrySpeed = 0;
   private currentSurface: SurfaceMaterial = 'stone';
+
+  // v1.2 Water wading/swimming & Recursion anomaly scale state
+  public isSwimming = false;
+  public isUnderwater = false;
+  public inShallowWater = false;
+  public recursionScale = 1.0;
+  private wasInWater = false;
+  private swimStrokeTimer = 0;
 
   // Crouch, Sprint Power-Slide & Landing Skill Roll state (Ctrl / C)
   private isCrouching = false;
@@ -285,18 +294,20 @@ export class PlayerController {
     // IMPORTANT: Three.js SpotLight defaults to position (0, +1, 0)!
     // Reset both SpotLights to exact local (0, 0, 0) so the beam origin & axis
     // match the camera optical center (50%, 50% reticle) pixel-for-pixel at all distances!
-    this.spotMain = new THREE.SpotLight('#f3e6cf', 0, 86, 0.44, 0.62, 1.15);
-    this.spotMain.position.set(0, 0, 0);
+    // Wide, comfortable beam cone (~76 deg full width) with subtle handheld offset from optical axis
+    // to eliminate flat center-screen specular hotspot glare.
+    this.spotMain = new THREE.SpotLight('#f3e6cf', 0, 92, 0.66, 0.74, 1.12);
+    this.spotMain.position.set(0.14, -0.14, 0.04);
     this.spotMain.castShadow = true;
     this.spotMain.shadow.autoUpdate = false;
     this.spotMain.shadow.mapSize.set(1024, 1024);
     this.spotMain.shadow.camera.near = 0.15;
-    this.spotMain.shadow.camera.far = 48;
+    this.spotMain.shadow.camera.far = 52;
     this.spotMain.shadow.bias = -0.00015;
     this.spotMain.shadow.normalBias = 0.025;
 
-    this.spotSpill = new THREE.SpotLight('#d8c4a6', 0, 28, 0.92, 0.94, 1.48);
-    this.spotSpill.position.set(0, 0, 0);
+    this.spotSpill = new THREE.SpotLight('#d8c4a6', 0, 32, 1.14, 0.96, 1.35);
+    this.spotSpill.position.set(0.14, -0.14, 0.04);
 
     this.spotTarget.position.set(0, 0, -25);
 
@@ -319,6 +330,7 @@ export class PlayerController {
   }
 
   public getAnimState(): PlayerAnimState {
+    if (this.isSwimming) return 'swim';
     if (this.phase === 'mantling') return 'mantle';
     if (this.phase === 'springboard_plant') {
       return this.springboardPlantMode === 'forward' ? 'springboard_forward' : 'springboard';
@@ -438,14 +450,13 @@ export class PlayerController {
   }
 
   private applyFlashlightIntensities(): void {
-    this.spotMain.intensity = this.flashlightOn ? 46.0 * this.presenceLightMult : 0;
+    this.spotMain.intensity = this.flashlightOn ? 56.0 * this.presenceLightMult : 0;
     // Keep castShadow=true permanently (zero shader recompilation on toggle) while
     // skipping the 1024x1024 shadow pass whenever the flashlight is off.
     this.spotMain.shadow.autoUpdate = this.flashlightOn;
     if (this.flashlightOn) this.spotMain.shadow.needsUpdate = true;
-    // Keep the unshadowed peripheral fill very restrained so it does not create
-    // a diffuse glow behind walls or wash out the main shadow-casting beam.
-    this.spotSpill.intensity = this.flashlightOn ? 2.4 * this.presenceLightMult : 0;
+    // Broad, gentle peripheral fill to widen visible areas without leaking behind walls.
+    this.spotSpill.intensity = this.flashlightOn ? 5.2 * this.presenceLightMult : 0;
   }
 
   private isCrouchKeyHeld(): boolean {
@@ -933,9 +944,9 @@ export class PlayerController {
     if (this.phase === 'wallrun_horiz') {
       const awaySign = this.wallOnRight ? 1 : -1;
       const curAwayRel = PlayerController.wrapAngle(this.yaw - this.wallBaseYaw) * awaySign;
-      // Turn ~76 deg away from wall (if player already manually turned > 58 deg away, push to ~84 deg, never backward)
-      const targetAngle = curAwayRel > THREE.MathUtils.degToRad(58)
-        ? THREE.MathUtils.degToRad(84)
+      // Turn ~62 deg away from wall (if player already manually turned > 48 deg away, push to ~66 deg, within the 68 deg limit)
+      const targetAngle = curAwayRel > THREE.MathUtils.degToRad(48)
+        ? THREE.MathUtils.degToRad(66)
         : QUICKTURN_HORIZ_ANGLE_RAD;
       const desiredYaw = this.wallBaseYaw + awaySign * targetAngle;
       const delta = PlayerController.wrapAngle(desiredYaw - this.yaw);
@@ -948,9 +959,9 @@ export class PlayerController {
       this.quickturnDuration = QUICKTURN_DURATION;
       // Re-center vertical wallrun neck tether on the outward-facing direction after 180 turn
       this.wallBaseYaw = PlayerController.wrapAngle(this.wallBaseYaw + Math.PI);
-      // Brief Mirror's Edge apex hang window so player can press Space right as the 180 turn completes
+      // Immediately halt upward climb so the player holds exact height while preparing to jump off!
       this.wallApexHangTimer = WALLRUN_QUICKTURN_HANG;
-      this.velocity.y = Math.max(this.velocity.y, 1.35);
+      this.velocity.y = 0;
     }
     this.audio.playQuickturn();
   }
@@ -1211,14 +1222,14 @@ export class PlayerController {
       }
     }
 
-    // Mirror's Edge Quickturn camera interpolation (runs smoothly even across wall jump-off!)
+    // Mirror's Edge Quickturn camera interpolation (smooth cosine S-curve, zero snap!)
     if (this.quickturnActive) {
       this.quickturnTimer += clampedDt;
       const t = Math.min(1, this.quickturnTimer / Math.max(0.05, this.quickturnDuration));
-      const ease = 1 - Math.pow(1 - t, 3);
+      const ease = 0.5 - 0.5 * Math.cos(t * Math.PI);
       this.yaw = THREE.MathUtils.lerp(this.quickturnStartYaw, this.quickturnTargetYaw, ease);
       this.pitch = THREE.MathUtils.lerp(this.quickturnStartPitch, this.quickturnTargetPitch, ease);
-      this.quickturnRollOffset = Math.sin(t * Math.PI) * 0.10 * this.quickturnDir;
+      this.quickturnRollOffset = Math.sin(t * Math.PI) * 0.085 * this.quickturnDir;
       if (t >= 1) {
         this.quickturnActive = false;
         this.yaw = this.quickturnTargetYaw;
@@ -1440,11 +1451,14 @@ export class PlayerController {
         this.wallApexHangTimer = Math.max(0, this.wallApexHangTimer - clampedDt);
       }
 
-      // Upward climb decelerating naturally under gravity (gentle apex hang after Q quickturn)
-      const vertGravity = this.wallApexHangTimer > 0 ? 2.6 : 6.35;
-      this.velocity.y -= vertGravity * clampedDt;
-      this.position.y += this.velocity.y * clampedDt;
-      this.fallPeakY = Math.max(this.fallPeakY, this.position.y);
+      // Upward climb decelerating naturally under gravity; after Q quickturn, hold exact height cleanly
+      if (this.wallApexHangTimer > 0) {
+        this.velocity.y = 0;
+      } else {
+        this.velocity.y -= 6.35 * clampedDt;
+        this.position.y += this.velocity.y * clampedDt;
+        this.fallPeakY = Math.max(this.fallPeakY, this.position.y);
+      }
 
       // Ceiling bonk safety (respects open ceiling breaches into upper tiers!)
       const ceilLimit = this.world.getOverheadCeilingLimitY(
@@ -1623,6 +1637,118 @@ export class PlayerController {
     // STATE: NORMAL EXPLORATION / MULTI-TIER CLIMB & DESCENT / PARKOUR
     // -------------------------------------------------------------------------
     this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - clampedDt);
+    // -------------------------------------------------------------------------
+    // v1.2 WATER WADING & SWIMMING (O(1) current-chunk query, zero overhead on dry land)
+    // -------------------------------------------------------------------------
+    const waterQuery =
+      typeof this.world.queryWaterAt === 'function'
+        ? this.world.queryWaterAt(
+            this.position.x,
+            this.position.y,
+            this.position.z,
+            Math.max(0.28, this.currentEyeHeight * this.recursionScale)
+          )
+        : null;
+
+    if (waterQuery && waterQuery.inWater) {
+      if (!this.wasInWater) {
+        this.wasInWater = true;
+        this.fallPeakY = this.position.y;
+        const plungeIntensity = Math.min(1.4, 0.55 + Math.abs(this.velocity.y) * 0.08);
+        this.audio.playWaterSplash?.(plungeIntensity, waterQuery.kind === 'shallow');
+      }
+      this.isUnderwater = waterQuery.eyeSubmerged;
+      this.inShallowWater = waterQuery.kind === 'shallow' || waterQuery.submergedDepth <= 0.62;
+
+      if (waterQuery.kind === 'pool' && waterQuery.submergedDepth > 0.62) {
+        this.isSwimming = true;
+        this.grounded = false;
+        this.isSliding = false;
+        this.isRolling = false;
+        this.hasJumpedInAir = false;
+        this.fallPeakY = this.position.y;
+
+        const swimF =
+          (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
+          (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
+        const swimS =
+          (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
+          (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
+        const fastSwim = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+        const swimSpeed = (fastSwim ? 4.45 : 3.35) * Math.max(0.4, this.recursionScale);
+
+        const sY = Math.sin(this.yaw);
+        const cY = Math.cos(this.yaw);
+        const cP = Math.cos(this.pitch);
+        const sP = Math.sin(this.pitch);
+
+        let wx = -sY * cP * swimF + cY * swimS;
+        let wy = sP * swimF;
+        let wz = -cY * cP * swimF - sY * swimS;
+        if (this.keys.has('Space')) wy += 0.95;
+        if (this.isCrouchKeyHeld()) wy -= 0.95;
+        const wLen = Math.hypot(wx, wy, wz);
+        if (wLen > 0.001) {
+          wx = (wx / wLen) * swimSpeed;
+          wy = (wy / wLen) * swimSpeed;
+          wz = (wz / wLen) * swimSpeed;
+          this.swimStrokeTimer += clampedDt;
+          if (this.swimStrokeTimer >= (fastSwim ? 0.52 : 0.74)) {
+            this.swimStrokeTimer = 0;
+            this.audio.playSwimStroke?.();
+          }
+        } else {
+          // Gentle buoyancy drift toward water surface when idling
+          wy = waterQuery.submergedDepth > 1.2 ? 0.42 : 0.08;
+        }
+
+        // Pressing Space near the top of the pool launches smoothly onto the poolside rim!
+        if (this.jumpBufferTimer > 0 && waterQuery.submergedDepth < 1.15) {
+          this.jumpBufferTimer = 0;
+          this.velocity.y = 6.35;
+          this.isSwimming = false;
+          this.audio.playWaterSplash?.(0.85, false);
+        } else {
+          const drag = 1 - Math.exp(-5.4 * clampedDt);
+          this.velocity.x = THREE.MathUtils.lerp(this.velocity.x, wx, drag);
+          this.velocity.y = THREE.MathUtils.lerp(this.velocity.y, wy, drag);
+          this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, wz, drag);
+        }
+
+        // Prevent bobbing high above water surface while passively swimming
+        if (this.position.y + 0.55 > waterQuery.surfaceY && this.velocity.y > 0 && !this.keys.has('Space')) {
+          this.velocity.y *= 0.35;
+        }
+
+        this.targetCameraRoll = -swimS * 0.04;
+        this.cameraRoll = THREE.MathUtils.lerp(this.cameraRoll, this.targetCameraRoll, clampedDt * 6);
+        this.bobPhase += clampedDt * (wLen > 0.001 ? 5.2 : 1.8);
+        this.bobAmount = THREE.MathUtils.lerp(this.bobAmount, wLen > 0.001 ? 0.042 : 0.018, clampedDt * 5);
+
+        this.moveAndCollide(clampedDt, true);
+        // Allow easy ledge grab out of pool onto the rim when swimming forward near surface
+        if (swimF > 0 && waterQuery.submergedDepth < 1.3) {
+          const poolRim = this.findMantleTarget();
+          if (poolRim) {
+            this.isSwimming = false;
+            this.startMantle(poolRim.target, poolRim.collider);
+          }
+        }
+        this.syncCamera(clampedDt, 0);
+        return;
+      } else {
+        this.isSwimming = false;
+      }
+    } else {
+      if (this.wasInWater) {
+        this.wasInWater = false;
+        this.audio.playWaterSplash?.(0.40, true);
+      }
+      this.isSwimming = false;
+      this.isUnderwater = false;
+      this.inShallowWater = false;
+    }
+
     if (this.grounded) {
       this.coyoteTimer = 0.13;
       this.hasVertWallranInAir = false;
@@ -1630,6 +1756,9 @@ export class PlayerController {
       this.lastWallNormalZ = 0;
       this.sameWallLockTimer = 0;
       this.fallPeakY = this.position.y;
+      if (this.inShallowWater) {
+        this.currentSurface = 'water';
+      }
     } else {
       this.coyoteTimer = Math.max(0, this.coyoteTimer - clampedDt);
       this.fallPeakY = Math.max(this.fallPeakY, this.position.y);
@@ -1704,12 +1833,14 @@ export class PlayerController {
     } else {
       this.targetCameraRoll = 0;
       const squatSlowdown = activeSquatOffset > 0.05 ? 0.72 : 1.0;
+      const waterDrag = this.inShallowWater ? 0.84 : 1.0;
+      const scaleMoveFactor = Math.max(0.32, this.recursionScale);
       const baseSpeed = this.isCrouching
         ? CROUCH_SPEED
         : sprinting && forward > 0
         ? SPRINT_SPEED
         : WALK_SPEED;
-      const targetSpeed = baseSpeed * squatSlowdown * (wishLen > 0 ? 1 : 0);
+      const targetSpeed = baseSpeed * squatSlowdown * waterDrag * scaleMoveFactor * (wishLen > 0 ? 1 : 0);
       const curHorizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
       const reversingBoost = wishLen > 0 && curHorizSpeed > 0.1 &&
         ((this.velocity.x * wishX + this.velocity.z * wishZ) / curHorizSpeed) < -0.25;
@@ -2423,7 +2554,7 @@ export class PlayerController {
       this.grounded = true;
       this.hasJumpedInAir = false;
       this.hasVertWallranInAir = false;
-      this.currentSurface = landedCollider.surface;
+      this.currentSurface = this.inShallowWater ? 'water' : landedCollider.surface;
       if (this.coopSharedWorldMode) this.onSharedShelfTouch?.(landedCollider);
       else this.world.tryTriggerShelfTip(landedCollider);
       this.velocity.x += (landedCollider.slidePushX ?? 0) * dt * 4;
@@ -2472,15 +2603,17 @@ export class PlayerController {
       shakeY = Math.cos(t * 2.3) * fallAmt;
     }
 
+    const scaleF = Math.max(0.18, Math.min(1.0, this.recursionScale));
     const eyeY = Math.max(
-      0.34,
-      this.currentEyeHeight +
+      0.16,
+      (this.currentEyeHeight +
         bobY -
         this.landingDip -
         squatOffset -
         this.rollEyeDip -
         this.springboardView.dipOffset +
-        shakeY
+        shakeY) *
+        scaleF
     );
 
     this.camera.position.set(

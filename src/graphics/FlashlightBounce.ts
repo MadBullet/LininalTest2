@@ -6,10 +6,9 @@ import type { AABBCollider } from '../world/WorldGenerator';
  * surface. A small warm light on its near side suggests diffuse reflection.
  * It does not cast shadows and can leak through thin geometry. */
 export class FlashlightBounce {
-  // Broad, gentle indirect fill (low decay & diffuse standoff) so the bounce
-  // warms surrounding walls/shelves without stamping a bright hotspot blob at
-  // the center of the flashlight beam.
-  private readonly light = new THREE.PointLight(0xe7c9a2, 0, 9.5, 1.15);
+  // Very soft, wide diffuse fill bounce with large standoff & gentle decay so
+  // surrounding shelves/walls catch ambient warmth with zero center-screen hotspot.
+  private readonly light = new THREE.PointLight(0xe7c9a2, 0, 13.5, 0.85);
   private readonly direction = new THREE.Vector3();
   private readonly hit = new THREE.Vector3();
   private readonly candidate = new THREE.Vector3();
@@ -74,12 +73,12 @@ export class FlashlightBounce {
       this.bestNormal.copy(this.normal);
     }
     if (nearest === maxDistance) { this.light.intensity = 0; return; }
-    // Keep a generous diffuse standoff on the camera side of the struck face
-    // so inverse-distance falloff never creates a bright center clump on the wall.
-    const standoff = Math.min(1.25, Math.max(0.55, nearest * 0.35), Math.max(0.2, nearest - 0.12));
+    // Keep a large diffuse standoff on the camera side of the struck face so
+    // inverse-distance falloff yields only soft ambient warmth with zero hotspot.
+    const standoff = Math.min(2.35, Math.max(1.30, nearest * 0.48), Math.max(0.45, nearest - 0.14));
     this.light.position.copy(this.hit).addScaledVector(this.bestNormal, standoff);
     this.light.color.set(bestSurface === 'concrete' ? '#c8c6b2' : '#cfa878');
-    const incidence = Math.max(0.14, -this.bestNormal.dot(this.direction));
-    this.light.intensity = 0.55 * incidence * Math.max(0.18, 1 - nearest / maxDistance);
+    const incidence = Math.max(0.18, -this.bestNormal.dot(this.direction));
+    this.light.intensity = 0.34 * incidence * Math.max(0.22, 1 - nearest / maxDistance);
   }
 }

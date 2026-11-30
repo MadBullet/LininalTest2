@@ -4,6 +4,7 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { LibraryTextureSet } from './ProceduralTextures';
 import { createVolumetricFogPass, VolumetricFogPass } from './VolumetricFog';
 import { RealtimeReflections } from './RealtimeReflections';
+import { getWorldThemePalette, type WorldBiomeTheme } from '../world/WorldThemes';
 
 export interface SpatialAnomalyScreenInfo {
   active: boolean;
@@ -11,6 +12,14 @@ export interface SpatialAnomalyScreenInfo {
   uvY: number;
   radius: number;
   strength: number;
+}
+
+export interface CrtCollapseScreenInfo {
+  active: boolean;
+  uvX: number;
+  uvY: number;
+  /** 0 -> 1 animation progress (horizontal CRT-TV air-collapse into center point) */
+  progress: number;
 }
 
 export interface PostPipelineStats {
@@ -51,6 +60,9 @@ export class AtmosphereAndPost {
   private hemiLight: THREE.HemisphereLight;
   private dirMain: THREE.DirectionalLight;
   private ceilingBounce: THREE.DirectionalLight;
+  private zenithLight: THREE.DirectionalLight;
+  private worldTheme: WorldBiomeTheme = 'archive';
+  private underwaterBlend = 0;
   private dustPoints: THREE.Points;
   private dustMat: THREE.ShaderMaterial;
   private dustFallAccum = 0;
@@ -90,6 +102,11 @@ export class AtmosphereAndPost {
     this.ceilingBounce = new THREE.DirectionalLight('#7a6c5a', 0.03);
     this.ceilingBounce.position.set(-8, -14, 18);
     scene.add(this.ceilingBounce);
+
+    // Unshadowed overhead skylight for luminous Mega-Atrium, Sluices & Stairwell twilight (0 extra shadow passes)
+    this.zenithLight = new THREE.DirectionalLight('#f4e6ca', 0.0);
+    this.zenithLight.position.set(4, 38, -8);
+    scene.add(this.zenithLight);
 
     // 2. Seamless Horizon-to-Abyss Sky Dome (matches WorldGenerator fogUniforms 1:1 — zero fake mirage walls!)
     this.domeUniforms = {
@@ -288,6 +305,9 @@ export class AtmosphereAndPost {
         uAnomalyPos: { value: new THREE.Vector2(-2.0, -2.0) },
         uAnomalyRadius: { value: 0.08 },
         uAnomalyStrength: { value: 0.0 },
+        uUnderwater: { value: 0.0 },
+        uUnderwaterColor: { value: new THREE.Color(0.14, 0.58, 0.68) },
+        uCrtCollapse: { value: new THREE.Vector4(0.5, 0.5, 0.0, 0.0) },
       },
       vertexShader: fullscreenVertexShader,
       fragmentShader: `
@@ -304,6 +324,9 @@ export class AtmosphereAndPost {
         uniform vec2 uAnomalyPos;
         uniform float uAnomalyRadius;
         uniform float uAnomalyStrength;
+        uniform float uUnderwater;
+        uniform vec3 uUnderwaterColor;
+        uniform vec4 uCrtCollapse;
         varying vec2 vUv;
 
         float hash12(vec2 p) {
@@ -334,6 +357,49 @@ export class AtmosphereAndPost {
         void main() {
           vec2 sampleUv = vUv;
           float heatMask = 0.0;
+          float crtGlow = 0.0;
+
+          // Subtle underwater refraction wave when player head is submerged in a pool
+          if (uUnderwater > 0.005) {
+            float uwW = uUnderwater * 0.0045;
+            sampleUv.x += sin(vUv.y * 28.0 + uTime * 3.4) * uwW;
+            sampleUv.y += cos(vUv.x * 24.0 + uTime * 2.8) * uwW * 0.8;
+            sampleUv = clamp(sampleUv, vec2(0.001), vec2(0.999));
+          }
+
+          // Transparent localized CRT-TV horizontal collapse air-distortion for the "Recursion" anomaly!
+          if (uCrtCollapse.w > 0.5) {
+            vec2 cPos = uCrtCollapse.xy;
+            float prog = clamp(uCrtCollapse.z, 0.0, 1.0);
+            vec2 dC = vUv - cPos;
+            vec2 mC = vec2(dC.x * uAspect, dC.y);
+            float distC = length(mC);
+            float bubbleR = mix(0.28, 0.04, prog * prog);
+            float inBubble = 1.0 - smoothstep(bubbleR * 0.35, bubbleR, distC);
+
+            if (inBubble > 0.001) {
+              // Phase 1 (0..0.62): vertical space pinches tightly into a horizontal CRT scan-line
+              // Phase 2 (0.62..1.0): horizontal line snaps inward to a tiny bright spark and vanishes
+              float pVert = smoothstep(0.0, 0.62, prog);
+              float pHoriz = smoothstep(0.55, 1.0, prog);
+              float pinchY = mix(1.0, 0.018, pVert);
+              float pinchX = mix(1.0, 0.02, pHoriz);
+
+              // Transparent vacuum-pinch distortion of the air behind the anomaly
+              vec2 distorted = cPos + vec2(dC.x / max(0.04, mix(1.0, pinchX, inBubble)), dC.y / max(0.04, mix(1.0, pinchY, inBubble)));
+              float pull = inBubble * (1.0 - prog) * 0.55;
+              sampleUv = clamp(mix(sampleUv, mix(cPos, distorted, 0.45), pull), vec2(0.001), vec2(0.999));
+
+              // Crisp glowing horizontal CRT collapse line + receding center spark (transparent air effect)
+              float bandHalfH = mix(0.11, 0.0038, pVert);
+              float bandHalfW = mix(0.24, 0.006, pHoriz) / max(0.5, uAspect);
+              float lineY = exp(-pow(dC.y / max(0.0025, bandHalfH), 2.0));
+              float lineX = 1.0 - smoothstep(bandHalfW * 0.55, bandHalfW, abs(dC.x));
+              float spark = exp(-pow(distC / max(0.005, mix(0.045, 0.006, pHoriz)), 2.0)) * pVert;
+              float fadeOut = 1.0 - smoothstep(0.84, 1.0, prog);
+              crtGlow = (lineY * lineX * (0.45 + 0.85 * pVert) + spark * 1.15) * fadeOut;
+            }
+          }
 
           // Convective Heat-Haze / Spatial Refraction Distortion around Peripheral Entity!
           if (uAnomalyStrength > 0.001) {
@@ -375,6 +441,15 @@ export class AtmosphereAndPost {
           if (uDesolationBlend > 0.01) {
             vec3 coldTint = vec3(luma * 0.98, luma * 1.00, luma * 1.02);
             col = mix(col, coldTint, uDesolationBlend * 0.18);
+          }
+
+          if (uUnderwater > 0.005) {
+            col = mix(col, mix(col * (uUnderwaterColor * 2.0 + 0.25), uUnderwaterColor, 0.36), uUnderwater * 0.82);
+          }
+
+          if (crtGlow > 0.002) {
+            // Luminous CRT phosphor white-cyan air-collapse flash without blacking out the screen
+            col += vec3(0.82, 0.94, 1.0) * crtGlow * 0.85;
           }
 
           if (uVeilMist > 0.001) {
@@ -453,6 +528,10 @@ export class AtmosphereAndPost {
     this.resizeTargets();
   }
 
+  public setWorldTheme(theme: WorldBiomeTheme): void {
+    this.worldTheme = theme;
+  }
+
   public updateAndRender(
     dt: number,
     time: number,
@@ -465,22 +544,71 @@ export class AtmosphereAndPost {
     anomaly?: SpatialAnomalyScreenInfo,
     desolationBlend = 0,
     flashlightOn = false,
-    reflectionsEnabled = true
+    reflectionsEnabled = true,
+    underwater = false,
+    crtCollapse?: CrtCollapseScreenInfo
   ): void {
     this.voidSphere.position.copy(cameraPos);
 
-    // Smoothly shift sky dome, lighting & falling dust/sand grains between Archive & Concrete Desolation!
+    // Smoothly shift sky dome, lighting & falling dust/sand grains for active WorldBiomeTheme (Variant B)
     const db = THREE.MathUtils.clamp(desolationBlend, 0, 1);
-    this.domeUniforms.uTopColor.value.lerpColors(this.archiveTop, this.desolTop, db);
-    this.domeUniforms.uHorizonColor.value.lerpColors(this.archiveHoriz, this.desolHoriz, db);
-    this.domeUniforms.uAbyssColor.value.lerpColors(this.archiveAbyss, this.desolAbyss, db);
+    const pal = getWorldThemePalette(this.worldTheme);
+    if (this.worldTheme === 'archive') {
+      this.domeUniforms.uTopColor.value.lerpColors(this.archiveTop, this.desolTop, db);
+      this.domeUniforms.uHorizonColor.value.lerpColors(this.archiveHoriz, this.desolHoriz, db);
+      this.domeUniforms.uAbyssColor.value.lerpColors(this.archiveAbyss, this.desolAbyss, db);
+      this.hemiLight.color.setRGB(
+        THREE.MathUtils.lerp(0.22, 0.26, db),
+        THREE.MathUtils.lerp(0.30, 0.29, db),
+        THREE.MathUtils.lerp(0.36, 0.29, db)
+      );
+      this.hemiLight.groundColor.setRGB(0.24, 0.20, 0.17);
+      this.hemiLight.intensity = 0.16;
+      this.zenithLight.intensity = 0.0;
+    } else {
+      this.domeUniforms.uTopColor.value.setRGB(pal.fogNear[0] * 1.18, pal.fogNear[1] * 1.18, pal.fogNear[2] * 1.18);
+      this.domeUniforms.uHorizonColor.value.setRGB(pal.fogHorizon[0], pal.fogHorizon[1], pal.fogHorizon[2]);
+      this.domeUniforms.uAbyssColor.value.setRGB(pal.fogAbyss[0], pal.fogAbyss[1], pal.fogAbyss[2]);
+      this.hemiLight.color.setRGB(pal.hemiSky[0], pal.hemiSky[1], pal.hemiSky[2]);
+      this.hemiLight.groundColor.setRGB(pal.hemiGround[0], pal.hemiGround[1], pal.hemiGround[2]);
+      this.hemiLight.intensity = pal.hemiIntensity;
+      this.zenithLight.color.setRGB(pal.zenithColor[0], pal.zenithColor[1], pal.zenithColor[2]);
+      this.zenithLight.intensity = pal.zenithIntensity;
+    }
     this.renderer.setClearColor(this.domeUniforms.uHorizonColor.value, 1);
-
-    this.hemiLight.color.setRGB(
-      THREE.MathUtils.lerp(0.22, 0.26, db),
-      THREE.MathUtils.lerp(0.30, 0.29, db),
-      THREE.MathUtils.lerp(0.36, 0.29, db)
+    this.renderer.toneMappingExposure = THREE.MathUtils.lerp(
+      this.renderer.toneMappingExposure,
+      pal.exposure,
+      Math.min(1, dt * 4)
     );
+    this.bloomPass.strength = THREE.MathUtils.lerp(
+      this.bloomPass.strength,
+      pal.bloomStrength * 0.55,
+      Math.min(1, dt * 4)
+    );
+
+    this.underwaterBlend = THREE.MathUtils.lerp(
+      this.underwaterBlend,
+      underwater ? 1.0 : 0.0,
+      Math.min(1, dt * 10)
+    );
+    this.dreamMat.uniforms.uUnderwater.value = this.underwaterBlend;
+    (this.dreamMat.uniforms.uUnderwaterColor.value as THREE.Color).setRGB(
+      pal.underwaterTint[0],
+      pal.underwaterTint[1],
+      pal.underwaterTint[2]
+    );
+    if (crtCollapse && crtCollapse.active) {
+      this.dreamMat.uniforms.uCrtCollapse.value.set(
+        crtCollapse.uvX,
+        crtCollapse.uvY,
+        crtCollapse.progress,
+        1.0
+      );
+    } else {
+      this.dreamMat.uniforms.uCrtCollapse.value.set(0.5, 0.5, 0.0, 0.0);
+    }
+
     this.dirMain.color.setRGB(
       THREE.MathUtils.lerp(0.34, 0.40, db),
       THREE.MathUtils.lerp(0.43, 0.44, db),

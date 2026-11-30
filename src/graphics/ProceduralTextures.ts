@@ -43,6 +43,13 @@ export interface LibraryTextureSet {
   pageMap: THREE.Texture;
   glowMap: THREE.Texture;
   plaqueMaps: THREE.Texture[];
+
+  // v1.2 Gigastructure biome textures
+  stairwellWallMap: THREE.Texture;
+  door37Map: THREE.Texture;
+  poolTileMap: THREE.Texture;
+  atriumCeilingMap: THREE.Texture;
+  chalkMaps: THREE.Texture[];
 }
 
 export interface TextureLoadProgress {
@@ -90,6 +97,8 @@ function assembleTextureSet(
 ): LibraryTextureSet {
   const aniso = Math.min(16, Math.max(4, maxAnisotropy));
   const get = (key: string): THREE.DataTexture => rawBufferToTexture(rawMap[key], aniso);
+  const getOpt = (key: string, fallbackKey: string): THREE.DataTexture =>
+    rawBufferToTexture(rawMap[key] ?? rawMap[fallbackKey], aniso);
   return {
     shelfMap: get('shelfMap'),
     shelfHeight: get('shelfHeight'),
@@ -129,6 +138,15 @@ function assembleTextureSet(
       get('plaqueMap_1'),
       get('plaqueMap_2'),
       get('plaqueMap_3'),
+    ],
+
+    stairwellWallMap: getOpt('stairwellWallMap', 'concreteMap'),
+    door37Map: getOpt('door37Map', 'woodMap'),
+    poolTileMap: getOpt('poolTileMap', 'marbleMap'),
+    atriumCeilingMap: getOpt('atriumCeilingMap', 'ceilingMap'),
+    chalkMaps: [
+      getOpt('chalkMap_0', 'plaqueMap_0'),
+      getOpt('chalkMap_1', 'plaqueMap_1'),
     ],
   };
 }

@@ -51,6 +51,8 @@
           <span class="sep">·</span>
           <span>Звуки [M]</span>
           <span class="sep">·</span>
+          <span>Слои [F4]</span>
+          <span class="sep">·</span>
           <span>Скрыть [H]</span>
         </div>
       </div>
@@ -243,6 +245,58 @@
           <div id="sound-categories-list" class="sound-catalog-list"></div>
         </div>
         <div id="panel-notes" class="tab-pane scroll-pane hidden"><p class="subtitle">Найденные записи остаются в этом журнале.</p><div id="notes-list"></div></div>
+      </div>
+    </div>
+
+    <!-- F4 Debug & Biome Layer Teleport Menu (v1.2) -->
+    <div id="f4-debug-modal" class="f4-modal hidden" role="dialog" aria-label="Меню слоёв и аномалий F4">
+      <div class="f4-card">
+        <div class="f4-header">
+          <div>
+            <div class="f4-eyebrow">ПАНЕЛЬ ИССЛЕДОВАТЕЛЯ · [F4]</div>
+            <h2 class="f4-title">Слои гигаструктуры и аномалии</h2>
+          </div>
+          <button id="btn-f4-close" type="button" class="secondary-btn">Закрыть [F4]</button>
+        </div>
+
+        <div class="f4-current-row">
+          <span>Текущий слой:</span>
+          <strong id="f4-current-theme">ЛИМИНАЛЬНЫЙ АРХИВ</strong>
+        </div>
+
+        <div class="f4-section">
+          <div class="f4-section-title">1. ТЕЛЕПОРТАЦИЯ В НОВЫЕ ЛОКАЦИИ (ВАРИАНТ Б)</div>
+          <div class="f4-grid">
+            <button type="button" class="f4-action-btn" data-f4-theme="archive">
+              <strong>Архив (классика)</strong>
+              <span>Деревянные каталоги и зона опустения</span>
+            </button>
+            <button type="button" class="f4-action-btn" data-f4-theme="atrium">
+              <strong>Светлый Мега-Атриум</strong>
+              <span>Светящийся потолок, бассейн, остановка, офис, водопад</span>
+            </button>
+            <button type="button" class="f4-action-btn" data-f4-theme="sluice">
+              <strong>Затопленные Шлюзы</strong>
+              <span>Чёрная Сфера Монолита, каналы, надписи мелом</span>
+            </button>
+            <button type="button" class="f4-action-btn" data-f4-theme="stairwell">
+              <strong>Подъезд №37 (рекурсия)</strong>
+              <span>Зелёно-белые стены, анфилада дверей №37, синие окна</span>
+            </button>
+          </div>
+          <button id="btn-f4-tp-landmark" type="button" class="secondary-btn f4-wide-btn">
+            Телепорт к ближайшему ориентиру / бассейну в этом слое
+          </button>
+        </div>
+
+        <div class="f4-section">
+          <div class="f4-section-title">2. АНОМАЛИЯ «РЕКУРСИЯ»</div>
+          <button id="btn-f4-spawn-recursion" type="button" class="primary-btn f4-wide-btn">
+            Заспавнить «Рекурсию» в открытом пространстве впереди
+          </button>
+        </div>
+
+        <div id="f4-status-msg" class="f4-status-msg">Выберите слой для перехода или заспавните аномалию.</div>
       </div>
     </div>
 

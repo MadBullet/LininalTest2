@@ -108,6 +108,10 @@ export class RemoteCharacterAvatar {
   private speaking = false;
   private voiceLevel = 0;
 
+  // v1.2 Recursion anomaly dual-avatar visual (shrinking primary + looming side duplicate returning to 1.0x)
+  private recursionScale = 1.0;
+  private duplicateRoot: THREE.Group | null = null;
+
   private stridePhase = Math.random() * Math.PI * 2;
   private idlePhase = Math.random() * Math.PI * 2;
   private mantleProgress = 0;
@@ -430,6 +434,47 @@ export class RemoteCharacterAvatar {
     this.voiceLevel = level;
   }
 
+  /**
+   * Synchronizes the v1.2 "Recursion" anomaly dual-avatar effect for remote peers:
+   * primary body shrinks toward `scale` (1.0 -> 0.24) while a full-scale duplicate approaches
+   * from the side returning smoothly to 1.0x as the cycle completes.
+   */
+  public setRecursionState(scale: number): void {
+    const clamped = THREE.MathUtils.clamp(scale, 0.2, 1.0);
+    this.recursionScale = clamped;
+    this.bodyTilt.scale.setScalar(clamped);
+
+    if (clamped < 0.985) {
+      if (!this.duplicateRoot) {
+        const clone = this.bodyTilt.clone(true);
+        // Strip dynamic SpotLight from duplicate to avoid extra shadow/light cost
+        const lightsToRemove: THREE.Object3D[] = [];
+        clone.traverse((obj) => {
+          if ((obj as THREE.Light).isLight) lightsToRemove.push(obj);
+        });
+        for (const l of lightsToRemove) l.parent?.remove(l);
+        clone.name = 'RecursionDuplicateAvatar';
+        this.duplicateRoot = clone;
+        this.root.add(clone);
+      }
+      const progress = THREE.MathUtils.clamp((1.0 - clamped) / (1.0 - 0.24), 0, 1);
+      const dupScale = THREE.MathUtils.lerp(0.62, 1.0, progress);
+      const sideOffset = THREE.MathUtils.lerp(2.25, 0.12, progress);
+      const sideX = Math.cos(this.currentYaw) * sideOffset;
+      const sideZ = -Math.sin(this.currentYaw) * sideOffset;
+      this.duplicateRoot.visible = true;
+      this.duplicateRoot.position.set(sideX, 0, sideZ);
+      this.duplicateRoot.rotation.set(0, this.currentYaw, 0);
+      this.duplicateRoot.scale.setScalar(dupScale);
+    } else if (this.duplicateRoot) {
+      this.duplicateRoot.visible = false;
+    }
+  }
+
+  public isRecursionDuplicateVisible(): boolean {
+    return Boolean(this.duplicateRoot && this.duplicateRoot.visible);
+  }
+
   public getHeadWorldPosition(out: THREE.Vector3): THREE.Vector3 {
     return out.set(this.currentPos.x, this.currentPos.y + 1.62, this.currentPos.z);
   }
@@ -709,6 +754,26 @@ export class RemoteCharacterAvatar {
         elRX = 1.15 * tuck;
         break;
       }
+
+      case 'swim': {
+        this.stridePhase += clampedDt * 5.2;
+        const stroke = Math.sin(this.stridePhase);
+        const kick = Math.sin(this.stridePhase * 2.0);
+        targetBodyPitch = 0.68;
+        targetHipsY = 0.86;
+        targetSpinePitch = 0.18;
+        shLX = -1.25 + stroke * 0.65;
+        shRX = -1.25 - stroke * 0.65;
+        shLZ = 0.28 + Math.abs(stroke) * 0.24;
+        shRZ = -0.28 - Math.abs(stroke) * 0.24;
+        elLX = 0.55;
+        elRX = 0.55;
+        hipLX = 0.22 + kick * 0.36;
+        hipRX = 0.22 - kick * 0.36;
+        kneeLX = -0.35 - Math.max(0, kick) * 0.35;
+        kneeRX = -0.35 - Math.max(0, -kick) * 0.35;
+        break;
+      }
     }
 
     const poseRate = 1 - Math.exp(-15 * clampedDt);
@@ -753,9 +818,17 @@ export class RemoteCharacterAvatar {
       -this.spine.rotation.x * 0.45 + (this.animState === 'fall' ? 0.25 : 0),
       poseRate
     );
+    // Keep recursion duplicate oriented smoothly while shrinking is active
+    if (this.recursionScale < 0.985) {
+      this.setRecursionState(this.recursionScale);
+    }
   }
 
   public dispose(): void {
+    if (this.duplicateRoot) {
+      this.root.remove(this.duplicateRoot);
+      this.duplicateRoot = null;
+    }
     this.clearRigMeshes();
     this.lensGlow.geometry.dispose();
     (this.lensGlow.material as THREE.Material).dispose();
