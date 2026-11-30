@@ -5,7 +5,11 @@ import { CHARACTER_ARCHETYPES, getArchetypeDef } from './coop/CharacterModel';
 import { CoopManager, CoopStatusSnapshot } from './coop/CoopManager';
 import { AtmosphereAndPost } from './graphics/AtmosphereAndPost';
 import { FlashlightBounce } from './graphics/FlashlightBounce';
-import { createLibraryTextures } from './graphics/ProceduralTextures';
+import {
+  createLibraryTextures,
+  createLibraryTexturesAsync,
+  type TextureLoadProgress,
+} from './graphics/ProceduralTextures';
 import { PlayerController } from './player/PlayerController';
 import { PresenceSystem } from './world/PresenceSystem';
 import { MajorCollapse } from './world/MajorCollapse';
@@ -57,15 +61,16 @@ class LiminalLibraryGame {
   private camera: THREE.PerspectiveCamera;
 
   private audio: AudioEngine;
-  private world: WorldGenerator;
-  private presence: PresenceSystem;
-  private atmosphere: AtmosphereAndPost;
-  private flashlightBounce: FlashlightBounce;
+  private archiveReady = false;
+  private world!: WorldGenerator;
+  private presence!: PresenceSystem;
+  private atmosphere!: AtmosphereAndPost;
+  private flashlightBounce!: FlashlightBounce;
   private performanceMode = false;
-  private player: PlayerController;
-  private coop: CoopManager;
+  private player!: PlayerController;
+  private coop!: CoopManager;
   private collapse = new MajorCollapse();
-  private collapseVisuals: CollapseVisuals;
+  private collapseVisuals!: CollapseVisuals;
   private collapseBroadcastTimer = 0;
   private lastHazardRoom: string | null = null;
   private lastHazardWorld = '';
@@ -75,9 +80,9 @@ class LiminalLibraryGame {
   private echoBroadcastTimer = 0;
   private echoWarningId = 0;
   private echoTriggerId = 0;
-  private recordVisuals: RecordPlayerVisuals;
+  private recordVisuals!: RecordPlayerVisuals;
   private eye = new EyeEncounter();
-  private eyeTrial: EyeTrialSession;
+  private eyeTrial!: EyeTrialSession;
   private captureLocation: CaptureLocation | null = null;
   private recordBroadcastTimer = 0;
   private recordAudioKey = '';
@@ -99,6 +104,10 @@ class LiminalLibraryGame {
   // UI Elements
   private menuOverlay = document.getElementById('menu-overlay')!;
   private btnEnter = document.getElementById('btn-enter') as HTMLButtonElement;
+  private archiveLoadingBox = document.getElementById('archive-loading-box');
+  private archiveLoadingLabel = document.getElementById('archive-loading-label');
+  private archiveLoadingPct = document.getElementById('archive-loading-pct');
+  private archiveLoadingFill = document.getElementById('archive-loading-fill');
   private hud = document.getElementById('hud')!;
   private reticle = document.getElementById('reticle')!;
   private sectorBanner = document.getElementById('sector-banner')!;
@@ -180,6 +189,7 @@ class LiminalLibraryGame {
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x0b0805);
     this.yellowMesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.22, 1),
       new THREE.MeshStandardMaterial({ color: 0xf4c144, emissive: 0xc68414, emissiveIntensity: 1.3, roughness: 0.35 }), 48);
     this.yellowMesh.count = 0;
@@ -192,8 +202,55 @@ class LiminalLibraryGame {
       600
     );
 
-    const textures = createLibraryTextures();
     this.audio = new AudioEngine();
+
+    // Open menu immediately while procedural textures build across background CPU workers
+    this.btnEnter.disabled = true;
+    this.btnEnter.textContent = 'ПОДГОТОВКА АРХИВА...';
+    this.btnCoopHost.disabled = true;
+    this.btnCoopJoin.disabled = true;
+    this.btnCoopEnter.disabled = true;
+
+    this.buildSoundCatalogUI();
+    this.setupUIEvents();
+
+    window.addEventListener('beforeunload', () => {
+      if (this.archiveReady) {
+        this.world.dispose();
+      }
+    });
+
+    this.animate = this.animate.bind(this);
+    requestAnimationFrame(this.animate);
+
+    void this.initializeArchiveAsync();
+  }
+
+  private updateLoadingProgress(progress: TextureLoadProgress): void {
+    const pct = Math.min(100, Math.round((progress.completed / Math.max(1, progress.total)) * 100));
+    if (this.archiveLoadingFill) {
+      this.archiveLoadingFill.style.width = `${pct}%`;
+    }
+    if (this.archiveLoadingPct) {
+      this.archiveLoadingPct.textContent = `${pct}%`;
+    }
+    if (this.archiveLoadingLabel) {
+      const threadsNote = progress.workerCount > 1 ? ` · ${progress.workerCount} пот.` : '';
+      this.archiveLoadingLabel.textContent = `Подготовка текстур: ${progress.label}${threadsNote}`;
+    }
+  }
+
+  private async initializeArchiveAsync(): Promise<void> {
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    let textures;
+    try {
+      textures = await createLibraryTexturesAsync(maxAniso, (progress) => {
+        this.updateLoadingProgress(progress);
+      });
+    } catch {
+      textures = createLibraryTextures(maxAniso);
+    }
+
     this.world = new WorldGenerator(this.scene, textures, 1337);
     this.presence = new PresenceSystem(this.scene, this.world, this.audio);
     this.atmosphere = new AtmosphereAndPost(this.renderer, this.scene, this.camera, textures);
@@ -274,14 +331,65 @@ class LiminalLibraryGame {
       this.renderCoopStatus(snap);
     };
 
+    this.buildCoopUI();
+    this.archiveReady = true;
+
+    // Apply current UI settings (including any adjustments made while textures were loading)
+    const optSens = document.getElementById('opt-sens') as HTMLInputElement | null;
+    const optFov = document.getElementById('opt-fov') as HTMLInputElement | null;
+    const optRenderDist = document.getElementById('opt-render-dist') as HTMLInputElement | null;
+    const optPerformance = document.getElementById('opt-performance') as HTMLInputElement | null;
+    if (optSens) this.player.sensitivity = parseFloat(optSens.value) * 0.002;
+    if (optFov) this.player.setBaseFov(parseFloat(optFov.value));
+    if (optRenderDist) {
+      this.applyRenderDistanceSetting(Number.parseInt(optRenderDist.value, 10), false);
+    }
+    if (optPerformance) {
+      this.applyPerformanceSetting(optPerformance.checked);
+    }
+
+    // Immediate core spawns synchronously; outer circular rings stream on chunk workers!
     this.world.updateAroundPlayer(0, 0, 2.35);
 
-    this.buildSoundCatalogUI();
-    this.buildCoopUI();
-    this.setupUIEvents();
+    // Unlock menu actions cleanly
+    if (this.archiveLoadingBox) {
+      this.archiveLoadingBox.classList.add('hidden');
+    }
+    this.btnEnter.disabled = false;
+    this.btnEnter.textContent = this.hasStartedSolo ? 'ПРОДОЛЖИТЬ ОДИНОЧНЫЙ СОН' : 'ОДИНОЧНАЯ ИГРА';
+    this.btnCoopHost.disabled = false;
+    this.btnCoopJoin.disabled = false;
+    this.btnCoopEnter.disabled = false;
+  }
 
-    this.animate = this.animate.bind(this);
-    requestAnimationFrame(this.animate);
+  private applyRenderDistanceSetting(chunks: number, immediate: boolean): void {
+    const optRenderDist = document.getElementById('opt-render-dist') as HTMLInputElement | null;
+    const optRenderDistVal = document.getElementById('opt-render-dist-val') as HTMLElement | null;
+    const clamped = Math.max(2, Math.min(6, Math.round(chunks)));
+    const actual = this.archiveReady ? (this.world.setRenderDistance(clamped, immediate), this.world.getRenderDistance()) : clamped;
+    const meters = this.archiveReady ? this.world.getRenderDistanceMeters() : Math.round(actual * 19.2);
+    if (optRenderDist) optRenderDist.value = String(actual);
+    if (optRenderDistVal) {
+      const unit = actual === 1 ? 'чанк' : actual >= 2 && actual <= 4 ? 'чанка' : 'чанков';
+      optRenderDistVal.textContent = `${actual} ${unit} (~${meters} м)`;
+    }
+    // Keep camera.far >= 600 so the radius-240 sky dome (voidSphere) is never clipped!
+    this.camera.far = Math.max(600, meters * 3.0);
+    this.camera.updateProjectionMatrix();
+    try { localStorage.setItem('liminal-render-distance', String(actual)); } catch { /* storage is optional */ }
+  }
+
+  private applyPerformanceSetting(enabled: boolean): void {
+    this.performanceMode = enabled;
+    const ratio = Math.min(window.devicePixelRatio, enabled ? 1 : 1.8);
+    this.renderer.setPixelRatio(ratio);
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    if (this.archiveReady) {
+      this.atmosphere.setPerformanceMode(enabled);
+      this.atmosphere.setPixelRatio(ratio);
+      this.atmosphere.setSize(window.innerWidth, window.innerHeight);
+    }
+    try { localStorage.setItem('liminal-performance-mode', enabled ? '1' : '0'); } catch { /* storage is optional */ }
   }
 
   private switchMenuTab(tab: MenuTabId): void {
@@ -296,13 +404,17 @@ class LiminalLibraryGame {
     this.panelNotes.classList.toggle('hidden', tab !== 'notes');
     if (tab === 'notes') this.renderNotes();
 
-    if (tab === 'coop') {
+    if (tab === 'coop' && this.archiveReady) {
       void this.coop.voice.refreshInputDevices();
     }
   }
 
   private renderNotes(): void {
     this.notesList.replaceChildren();
+    if (!this.archiveReady) {
+      this.notesList.textContent = 'Подготовка архива...';
+      return;
+    }
     const notes = this.world.getDiscoveredNotes();
     if (!notes.length) {
       this.notesList.textContent = "Пока здесь пусто. Найдите записку и нажмите E, чтобы сохранить её.";
@@ -695,6 +807,7 @@ class LiminalLibraryGame {
     this.tabNotes.addEventListener('click', () => this.switchMenuTab('notes'));
 
     const enterDream = async (solo: boolean) => {
+      if (!this.archiveReady) return;
       await this.audio.init();
       this.audio.resume();
       this.menuOverlay.classList.add('hidden');
@@ -718,17 +831,19 @@ class LiminalLibraryGame {
     };
 
     this.btnEnter.addEventListener('click', () => {
+      if (!this.archiveReady) return;
       const wasInRoom = this.coop.getStatusSnapshot().inRoom;
       this.coop.leaveRoom(); // Also cancels a connection still in progress.
       if (wasInRoom) this.player.respawnOnBalcony(false);
       void enterDream(true);
     });
     this.btnCoopEnter.addEventListener('click', () => {
+      if (!this.archiveReady) return;
       if (this.coop.getStatusSnapshot().inRoom) void enterDream(false);
     });
 
     this.renderer.domElement.addEventListener('click', () => {
-      if (this.player.isPlaying && !document.pointerLockElement) {
+      if (this.archiveReady && this.player.isPlaying && !document.pointerLockElement) {
         try {
           this.renderer.domElement.requestPointerLock();
         } catch {
@@ -738,7 +853,7 @@ class LiminalLibraryGame {
     });
 
     document.addEventListener('pointerlockchange', () => {
-      if (!document.pointerLockElement && this.player.isPlaying) {
+      if (this.archiveReady && !document.pointerLockElement && this.player.isPlaying) {
         this.openPauseOverlay(this.coop.getStatusSnapshot().inRoom ? 'coop' : 'main');
       }
     });
@@ -756,7 +871,7 @@ class LiminalLibraryGame {
         return;
       }
 
-      if (e.code === 'KeyE' && this.player.isPlaying && this.player.phase === 'normal' && !e.repeat) {
+      if (e.code === 'KeyE' && this.archiveReady && this.player.isPlaying && this.player.phase === 'normal' && !e.repeat) {
         const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
         const note = this.world.findFocusedPlaque(this.camera.position, dir);
         if (note && this.world.collectNote(note)) {
@@ -764,23 +879,23 @@ class LiminalLibraryGame {
           this.plaqueCaption.classList.add('hidden');
         }
       }
-      if (e.code === 'KeyG' && this.player.isPlaying && this.player.phase !== 'dead_blackout' && !e.repeat) {
+      if (e.code === 'KeyG' && this.archiveReady && this.player.isPlaying && this.player.phase !== 'dead_blackout' && !e.repeat) {
         const status = this.coop.getStatusSnapshot();
         if (!status.inRoom || status.isHost) this.useYellow(this.coop.getLocalPlayerId());
         else if (this.yellow.hasItem(this.coop.getLocalPlayerId())) this.coop.requestWorldAction('yellow_use', {});
       }
       if (e.code === 'KeyJ' && !e.repeat) {
-        if (this.player.isPlaying) this.openPauseOverlay('notes');
+        if (this.archiveReady && this.player.isPlaying) this.openPauseOverlay('notes');
         else this.switchMenuTab('notes');
       }
 
-      if (e.code === 'KeyH' && this.player.isPlaying) {
+      if (e.code === 'KeyH' && this.archiveReady && this.player.isPlaying) {
         this.hudHidden = !this.hudHidden;
         this.hud.style.opacity = this.hudHidden ? '0' : '1';
       }
 
       if (e.code === 'KeyM') {
-        if (this.player.isPlaying) {
+        if (this.archiveReady && this.player.isPlaying) {
           this.openPauseOverlay('sounds');
         } else {
           this.switchMenuTab('sounds');
@@ -788,14 +903,14 @@ class LiminalLibraryGame {
       }
 
       if (e.code === 'KeyK') {
-        if (this.player.isPlaying) {
+        if (this.archiveReady && this.player.isPlaying) {
           this.openPauseOverlay('coop');
         } else {
           this.switchMenuTab('coop');
         }
       }
 
-      if (e.code === 'Escape' && this.player.isPlaying && !document.pointerLockElement) {
+      if (e.code === 'Escape' && this.archiveReady && this.player.isPlaying && !document.pointerLockElement) {
         this.openPauseOverlay(this.coop.getStatusSnapshot().inRoom ? 'coop' : 'main');
       }
     });
@@ -804,25 +919,10 @@ class LiminalLibraryGame {
     const optFov = document.getElementById('opt-fov') as HTMLInputElement;
     const optVol = document.getElementById('opt-vol') as HTMLInputElement;
     const optRenderDist = document.getElementById('opt-render-dist') as HTMLInputElement | null;
-    const optRenderDistVal = document.getElementById('opt-render-dist-val') as HTMLElement | null;
     const optPerformance = document.getElementById('opt-performance') as HTMLInputElement;
     try { optPerformance.checked = localStorage.getItem('liminal-performance-mode') === '1'; } catch { /* storage is optional */ }
-    const applyRenderDistance = (chunks: number, immediate = false) => {
-      this.world.setRenderDistance(chunks, immediate);
-      const actual = this.world.getRenderDistance();
-      const meters = this.world.getRenderDistanceMeters();
-      if (optRenderDist) optRenderDist.value = String(actual);
-      if (optRenderDistVal) {
-        const unit = actual === 1 ? 'чанк' : actual >= 2 && actual <= 4 ? 'чанка' : 'чанков';
-        optRenderDistVal.textContent = `${actual} ${unit} (~${meters} м)`;
-      }
-      // Keep camera.far >= 600 so the radius-240 sky dome (voidSphere) is never clipped!
-      this.camera.far = Math.max(600, meters * 3.0);
-      this.camera.updateProjectionMatrix();
-      try { localStorage.setItem('liminal-render-distance', String(actual)); } catch { /* storage is optional */ }
-    };
     if (optRenderDist) {
-      let savedDist = this.world.getRenderDistance();
+      let savedDist = 4;
       try {
         const raw = localStorage.getItem('liminal-render-distance');
         if (raw !== null) {
@@ -830,29 +930,21 @@ class LiminalLibraryGame {
           if (Number.isFinite(parsed)) savedDist = parsed;
         }
       } catch { /* storage is optional */ }
-      applyRenderDistance(savedDist, true);
+      this.applyRenderDistanceSetting(savedDist, true);
       optRenderDist.addEventListener('input', () => {
-        applyRenderDistance(Number.parseInt(optRenderDist.value, 10), false);
+        this.applyRenderDistanceSetting(Number.parseInt(optRenderDist.value, 10), false);
       });
     }
-    const applyPerformance = () => {
-      this.performanceMode = optPerformance.checked;
-      this.atmosphere.setPerformanceMode(optPerformance.checked);
-      const ratio = Math.min(window.devicePixelRatio, optPerformance.checked ? 1 : 1.8);
-      this.renderer.setPixelRatio(ratio);
-      this.atmosphere.setPixelRatio(ratio);
-      this.renderer.setSize(window.innerWidth, window.innerHeight);
-      this.atmosphere.setSize(window.innerWidth, window.innerHeight);
-      try { localStorage.setItem('liminal-performance-mode', optPerformance.checked ? '1' : '0'); } catch { /* storage is optional */ }
-    };
-    optPerformance.addEventListener('change', applyPerformance);
-    applyPerformance();
+    optPerformance.addEventListener('change', () => {
+      this.applyPerformanceSetting(optPerformance.checked);
+    });
+    this.applyPerformanceSetting(optPerformance.checked);
 
     optSens.addEventListener('input', () => {
-      this.player.sensitivity = parseFloat(optSens.value) * 0.002;
+      if (this.archiveReady) this.player.sensitivity = parseFloat(optSens.value) * 0.002;
     });
     optFov.addEventListener('input', () => {
-      this.player.setBaseFov(parseFloat(optFov.value));
+      if (this.archiveReady) this.player.setBaseFov(parseFloat(optFov.value));
     });
     optVol.addEventListener('input', () => {
       this.audio.setVolume(parseFloat(optVol.value));
@@ -864,7 +956,9 @@ class LiminalLibraryGame {
       this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(w, h);
-      this.atmosphere.setSize(w, h);
+      if (this.archiveReady) {
+        this.atmosphere.setSize(w, h);
+      }
     });
   }
 
@@ -1157,6 +1251,10 @@ class LiminalLibraryGame {
 
     const dt = Math.min(0.05, this.clock.getDelta());
     this.elapsed += dt;
+    if (!this.archiveReady) {
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
     this.updateYellow(dt);
     this.updateHazards(dt);
 

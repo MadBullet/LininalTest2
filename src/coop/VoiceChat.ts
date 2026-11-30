@@ -1,6 +1,12 @@
 import * as THREE from 'three';
 import { AudioEngine } from '../audio/AudioEngine';
 import { WorldGenerator } from '../world/WorldGenerator';
+import {
+  ensureVoiceWorkletLoaded,
+  VOICE_WORKLET_PROCESSOR_NAME,
+  type VoiceWorkletConfigMessage,
+  type VoiceWorkletFrameMessage,
+} from './voiceWorklet';
 
 export type VoiceMode = 'ptt' | 'radio';
 
@@ -89,6 +95,7 @@ export class VoiceChat {
   private mediaStream: MediaStream | null = null;
   private microphoneGeneration = 0;
   private micSource: MediaStreamAudioSourceNode | null = null;
+  private workletNode: AudioWorkletNode | null = null;
   private scriptProcessor: ScriptProcessorNode | null = null;
   private silentZeroGain: GainNode | null = null;
 
@@ -101,8 +108,28 @@ export class VoiceChat {
   private resampleCarry = 0;
   private frozenTime = false;
 
+  private postWorkletConfig(): void {
+    if (!this.workletNode) return;
+    const msg: VoiceWorkletConfigMessage = {
+      type: 'config',
+      mode: this.mode,
+      pttHeld: this.pttHeld,
+      muted: this.muted,
+      micGain: this.micGainValue,
+      frozenTime: this.frozenTime,
+    };
+    this.workletNode.port.postMessage(msg);
+  }
+
+  public isUsingAudioWorklet(): boolean {
+    return this.workletNode !== null;
+  }
+
   /** Attached to each outgoing packet so every listener hears the affected speaker. */
-  public setFrozenTime(active: boolean): void { this.frozenTime = active; }
+  public setFrozenTime(active: boolean): void {
+    this.frozenTime = active;
+    this.postWorkletConfig();
+  }
 
   public onSendVoicePacket?: (packet: Uint8Array) => void;
   public onDevicesUpdated?: (devices: VoiceDeviceOption[]) => void;
@@ -131,18 +158,27 @@ export class VoiceChat {
         return;
       }
       if (e.code === 'KeyV') {
-        this.pttHeld = true;
+        if (!this.pttHeld) {
+          this.pttHeld = true;
+          this.postWorkletConfig();
+        }
       }
     });
 
     window.addEventListener('keyup', (e) => {
       if (e.code === 'KeyV') {
-        this.pttHeld = false;
+        if (this.pttHeld) {
+          this.pttHeld = false;
+          this.postWorkletConfig();
+        }
       }
     });
 
     window.addEventListener('blur', () => {
-      this.pttHeld = false;
+      if (this.pttHeld) {
+        this.pttHeld = false;
+        this.postWorkletConfig();
+      }
     });
   }
 
@@ -152,6 +188,7 @@ export class VoiceChat {
 
   public setMode(mode: VoiceMode): void {
     this.mode = mode;
+    this.postWorkletConfig();
   }
 
   public isMuted(): boolean {
@@ -160,10 +197,12 @@ export class VoiceChat {
 
   public setMuted(muted: boolean): void {
     this.muted = muted;
+    this.postWorkletConfig();
   }
 
   public setMicGain(val: number): void {
     this.micGainValue = Math.max(0, Math.min(2.5, val));
+    this.postWorkletConfig();
   }
 
   public setIncomingVolume(val: number): void {
@@ -246,9 +285,51 @@ export class VoiceChat {
       void this.refreshInputDevices();
 
       this.micSource = ctx.createMediaStreamSource(this.mediaStream);
-      this.scriptProcessor = ctx.createScriptProcessor(1024, 1, 1);
       this.silentZeroGain = ctx.createGain();
       this.silentZeroGain.gain.value = 0;
+
+      // Prefer dedicated audio-thread AudioWorkletNode (zero main-thread audio callback jitter)
+      const workletReady = await ensureVoiceWorkletLoaded(ctx);
+      if (generation !== this.microphoneGeneration) {
+        this.stopMicrophone();
+        return false;
+      }
+
+      if (workletReady) {
+        try {
+          const worklet = new AudioWorkletNode(ctx, VOICE_WORKLET_PROCESSOR_NAME, {
+            numberOfInputs: 1,
+            numberOfOutputs: 1,
+            channelCount: 1,
+          });
+          this.workletNode = worklet;
+          this.postWorkletConfig();
+          worklet.port.onmessage = (event: MessageEvent<VoiceWorkletFrameMessage>) => {
+            const msg = event.data;
+            if (!msg || msg.type !== 'frame') return;
+            this.localMicLevel = msg.level;
+            this.localTransmitting = msg.transmitting;
+            this.onLocalSpeechState?.(msg.transmitting, msg.level);
+            if (msg.transmitting && msg.packetBuffer && this.onSendVoicePacket) {
+              this.onSendVoicePacket(new Uint8Array(msg.packetBuffer));
+            }
+          };
+
+          this.micSource.connect(worklet);
+          worklet.connect(this.silentZeroGain);
+          this.silentZeroGain.connect(ctx.destination);
+          return true;
+        } catch {
+          if (this.workletNode) {
+            this.workletNode.disconnect();
+            this.workletNode = null;
+          }
+          // Fall through cleanly to ScriptProcessorNode fallback below
+        }
+      }
+
+      // Fallback for older runtimes or test environments without AudioWorklet
+      this.scriptProcessor = ctx.createScriptProcessor(1024, 1, 1);
 
       const inputRate = ctx.sampleRate;
       const ratio = inputRate / VOICE_SAMPLE_RATE;
@@ -323,6 +404,12 @@ export class VoiceChat {
 
   public stopMicrophone(): void {
     this.microphoneGeneration++;
+    if (this.workletNode) {
+      this.workletNode.port.onmessage = null;
+      this.workletNode.port.close();
+      this.workletNode.disconnect();
+      this.workletNode = null;
+    }
     if (this.scriptProcessor) {
       this.scriptProcessor.disconnect();
       this.scriptProcessor.onaudioprocess = null;

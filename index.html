@@ -66,7 +66,7 @@
     <!-- Start / Pause / Co-op / Sound Catalog Overlay -->
     <div id="menu-overlay" class="menu-overlay">
       <div class="menu-panel wide">
-        <div class="eyebrow">ЛИМИНАЛЬНЫЙ АРХИВ · 1.0 БЕТА</div>
+        <div class="eyebrow">ЛИМИНАЛЬНЫЙ АРХИВ · 1.1</div>
         <h1 class="title">БИБЛИОТЕКА СНОВ</h1>
 
         <div class="menu-tabs">
@@ -83,7 +83,17 @@
             Прыгайте по карнизам, бегите по стенам или исследуйте архив вчетвером с пространственным эхо-голосом.
           </p>
 
-          <button id="btn-enter" class="primary-btn">ОДИНОЧНАЯ ИГРА</button>
+          <div id="archive-loading-box" class="archive-loading-box" role="status" aria-live="polite">
+            <div class="archive-loading-head">
+              <span id="archive-loading-label">Подготовка текстур архива...</span>
+              <span id="archive-loading-pct">0%</span>
+            </div>
+            <div class="archive-loading-track">
+              <div id="archive-loading-fill" class="archive-loading-fill"></div>
+            </div>
+          </div>
+
+          <button id="btn-enter" class="primary-btn" disabled>ПОДГОТОВКА АРХИВА...</button>
 
           <div class="controls-grid">
             <div class="ctrl-row"><kbd>W A S D</kbd><span>Движение</span></div>

@@ -476,6 +476,45 @@ body,
   transform: scale(0.99);
 }
 
+.primary-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+  filter: saturate(0.45);
+}
+
+.archive-loading-box {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  background: rgba(16, 12, 8, 0.72);
+  border: 1px solid rgba(176, 144, 96, 0.34);
+  font-family: system-ui, -apple-system, sans-serif;
+}
+
+.archive-loading-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 7px;
+  font-size: 11.5px;
+  letter-spacing: 0.06em;
+  color: rgba(224, 206, 176, 0.9);
+}
+
+.archive-loading-track {
+  width: 100%;
+  height: 5px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.archive-loading-fill {
+  width: 0%;
+  height: 100%;
+  background: linear-gradient(90deg, #8f7248 0%, #d4b583 100%);
+  transition: width 0.16s ease-out;
+}
+
 .controls-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;

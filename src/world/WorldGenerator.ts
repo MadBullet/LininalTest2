@@ -1,14 +1,8 @@
 import * as THREE from 'three';
-import { fbm2D, hash2i, hash3i } from '../utils/noise';
+import { hash2i } from '../utils/noise';
 import { LibraryTextureSet } from '../graphics/ProceduralTextures';
 import { SurfaceMaterial } from '../audio/AudioEngine';
-import {
-  PLAQUE_LORE_ENTRIES,
-  INTRO_LORE_INDEX,
-  ANCIENT_LORE_RANGE,
-  ANOMALY_LORE_RANGE,
-  PRECIPICE_LORE_INDEX,
-} from './PlaqueLore';
+import { PLAQUE_LORE_ENTRIES } from './PlaqueLore';
 import { FallingShelfPhysics, FallingShelfSnapshot, StaticBox } from './FallingShelfPhysics';
 import { CollapseArea, CollapseEvent, COLLAPSE_AREA_RADIUS, COLLAPSE_WARNING_SECONDS, COLLAPSE_BLOCK_SECONDS } from './MajorCollapse';
 import { architectureCell, itemFloorHeight, CELL_PITCH } from './BlockArchitecture';
@@ -16,32 +10,50 @@ import type { EyeTrialStage } from './EyeTrialStage';
 import { isRecordShelf, type RecordSite } from './RecordPlayerDirector';
 import { isEchoShelf, type EchoSite } from './EchoShelfDirector';
 import { isYellowShelf } from './YellowAnomaly';
+import {
+  buildChunkData,
+  CHUNK_CELLS,
+  computeDesolationFactorAtWorldPos,
+  getArchitectureBandAtY,
+  getTierSectorOffsetsForWorld,
+  getTierSeedForWorld,
+  GRID_PITCH,
+  TIER_STRIDE,
+  type AABBCollider,
+  type AnomalyChamberInstance,
+  type ChunkBuildParams,
+  type ChunkData,
+  type LampInstance,
+  type PlaqueInstance,
+} from './ChunkBuilder';
+import { ChunkWorkerPool } from './ChunkWorkerPool';
 
-export const GRID_PITCH = CELL_PITCH;
+export {
+  GRID_PITCH,
+  TIER_STRIDE,
+  getArchitectureBandAtY,
+  type AABBCollider,
+  type AnomalyChamberInstance,
+  type LampInstance,
+  type PlaqueInstance,
+};
+
 export const SHELF_WIDTH = 1.10;      // Walkable width of bookshelf roof
 export const GAP_WIDTH = 1.00;        // Exact 1.00m chasm between shelves
 export const CEILING_Y = 16.8;        // Spacious raised coffered ceiling
-export const TIER_STRIDE = 30.0;      // Vertical distance between infinite stacked tiers (...-2, -1, 0, +1, +2...)
 export const TIER_BOTTOM_OFFSET = -13.2; // Meets lower tier's ceiling: t*30 - 13.2 === (t-1)*30 + 16.8!
 export const UPPER_TIER_BOTTOM_Y = TIER_BOTTOM_OFFSET;
 export const ABYSS_DEPTH = 38.0;
 
-const CHUNK_CELLS = 8;                // 16.8m x 16.8m per chunk
 export const MIN_RENDER_DISTANCE = 2;
 export const MAX_RENDER_DISTANCE = 6;
 export const DEFAULT_RENDER_DISTANCE = 4;
-const MAX_CHUNKS_PER_FRAME = 3;       // Minecraft-style budgeted radial streaming (zero hitching!)
+const MAX_CHUNKS_PER_FRAME = 3;       // Minecraft-style budgeted radial streaming fallback
 const STREAM_FRAME_BUDGET_MS = 5.5;
 const REBUILD_THROTTLE_MS = 85;
 
 export function getTierIndexAtY(y: number): number {
   return Math.floor((y - TIER_BOTTOM_OFFSET) / TIER_STRIDE);
-}
-
-/** Band owning the stacked architecture at a given height. This differs from
- * the legacy nearest-base tier used for floor-bound events and entrance logic. */
-export function getArchitectureBandAtY(y: number): number {
-  return Math.floor(y / TIER_STRIDE);
 }
 
 export function getTierBaseY(tier: number): number {
@@ -77,29 +89,6 @@ export const SECTOR_NAMES_RU: Record<SectorKind, string> = {
   precipice: 'ОБРЫВ АРХИВА',
 };
 
-export interface AABBCollider {
-  minX: number;
-  maxX: number;
-  minZ: number;
-  maxZ: number;
-  minY: number;
-  topY: number;
-  surface: SurfaceMaterial;
-  cellKey?: string;
-  canTip?: boolean;
-  tipDirX?: number;
-  tipDirZ?: number;
-  isConcrete?: boolean;
-  tipRisk?: number;
-  slidePushX?: number;
-  slidePushZ?: number;
-  dynamicShelf?: boolean;
-  /** Visible railing member, with a matching physical box. */
-  railing?: boolean;
-  arch?: boolean;
-  bridgePlank?: boolean;
-}
-
 export interface SharedShelfState {
   key: string;
   timer: number;
@@ -107,115 +96,11 @@ export interface SharedShelfState {
   physics: FallingShelfSnapshot;
 }
 
-export interface LampInstance {
-  x: number;
-  y: number;
-  z: number;
-  intensity: number;
-  unstable: boolean;
-  phase: number;
-  coldConcrete?: boolean;
-}
-
-export interface PlaqueInstance {
-  noteId: string;
-  loreIdx: number;
-  x: number;
-  y: number;
-  z: number;
-  rotY: number;
-  variant: number;
-  codeText: string;
-  subText: string;
-}
-
-export interface AnomalyChamberInstance {
-  id: string;
-  cx: number;
-  cy: number;
-  cz: number;
-  roofY: number;
-  kind: 'vortex' | 'upward_ash' | 'sanctum';
-  isConcrete: boolean;
-  phase: number;
-}
-
 export interface AcousticEnvironmentSample {
   /** 0 = wooden archive, 1 = stark reflective brutalist concrete hall */
   concreteReflectivity: number;
   /** 0 = open high gallery/chasm, 1 = tight enclosed corridor between tall stacks */
   enclosure: number;
-}
-
-interface ShelfBoxSpec {
-  cellKey?: string;
-  slab?: boolean;
-  structuralCore?: boolean;
-  x: number;
-  y: number;
-  z: number;
-  sx: number;
-  sy: number;
-  sz: number;
-  topY: number;
-  tiltX: number;
-  tiltZ: number;
-  seedU: number;
-  tint: number;
-  hasCornice: boolean;
-  isConcrete: boolean;
-}
-
-interface ChunkData {
-  cx: number;
-  cz: number;
-  tier: number;
-  key: string;
-  colliders: AABBCollider[];
-  shelfBoxes: ShelfBoxSpec[];
-  bridgeParts: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number }>;
-  bridgeSupports: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number; rotX?: number; rotZ?: number }>;
-  anomalyChambers: AnomalyChamberInstance[];
-  sandDrifts: Array<{
-    x: number;
-    y: number;
-    z: number;
-    sx: number;
-    sy: number;
-    sz: number;
-    rotY: number;
-  }>;
-  sandStreams: Array<{
-    x: number;
-    y: number;
-    z: number;
-    width: number;
-    height: number;
-    rotY: number;
-    phase: number;
-  }>;
-  rootTendrils: Array<{
-    x: number;
-    y: number;
-    z: number;
-    len: number;
-    thick: number;
-    rotX: number;
-    rotY: number;
-    rotZ: number;
-  }>;
-  lamps: LampInstance[];
-  bookStacks: Array<{
-    x: number;
-    y: number;
-    z: number;
-    rotY: number;
-    rotZ: number;
-    scale: number;
-    colorIdx: number;
-  }>;
-  pages: Array<{ x: number; y: number; z: number; rotY: number }>;
-  plaques: PlaqueInstance[];
 }
 
 const PLAQUE_INSCRIPTIONS = PLAQUE_LORE_ENTRIES;
@@ -238,6 +123,8 @@ export class WorldGenerator {
   private renderDistanceChunks = DEFAULT_RENDER_DISTANCE;
   private pendingChunkQueue: Array<{ key: string; cx: number; cz: number; tier: number; distSq: number }> = [];
   private pendingChunkSet = new Set<string>();
+  private chunkPool = new ChunkWorkerPool();
+  private lastPoolAvailable = this.chunkPool.isAvailable();
   private instanceBuffersDirty = false;
   private lastInstanceRebuildMs = 0;
   private lastStreamTickMs = -1000;
@@ -391,7 +278,25 @@ export class WorldGenerator {
   }
 
   public getPendingChunkCount(): number {
-    return this.pendingChunkQueue.length;
+    return this.pendingChunkQueue.length + this.chunkPool.getPendingCount();
+  }
+
+  public getChunkWorkerCount(): number {
+    return this.chunkPool.getWorkerCount();
+  }
+
+  public dispose(): void {
+    this.chunkPool.dispose();
+  }
+
+  private getChunkBuildParams(): ChunkBuildParams {
+    return {
+      worldSeed: this.worldSeed,
+      sectorOffsetX: this.sectorOffsetX,
+      sectorOffsetZ: this.sectorOffsetZ,
+      isAlternateAbyssRealm: this.isAlternateAbyssRealm,
+      plaqueVariantCount: Math.max(1, this.textures.plaqueMaps.length),
+    };
   }
 
   /** Adjusts circular chunk render distance (2–6 chunks) and aligns distance fog uniformly. */
@@ -448,65 +353,8 @@ export class WorldGenerator {
     return this.isAlternateAbyssRealm;
   }
 
-  /**
-   * Computes smooth domain-warped `[0..1]` Concrete Desolation biome factor at grid `(sgx, sgz)`!
-   *  - `0.00 .. 0.22`: Pure Wooden Dream Archive
-   *  - `0.22 .. 0.78`: Intertwined Frontier (`ПЕРЕПЛЕТЁННЫЙ РУБЕЖ`) — wood & cracked concrete interweaving with gnarled root-bridges!
-   *  - `0.78 .. 1.00`: Full Concrete Desolation (`ЗОНА ОПУСТЕНИЯ`) — cracked brutalist concrete, sand drifts, and rotting sand-books!
-   */
-  private computeDesolationFactor(
-    sgx: number,
-    sgz: number,
-    rawGX: number,
-    rawGZ: number,
-    tierSeed: number,
-    protectEntrance: boolean
-  ): number {
-    // Keep the immediate Entrance Stone Balcony warm & wooden, while letting an intertwined frontier begin ~56m out!
-    let entranceMask = 1.0;
-    if (protectEntrance && !this.isAlternateAbyssRealm) {
-      const distFromBalcony = Math.hypot(rawGX, rawGZ - 1);
-      entranceMask = THREE.MathUtils.smoothstep(distFromBalcony, 16.0, 28.0);
-      if (entranceMask <= 0.001) return 0.0;
-    }
-
-    // Organic domain-warped fbm tendrils so the two biomes visibly intertwine like roots & fractures!
-    const warpX = (fbm2D(sgx * 0.048 + 31.7, sgz * 0.048 - 19.3, tierSeed + 2203, 2) - 0.5) * 18.5;
-    const warpZ = (fbm2D(sgx * 0.048 - 47.1, sgz * 0.048 + 23.9, tierSeed + 2503, 2) - 0.5) * 18.5;
-    const wx = sgx + warpX;
-    const wz = sgz + warpZ;
-
-    const macro = fbm2D(wx * 0.0155 - 12.4, wz * 0.0155 + 8.6, tierSeed + 3109, 3);
-    const veins = fbm2D(wx * 0.068 + 5.2, wz * 0.068 - 9.1, tierSeed + 3517, 2);
-
-    // Guarantee a discoverable Desolation region diagonally forward-left/right (~65..120m from balcony) on Tier 0!
-    let frontierBoost = 0.0;
-    if (protectEntrance && !this.isAlternateAbyssRealm) {
-      const pocketDist = Math.hypot(rawGX + 26, rawGZ + 28);
-      frontierBoost = (1.0 - THREE.MathUtils.smoothstep(pocketDist, 14.0, 34.0)) * 0.34;
-    }
-
-    const combined = macro * 0.82 + veins * 0.24 + frontierBoost;
-    const rawFactor = THREE.MathUtils.smoothstep(combined, 0.48, 0.67);
-    return rawFactor * entranceMask;
-  }
-
   public getDesolationFactorAtWorldPos(wx: number, wy: number, wz: number): number {
-    // Geometry and biome lighting must use the same 30m bands. The older
-    // nearest-base tier switches at +16.8m and selected a different biome
-    // halfway through a six-level architectural band.
-    const tier = getArchitectureBandAtY(wy);
-    const gx = Math.round(wx / GRID_PITCH);
-    const gz = Math.round(wz / GRID_PITCH);
-    const [offX, offZ] = this.getTierSectorOffsets(tier);
-    return this.computeDesolationFactor(
-      gx + offX,
-      gz + offZ,
-      gx,
-      gz,
-      this.getTierSeed(tier),
-      tier === 0
-    );
+    return computeDesolationFactorAtWorldPos(wx, wy, wz, this.getChunkBuildParams());
   }
 
   /**
@@ -606,11 +454,11 @@ export class WorldGenerator {
   }
 
   private getTierSeed(tier: number): number {
-    return this.worldSeed + tier * 49157;
+    return getTierSeedForWorld(this.worldSeed, tier);
   }
 
   private getTierSectorOffsets(tier: number): [number, number] {
-    return [this.sectorOffsetX + tier * 117, this.sectorOffsetZ - tier * 89];
+    return getTierSectorOffsetsForWorld(this.sectorOffsetX, this.sectorOffsetZ, tier);
   }
 
   public isPointInCeilingHole(wx: number, wz: number, tier: number): boolean {
@@ -701,6 +549,7 @@ export class WorldGenerator {
     this.chunks.clear();
     this.pendingChunkQueue.length = 0;
     this.pendingChunkSet.clear();
+    this.chunkPool.resetGeneration();
     this.instanceBuffersDirty = false;
     this.lastCenterChunkX = 999999;
     this.lastCenterChunkZ = 999999;
@@ -1514,434 +1363,8 @@ export class WorldGenerator {
     }
   }
 
-  /** Rasterize a cell of the 3D feature plan into its owning stream chunk. */
-  private appendArchitectureCell(chunk: ChunkData, gx: number, gz: number, tier: number): void {
-    const plan=architectureCell(gx,gz,tier,this.worldSeed),wx=gx*GRID_PITCH,wz=gz*GRID_PITCH,base=tier*TIER_STRIDE;
-    const desol=this.getDesolationFactorAtWorldPos(wx,base,wz);
-    const concrete=desol>0.55;
-    const key=`${tier}:${gx}:${gz}`,half=GRID_PITCH/2;
-    const rand=(salt:number)=>hash3i(gx,tier,gz,this.worldSeed+Math.round(salt));
-    const addSlab=(x:number,z:number,sx:number,sz:number,top:number,thickness:number,cellKey?:string,stone=false)=>{
-      const materialConcrete=concrete||stone;
-      chunk.shelfBoxes.push({slab:true,cellKey,x,y:top-thickness/2,z,sx,sy:thickness,sz,topY:top,
-        tiltX:0,tiltZ:0,seedU:0,tint:.9,hasCornice:false,isConcrete:materialConcrete});
-      chunk.colliders.push({minX:x-sx/2,maxX:x+sx/2,minZ:z-sz/2,maxZ:z+sz/2,
-        minY:top-thickness,topY:top,surface:materialConcrete?'concrete':'wood',cellKey,canTip:false,isConcrete:materialConcrete});
-    };
-    const rail=(x:number,y:number,z:number,sx:number,sy:number,sz:number)=>{
-      chunk.bridgeSupports.push({x,y,z,sx,sy,sz});
-      chunk.colliders.push({minX:x-sx/2,maxX:x+sx/2,minZ:z-sz/2,maxZ:z+sz/2,minY:y-sy/2,topY:y+sy/2,
-        surface:'wood',canTip:false,railing:true});
-    };
-    // Sturdy climbable stack of books with a physical collider (0.46..0.60m high)
-    // specifically usable for upward (Space) and forward (E) springboard vaults!
-    const addBookStep=(bx:number,top:number,bz:number,layers:number,saltBase:number,ancient=false)=>{
-      const stepH=layers*0.072+0.03;
-      for(let i=0;i<layers;i++){
-        const jitX=(rand(saltBase+i*13)-.5)*0.045;
-        const jitZ=(rand(saltBase+i*17+5)-.5)*0.045;
-        const col=concrete?6+(i%2):ancient?(i%2===0?8:9):Math.floor(rand(saltBase+i*23)*6);
-        chunk.bookStacks.push({
-          x:bx+jitX,y:top+0.036+i*0.072,z:bz+jitZ,
-          rotY:rand(saltBase+i*29)*Math.PI,rotZ:0,
-          scale:1.42+(layers-i)*0.035,colorIdx:col,
-        });
-      }
-      // Small flanking base stack for natural, grounded visual weight
-      const sideAng=rand(saltBase+91)*Math.PI*2;
-      for(let j=0;j<2;j++){
-        const col=concrete?7:ancient?9:Math.floor(rand(saltBase+97+j*7)*6);
-        chunk.bookStacks.push({
-          x:bx+Math.cos(sideAng)*0.34,y:top+0.036+j*0.072,z:bz+Math.sin(sideAng)*0.34,
-          rotY:sideAng+j*0.25,rotZ:0,scale:0.95,colorIdx:col,
-        });
-      }
-      chunk.colliders.push({
-        minX:bx-0.36,maxX:bx+0.36,minZ:bz-0.36,maxZ:bz+0.36,
-        minY:top,topY:top+stepH,surface:'wood',canTip:false,
-      });
-    };
-    const addReadingTable=(tx:number,top:number,tz:number,saltBase:number,ancient=false)=>{
-      const tw=ancient?1.62:1.45,td=ancient?1.12:1.05;
-      addSlab(tx,tz,tw,td,top+.85,.12);
-      const lx=tw/2-0.18,lz=td/2-0.16;
-      for(const dx of [-lx,lx])for(const dz of [-lz,lz]){
-        chunk.bridgeSupports.push({x:tx+dx,y:top+.36,z:tz+dz,sx:.10,sy:.72,sz:.10});
-        chunk.colliders.push({minX:tx+dx-.05,maxX:tx+dx+.05,minZ:tz+dz-.05,maxZ:tz+dz+.05,minY:top,topY:top+.72,surface:'wood'});
-      }
-      const stackCount=ancient?6:4;
-      for(let i=0;i<stackCount;i++){
-        const col=concrete?6:ancient?(i%2===0?8:9):Math.floor(rand(saltBase+19+i)*6);
-        chunk.bookStacks.push({x:tx-.28,y:top+.89+i*.074,z:tz+(ancient?-.12:0),rotY:rand(saltBase+31+i)*.5,rotZ:0,scale:ancient?1.12:.92,colorIdx:col});
-      }
-      if(ancient){
-        for(let i=0;i<3;i++)chunk.bookStacks.push({x:tx+.22,y:top+.89+i*.074,z:tz+.22,rotY:rand(saltBase+43+i)*.8,rotZ:0,scale:1.04,colorIdx:i%2===0?9:8});
-        for(let i=0;i<3;i++)chunk.pages.push({x:tx+(rand(saltBase+59+i)-.5)*1.2,y:top+.862,z:tz+(rand(saltBase+67+i)-.5)*.8,rotY:rand(saltBase+71+i)*Math.PI*2});
-      }
-      chunk.lamps.push({x:tx+.38,y:top+.85,z:tz-(ancient?.14:0),intensity:concrete?4.2:ancient?5.8:5.0,unstable:false,phase:rand(saltBase+83)*20,coldConcrete:concrete});
-    };
-    const itemY=(isYellowShelf(key,this.worldSeed)||isRecordShelf(key,this.worldSeed))
-      ? itemFloorHeight(gx,gz,tier,this.worldSeed) : undefined;
-    for(const d of plan.decks) {
-      const top=base+d.y,salt=Math.round(d.y*4);
-      const free=!plan.shelves.some(s=>s.y<=d.y+.01&&s.y+s.height>d.y+.01);
-      const hasFlightHere=plan.flights.some(f=>Math.abs(f.y-d.y)<.001||Math.abs(f.y+f.rise-d.y)<.001);
-      const hasRoomHere=plan.rooms.some(r=>Math.abs(r.y-d.y)<.001);
-      const hasDoorHere=plan.rooms.some(r=>r.role==='door'&&Math.abs(r.y-d.y)<.001);
-      const canRailDeck=!d.bridge&&!plan.spawn&&!hasFlightHere&&free;
-
-      // Determine exposed edges & line-coherent railings BEFORE chipping so
-      // railed platform sides stay perfectly straight and aligned end-to-end!
-      const exposedEdges:Array<{dx:number;dz:number;wantsRail:boolean;isCliffFace:boolean}>=[];
-      let adjWallDir:[number,number]|null=null;
-      let hasAdjBridge=false;
-      let hasAdjFlight=false;
-      if(!d.bridge){
-        for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]] as const) {
-          const n=architectureCell(gx+dx,gz+dz,tier,this.worldSeed);
-          if(n.decks.some(q=>q.bridge&&Math.abs(q.y-d.y)<.001))hasAdjBridge=true;
-          const adjFlightAtLevel=n.flights.some(f=>Math.abs(f.y-d.y)<.001||Math.abs(f.y+f.rise-d.y)<.001);
-          if(adjFlightAtLevel)hasAdjFlight=true;
-          if(n.shelves.some(s=>s.y<=d.y+.5&&s.y+s.height>d.y+1.8))adjWallDir=[dx,dz];
-          if(n.decks.some(q=>Math.abs(q.y-d.y)<.001)||adjFlightAtLevel)continue;
-          const isCliffFace=d.special==='precipice'&&Boolean(d.cliffAxis&&d.cliffSide&&
-            ((d.cliffAxis==='x'&&dx===d.cliffSide)||(d.cliffAxis==='z'&&dz===d.cliffSide)));
-          let wantsRail=false;
-          if(canRailDeck&&!isCliffFace&&!hasDoorHere){
-            // Coherent 4-cell runs along the same edge line instead of jagged per-cell coin flips.
-            const runIdx=Math.floor((dx?gz:gx)/4);
-            const lineRoll=dx
-              ? hash3i(gx*5+dx,tier*127+salt,runIdx,this.worldSeed+5211)
-              : hash3i(runIdx,tier*127+salt,gz*5+dz,this.worldSeed+5211);
-            wantsRail=lineRoll>0.38;
-          }
-          exposedEdges.push({dx,dz,wantsRail,isCliffFace});
-        }
-      }
-
-      let sx=GRID_PITCH,sz=GRID_PITCH,x=wx,z=wz;
-      if(d.bridge){
-        const span=GRID_PITCH-(d.brokenEdge?0.4:0);
-        if(d.axis==='x'){sx=span;sz=1.76;x-=d.brokenEdge*.2;}else{sz=span;sx=1.76;z-=d.brokenEdge*.2;}
-      } else if(!plan.spawn&&!hasRoomHere&&free&&!hasFlightHere) {
-        for(const edge of exposedEdges) {
-          // Never chip edges that carry an aligned railing! Only weather open unrailed edges.
-          if(edge.wantsRail)continue;
-          const roll=hash3i(gx*7+edge.dx,tier*127+salt,gz*7+edge.dz,this.worldSeed+5369);
-          const chip=edge.isCliffFace
-            ? (roll>.20?.16+Math.floor(roll*4)*.12:0)
-            : (roll>.45?.12+Math.floor(roll*3)*.11:0);
-          if(edge.dx){sx-=chip;x-=edge.dx*chip/2;}else{sz-=chip;z-=edge.dz*chip/2;}
-        }
-      }
-      if(!d.bridge)addSlab(x,z,sx,sz,top,.42,itemY!==undefined&&Math.abs(itemY-d.y)<.001?key:undefined);
-      else {
-        if(d.style==='masonry')addSlab(x,z,sx,sz,top,.32,undefined,true);
-        else for(let n=0;n<5;n++) {
-          const offset=(n-2)*(d.axis==='x'?sx:sz)/5,px=x+(d.axis==='x'?offset:0),pz=z+(d.axis==='z'?offset:0);
-          const psx=d.axis==='x'?sx/5-.025:sx,psz=d.axis==='z'?sz/5-.025:sz;
-          chunk.bridgeParts.push({x:px,y:top-.045,z:pz,sx:psx,sy:.09,sz:psz});
-          chunk.colliders.push({minX:px-psx/2,maxX:px+psx/2,minZ:pz-psz/2,maxZ:pz+psz/2,
-            minY:top-.09,topY:top,surface:'wood',canTip:false,bridgePlank:true});
-        }
-        for(const side of [-1,1]) {
-          if(d.style==='rope') {
-            // Aligned with platform balustrade height (top + 0.94 handrail, top + 0.48 mid rail, flush posts).
-            const rx=x+(d.axis==='z'?side*.80:0),rz=z+(d.axis==='x'?side*.80:0);
-            rail(rx,top+.94,rz,d.axis==='x'?sx:.06,.06,d.axis==='z'?sz:.06);
-            rail(rx,top+.48,rz,d.axis==='x'?sx:.045,.045,d.axis==='z'?sz:.045);
-            if((d.spanIndex??0)%2===0)rail(rx,top+.47,rz,.08,.94,.08);
-          }
-          chunk.bridgeSupports.push({x:x+(d.axis==='z'?side*.70:0),y:top-.18,z:z+(d.axis==='x'?side*.70:0),
-            sx:d.axis==='x'?sx:.10,sy:.16,sz:d.axis==='z'?sz:.10});
-          chunk.bridgeSupports.push({x:x+(d.axis==='z'?side*.70:0),y:top-.50,z:z+(d.axis==='x'?side*.70:0),
-            sx:d.axis==='x'?sx*.86:.08,sy:.09,sz:d.axis==='z'?sz*.86:.08,
-            rotX:d.axis==='z'?.26:0,rotZ:d.axis==='x'?.26:0});
-        }
-      }
-      if(d.bridge && d.style==='masonry' && d.spanIndex!==undefined && d.spanLength && d.spanDirection) {
-        // Each chunk owns one chord of the arch below the real stone deck.
-        const u=d.spanIndex-1,v=d.spanIndex,len=d.spanLength,dir=d.spanDirection,thick=.16;
-        const y1=top-1.9+1.5*Math.sin(Math.PI*u/len),y2=top-1.9+1.5*Math.sin(Math.PI*v/len);
-        const angle=Math.atan2(y2-y1,GRID_PITCH)*dir,length=Math.hypot(GRID_PITCH,y2-y1);
-        const span=Math.abs(Math.cos(angle))*length+Math.abs(Math.sin(angle))*thick,high=Math.abs(Math.sin(angle))*length+Math.abs(Math.cos(angle))*thick;
-        for(const side of [-1,1]){
-          const px=wx+(d.axis==='x'?dir*GRID_PITCH/2:side*.7),pz=wz+(d.axis==='z'?dir*GRID_PITCH/2:side*.7),py=(y1+y2)/2;
-          chunk.bridgeSupports.push({x:px,y:py,z:pz,sx:d.axis==='x'?length:thick,sy:thick,sz:d.axis==='z'?length:thick,
-            rotX:d.axis==='z'?-angle:0,rotZ:d.axis==='x'?angle:0});
-          chunk.colliders.push({minX:px-(d.axis==='x'?span:thick)/2,maxX:px+(d.axis==='x'?span:thick)/2,
-            minZ:pz-(d.axis==='z'?span:thick)/2,maxZ:pz+(d.axis==='z'?span:thick)/2,minY:py-high/2,topY:py+high/2,surface:'concrete',arch:true});
-        }
-      }
-
-      // Build straight, flush, aligned platform railings (top rail + mid rail + flush joint posts)
-      // and dramatic protruding broken cliff beams on precipice edges!
-      let hasCliffEdgeHere=false;
-      for(const edge of exposedEdges) {
-        if(edge.wantsRail){
-          const full=edge.dx?sz:sx;
-          const ex=x+edge.dx*(sx/2-.045),ez=z+edge.dz*(sz/2-.045);
-          rail(ex,top+.94,ez,edge.dx?.06:full,.06,edge.dz?.06:full);
-          rail(ex,top+.48,ez,edge.dx?.045:full,.045,edge.dz?.045:full);
-          for(const side of [-1,1]){
-            rail(ex+(edge.dz?side*(full/2-.045):0),top+.47,ez+(edge.dx?side*(full/2-.045):0),.08,.94,.08);
-          }
-        } else if(edge.isCliffFace) {
-          hasCliffEdgeHere=true;
-          // Dramatic precipice overhang: snapped timber planks & tilted steel girders jutting into the void!
-          const beamRoll=hash3i(gx*11+edge.dx,tier*73+salt,gz*11+edge.dz,this.worldSeed+7411);
-          const jut=0.55+beamRoll*0.55;
-          const bx=x+edge.dx*(sx/2+jut*0.35),bz=z+edge.dz*(sz/2+jut*0.35);
-          chunk.bridgeSupports.push({
-            x:bx,y:top-0.22-beamRoll*0.10,z:bz,
-            sx:edge.dx?jut:.12,sy:.10,sz:edge.dz?jut:.12,
-            rotX:edge.dz?edge.dz*0.18:0,rotZ:edge.dx?-edge.dx*0.18:0,
-          });
-          if(beamRoll>.42){
-            chunk.bridgeParts.push({
-              x:x+edge.dx*(sx/2+0.26),y:top-.04,z:z+edge.dz*(sz/2+0.26),
-              sx:edge.dx?0.78:0.32,sy:.07,sz:edge.dz?0.78:0.32,
-            });
-          }
-        }
-        // Gnarled creeping roots along exposed edges in the Intertwined Frontier!
-        if(desol>=0.24&&desol<=0.76&&rand(5953+salt+edge.dx*3+edge.dz*7)>.78){
-          const rx=x+edge.dx*(sx/2),rz=z+edge.dz*(sz/2);
-          chunk.rootTendrils.push({
-            x:rx,y:top-0.35,z:rz,
-            len:1.2+rand(5963+salt)*1.4,thick:0.06+rand(5971+salt)*0.05,
-            rotX:(rand(5981+salt)-.5)*0.7,rotY:rand(5987+salt)*Math.PI,rotZ:(rand(5993+salt)-.5)*0.7,
-          });
-        }
-      }
-
-      // Welcoming starter springboard book stack off to the left of the entrance
-      // terrace (clear of the central spawn lanes) so players can try Space/E vaults right away.
-      if(plan.spawn&&!d.bridge&&tier===0&&gx===-2&&gz===-2&&Math.abs(d.y)<.001&&!this.isAlternateAbyssRealm){
-        addBookStep(wx,top,wz,7,5699,true);
-      }
-
-      // Climbable springboard book stacks placed strategically for upward (Space) & forward (E) vaults!
-      let placedFloorProp=false;
-      const safeForProp=!d.bridge&&free&&!plan.spawn&&!hasFlightHere&&!hasAdjFlight&&!hasDoorHere&&itemY===undefined&&!plan.rooms.some(r=>r.table&&Math.abs(r.y-d.y)<.001);
-      if(safeForProp){
-        const isAncient=d.special==='ancient_vault';
-        const isEntranceDemo=Boolean(d.entranceHall&&(hasAdjBridge||(adjWallDir&&rand(5701+salt)>.72)));
-        const nearWallSpot=Boolean(adjWallDir&&rand(5717+salt)>(isAncient?0.68:0.85));
-        const nearLeapSpot=Boolean((hasCliffEdgeHere||hasAdjBridge)&&rand(5723+salt)>0.64);
-        if(isEntranceDemo||nearWallSpot||nearLeapSpot){
-          const offX=adjWallDir?adjWallDir[0]*0.38:(rand(5731+salt)-.5)*0.45;
-          const offZ=adjWallDir?adjWallDir[1]*0.38:(rand(5737+salt)-.5)*0.45;
-          const layers=6+Math.floor(rand(5741+salt)*3);
-          addBookStep(wx+offX,top,wz+offZ,layers,5743+salt,isAncient);
-          placedFloorProp=true;
-        }
-      }
-
-      // Open-hall Ancient Vaults (large grand scriptorium halls) & occasional quiet reading desks!
-      if(safeForProp&&!placedFloorProp&&!hasRoomHere){
-        if(d.special==='ancient_vault'&&d.blockCenter){
-          addReadingTable(wx,top,wz,5801+salt,true);
-          const span=ANCIENT_LORE_RANGE[1]-ANCIENT_LORE_RANGE[0];
-          const loreIdx=ANCIENT_LORE_RANGE[0]+(Math.floor(rand(5813+salt)*span)%span);
-          const [codeText,subText]=PLAQUE_INSCRIPTIONS[loreIdx];
-          chunk.plaques.push({noteId:`${this.worldSeed}:${tier}:${gx}:${gz}:${salt}:av`,loreIdx,
-            x:wx+0.12,y:top+0.85,z:wz+0.26,rotY:rand(5821+salt)*Math.PI*2,variant:0,codeText,subText});
-          placedFloorProp=true;
-        } else if(d.special!=='anomaly_room'&&rand(5783+salt)>0.978){
-          addReadingTable(wx,top,wz,5791+salt,false);
-          placedFloorProp=true;
-        }
-      }
-
-      // Lamps: warm library beacons on walkways, cliff edges, ancient vaults, and quiet corners!
-      if(!d.bridge&&free&&!plan.spawn&&!placedFloorProp){
-        const lampThresh=hasCliffEdgeHere?0.80:d.special==='ancient_vault'?0.89:0.955;
-        if(rand(5231+salt)>lampThresh){
-          chunk.lamps.push({x:wx,y:top,z:wz,intensity:concrete?3.6:hasCliffEdgeHere?5.0:4.6,unstable:false,phase:rand(5239+salt)*20,coldConcrete:concrete});
-        }
-      }
-
-      // Lively decorative scattered books & parchment pages across the archive!
-      if(!d.bridge&&free&&!plan.spawn&&!placedFloorProp&&rand(5521+salt)>(d.special==='ancient_vault'?0.76:0.958)){
-        const isAncient=d.special==='ancient_vault';
-        const count=(isAncient?6:4)+Math.floor(rand(5527+salt)*5);
-        for(let i=0;i<count;i++){
-          const angle=rand(5531+i+salt)*Math.PI*2,radius=0.18+rand(5563+i+salt)*.68;
-          const col=concrete?6+(i%2):isAncient?(i%2===0?8:9):Math.floor(rand(5639+i)*6);
-          chunk.bookStacks.push({x:wx+Math.cos(angle)*radius,y:top+.04+(i%3)*.074,z:wz+Math.sin(angle)*radius,
-            rotY:rand(5591+i)*Math.PI,rotZ:0,scale:.85+rand(5617+i)*.52,colorIdx:col});
-        }
-        const pageCount=isAncient?4:2;
-        for(let i=0;i<pageCount;i++)chunk.pages.push({x:wx+(rand(5651+i)-.5)*1.6,y:top+.012,z:wz+(rand(5669+i)-.5)*1.6,rotY:rand(5683+i)*Math.PI*2});
-      }
-
-      // Sand only accumulates beneath a real overhead slab, never as a
-      // free-standing floor decoration. Both objects share a world position.
-      if(concrete&&!d.bridge&&free&&!plan.spawn&&rand(5279+salt)>.992){
-        const upper=plan.decks.filter(q=>!q.bridge&&q.y>d.y+3&&q.y<d.y+11).sort((a,b)=>a.y-b.y)[0];
-        if(upper){
-          const source=base+upper.y-.42;
-          chunk.sandStreams.push({x:wx,y:(top+source)/2,z:wz,width:.42,height:source-top,rotY:0,phase:rand(5281+salt)*10});
-          chunk.sandDrifts.push({x:wx,y:top-.02,z:wz,sx:.84,sy:.26,sz:.84,rotY:0});
-        }
-      }
-
-      // Lore plaques/notes — themed on precipices and scattered throughout halls
-      if(!d.bridge&&free&&!plan.spawn&&!placedFloorProp&&(hasCliffEdgeHere?rand(5261+salt)>.965:rand(5261+salt)>.995)){
-        const loreIdx=hasCliffEdgeHere
-          ? PRECIPICE_LORE_INDEX
-          : Math.floor(rand(5267+salt)*PLAQUE_INSCRIPTIONS.length)%PLAQUE_INSCRIPTIONS.length;
-        const [codeText,subText]=PLAQUE_INSCRIPTIONS[loreIdx];
-        chunk.plaques.push({noteId:`${this.worldSeed}:${tier}:${gx}:${gz}:${salt}`,loreIdx,x:wx,y:top,z:wz,
-          rotY:rand(5273+salt)*Math.PI*2,variant:concrete?2:loreIdx%this.textures.plaqueMaps.length,codeText,subText});
-      }
-    }
-    for(const room of plan.rooms) {
-      const top=base+room.y;
-      if(!plan.decks.some(d=>Math.abs(d.y-room.y)<.001))continue;
-      const roomSalt=Math.round(room.y*4);
-      if(room.role==='door') {
-        // Physical segmented lintel, in addition to the solid header above it.
-        const ux=room.axis==='x'?0:1,uz=room.axis==='x'?1:0,thick=.15,segments=6;
-        for(let i=0;i<segments;i++){
-          const a=Math.PI-i*Math.PI/segments,b=Math.PI-(i+1)*Math.PI/segments;
-          const p1=.98*Math.cos(a),p2=.98*Math.cos(b),y1=2.65+.88*Math.sin(a),y2=2.65+.88*Math.sin(b);
-          const du=p2-p1,dy=y2-y1,length=Math.hypot(du,dy),angle=Math.atan2(dy,du);
-          const px=wx+ux*(p1+p2)/2,pz=wz+uz*(p1+p2)/2,py=top+(y1+y2)/2;
-          const span=Math.abs(Math.cos(angle))*length+Math.abs(Math.sin(angle))*thick,high=Math.abs(Math.sin(angle))*length+Math.abs(Math.cos(angle))*thick;
-          chunk.bridgeSupports.push({x:px,y:py,z:pz,sx:ux?length:thick,sy:thick,sz:uz?length:thick,rotX:uz?-angle:0,rotZ:ux?angle:0});
-          chunk.colliders.push({minX:px-(ux?span:thick)/2,maxX:px+(ux?span:thick)/2,minZ:pz-(uz?span:thick)/2,maxZ:pz+(uz?span:thick)/2,minY:py-high/2,topY:py+high/2,surface:'wood',arch:true});
-        }
-      }
-      if(room.table && !plan.shelves.some(s=>s.y<=room.y+.01&&s.y+s.height>room.y+.01)){
-        const isAncient=room.special==='ancient_vault';
-        addReadingTable(wx,top,wz,5420+roomSalt,isAncient);
-        if(isAncient||room.special==='anomaly_room'){
-          const range=isAncient?ANCIENT_LORE_RANGE:ANOMALY_LORE_RANGE;
-          const span=Math.max(1,range[1]-range[0]);
-          const loreIdx=range[0]+(Math.floor(rand(5461+roomSalt)*span)%span);
-          const [codeText,subText]=PLAQUE_INSCRIPTIONS[loreIdx];
-          chunk.plaques.push({noteId:`${this.worldSeed}:${tier}:${gx}:${gz}:${roomSalt}:rm`,loreIdx,
-            x:wx+0.14,y:top+0.85,z:wz+0.24,rotY:rand(5471+roomSalt)*Math.PI*2,variant:concrete?2:0,codeText,subText});
-        }
-      }
-      // Anomaly Room centerpiece: orbiting levitating books, spatial heat-haze distortion & tilted floating debris!
-      if(room.special==='anomaly_room'&&room.center){
-        chunk.anomalyChambers.push({
-          id:`${tier}:${gx}:${gz}:${roomSalt}`,
-          cx:wx,cy:top,cz:wz,
-          roofY:top+(room.blockHeight??6.5),
-          kind:room.anomalyKind??'vortex',
-          isConcrete:concrete,
-          phase:rand(5903+roomSalt)*12,
-        });
-        // Eerie suspended / tilted wooden planks drifting above the anomaly room floor
-        for(let i=0;i<4;i++){
-          const ang=i*(Math.PI/2)+rand(5911+i+roomSalt)*0.7;
-          chunk.bridgeSupports.push({
-            x:wx+Math.cos(ang)*1.35,y:top+2.2+i*0.65,z:wz+Math.sin(ang)*1.35,
-            sx:0.75,sy:0.08,sz:0.24,
-            rotX:(rand(5923+i)-.5)*0.45,rotZ:(rand(5931+i)-.5)*0.45,
-          });
-        }
-        for(let i=0;i<5;i++){
-          chunk.pages.push({x:wx+(rand(5941+i)-.5)*1.8,y:top+.012,z:wz+(rand(5947+i)-.5)*1.8,rotY:rand(5951+i)*Math.PI*2});
-        }
-      }
-      // Ancient Forgotten Books Vault interior atmosphere: extra golden tomes & warm sanctuary light!
-      if(room.special==='ancient_vault'&&room.center&&!room.table&&!plan.shelves.some(s=>s.y<=room.y+.01&&s.y+s.height>room.y+.01)){
-        for(let i=0;i<7;i++){
-          const a=(i/7)*Math.PI*2+rand(5861+i)*0.4,r=0.55+(i%2)*0.28;
-          chunk.bookStacks.push({x:wx+Math.cos(a)*r,y:top+0.04+(i%3)*0.074,z:wz+Math.sin(a)*r,
-            rotY:a+0.4,rotZ:0,scale:1.15,colorIdx:i%2===0?8:9});
-        }
-        chunk.lamps.push({x:wx,y:top,z:wz,intensity:concrete?4.2:5.6,unstable:false,phase:rand(5879+roomSalt)*20,coldConcrete:concrete});
-      }
-    }
-    for(const shelf of plan.shelves) {
-      const bottom=base+shelf.y,top=bottom+shelf.height,cellKey=shelf.keyed?key:undefined;
-      const core=concrete && !!shelf.structural && (shelf.solid||rand(5867)>.46);
-      chunk.shelfBoxes.push({cellKey,slab:core,structuralCore:core,x:wx,y:(bottom+top)/2,z:wz,sx:GRID_PITCH,sy:shelf.height,sz:GRID_PITCH,
-        topY:top,tiltX:0,tiltZ:0,seedU:rand(5293)*5,tint:.9,hasCornice:!shelf.structural,isConcrete:concrete});
-      chunk.colliders.push({minX:wx-half,maxX:wx+half,minZ:wz-half,maxZ:wz+half,minY:bottom,topY:top,
-        surface:concrete?'concrete':'wood',cellKey,canTip:shelf.tip,tipDirX:0,tipDirZ:1,tipRisk:.08,isConcrete:concrete});
-      // Lamps attach to an actual accessible neighbouring floor at any height.
-      if(shelf.structural&&rand(5503+Math.round(shelf.y*4))>.91){
-        for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]]){
-          const n=architectureCell(gx+dx,gz+dz,tier,this.worldSeed);
-          const deck=n.decks.find(d=>!d.bridge&&base+d.y>=bottom&&base+d.y+2.4<top);
-          if(!deck||n.shelves.some(s=>s.y<deck.y+2.4&&s.y+s.height>deck.y+.1))continue;
-          const ly=base+deck.y+2.1,lx=wx+dx*(half+.18),lz=wz+dz*(half+.18);
-          chunk.lamps.push({x:lx,y:ly,z:lz,intensity:concrete?5.2:7,unstable:false,phase:rand(5519)*20,coldConcrete:concrete});
-          chunk.bridgeSupports.push({x:wx+dx*(half+.08),y:ly-.08,z:wz+dz*(half+.08),sx:dx?.35:.18,sy:.14,sz:dz?.35:.18});break;
-        }
-      }
-    }
-    for(const flight of plan.flights) {
-      if(flight.along===2){
-        const rise=flight.rise,run=6*CELL_PITCH,length=Math.hypot(run,rise),angle=Math.atan2(rise,run)*flight.direction;
-        for(const side of [-1,1])chunk.bridgeSupports.push({x:wx+(flight.axis==='x'?CELL_PITCH/2:side*.79),y:base+flight.y+rise/2-.22,
-          z:wz+(flight.axis==='z'?CELL_PITCH/2:side*.79),sx:flight.axis==='x'?length:.12,sy:.22,sz:flight.axis==='z'?length:.12,
-          rotX:flight.axis==='z'?-angle:0,rotZ:flight.axis==='x'?angle:0});
-      }
-      for(let n=0;n<3;n++){
-        const index=flight.direction===1?flight.along*3+n+1:(5-flight.along)*3+(2-n)+1;
-        if(flight.broken&&(index===flight.gapStart||index===flight.gapStart+1))continue;
-        const top=base+flight.y+index*flight.rise/18,offset=(n-1)*CELL_PITCH/3;
-        addSlab(wx+(flight.axis==='x'?offset:0),wz+(flight.axis==='z'?offset:0),
-          flight.axis==='x'?CELL_PITCH/3:1.78,flight.axis==='z'?CELL_PITCH/3:1.78,top,.18);
-      }
-    }
-  }
-
   private generateChunk(cx: number, cz: number, tier: number): ChunkData {
-    const chunk: ChunkData = {
-      cx,
-      cz,
-      tier,
-      key: `${cx},${cz},${tier}`,
-      colliders: [],
-      shelfBoxes: [],
-      bridgeParts: [],
-      bridgeSupports: [],
-      anomalyChambers: [],
-      sandDrifts: [],
-      sandStreams: [],
-      rootTendrils: [],
-      lamps: [],
-      bookStacks: [],
-      pages: [],
-      plaques: [],
-    };
-
-    // Place 1 welcoming readable & collectible Note right on the front edge of the Entrance Stone Balcony!
-    if (cx === 0 && cz === 0 && tier === 0 && !this.isAlternateAbyssRealm) {
-      const introLoreIdx = INTRO_LORE_INDEX; // «ЗАПИСКА СТРАННИКА №6 // ТИХИЙ ПРИВАЛ»
-      const [codeText, subText] = PLAQUE_INSCRIPTIONS[introLoreIdx];
-      chunk.plaques.push({
-        noteId: `${this.worldSeed}:balcony:intro`,
-        loreIdx: introLoreIdx,
-        x: 1.42,
-        y: 0.0,
-        z: 0.92,
-        rotY: -0.35,
-        variant: 0,
-        codeText,
-        subText,
-      });
-    }
-
-    const startGX = cx * CHUNK_CELLS;
-    const startGZ = cz * CHUNK_CELLS;
-
-    for (let lx = 0; lx < CHUNK_CELLS; lx++) {
-      for (let lz = 0; lz < CHUNK_CELLS; lz++) {
-        this.appendArchitectureCell(chunk, startGX + lx, startGZ + lz, tier);
-      }
-    }
-
-    return chunk;
+    return buildChunkData(cx, cz, tier, this.getChunkBuildParams());
   }
 
   public updateAroundPlayer(playerX: number, playerYOrZ: number, maybeZ?: number | boolean, maybeForce = false): void {
@@ -1964,8 +1387,13 @@ export class WorldGenerator {
     const cx = Math.floor(playerX / (CHUNK_CELLS * GRID_PITCH));
     const cz = Math.floor(playerZ / (CHUNK_CELLS * GRID_PITCH));
 
+    const poolAvailable = this.chunkPool.isAvailable();
+    const poolDroppedToFallback = this.lastPoolAvailable && !poolAvailable;
+    this.lastPoolAvailable = poolAvailable;
+
     const centerMoved =
       force ||
+      poolDroppedToFallback ||
       cx !== this.lastCenterChunkX ||
       cz !== this.lastCenterChunkZ ||
       centerTier !== this.lastCenterTier;
@@ -1979,6 +1407,7 @@ export class WorldGenerator {
 
     let coreChanged = false;
     let unloadedAny = false;
+    const useWorkerPool = !force && poolAvailable;
 
     if (centerMoved) {
       this.lastCenterChunkX = cx;
@@ -1986,6 +1415,12 @@ export class WorldGenerator {
       this.lastCenterTier = centerTier;
       this.pendingChunkQueue.length = 0;
       this.pendingChunkSet.clear();
+      if (useWorkerPool) {
+        this.chunkPool.pruneOutside(cx, cz, centerTier, unloadRadiusSq);
+      } else if (force) {
+        this.chunkPool.resetGeneration();
+      }
+      const buildParams = this.getChunkBuildParams();
 
       for (let dt = -1; dt <= 1; dt++) {
         const t = centerTier + dt;
@@ -2008,15 +1443,21 @@ export class WorldGenerator {
               coreChanged = true;
             } else {
               const priority = horizDistSq + dt * dt * 3.5;
-              this.pendingChunkQueue.push({ key, cx: ncx, cz: ncz, tier: t, distSq: priority });
-              this.pendingChunkSet.add(key);
+              if (useWorkerPool) {
+                this.chunkPool.enqueue(key, ncx, ncz, t, priority, buildParams);
+              } else {
+                this.pendingChunkQueue.push({ key, cx: ncx, cz: ncz, tier: t, distSq: priority });
+                this.pendingChunkSet.add(key);
+              }
             }
           }
         }
       }
 
-      // Minecraft-style radial nearest-first order from the player outward
-      if (this.pendingChunkQueue.length > 1) {
+      if (useWorkerPool) {
+        this.chunkPool.flush();
+      } else if (this.pendingChunkQueue.length > 1) {
+        // Minecraft-style radial nearest-first order from the player outward
         this.pendingChunkQueue.sort((a, b) => a.distSq - b.distSq);
       }
 
@@ -2038,7 +1479,11 @@ export class WorldGenerator {
           for (const key of collection) {
             const [tier, gx, gz] = key.split(':').map(Number);
             const chunkKey = `${Math.floor(gx / CHUNK_CELLS)},${Math.floor(gz / CHUNK_CELLS)},${tier}`;
-            if (!this.chunks.has(chunkKey) && !this.pendingChunkSet.has(chunkKey)) {
+            if (
+              !this.chunks.has(chunkKey) &&
+              !this.pendingChunkSet.has(chunkKey) &&
+              !this.chunkPool.hasKey(chunkKey)
+            ) {
               collection.delete(key);
             }
           }
@@ -2048,10 +1493,27 @@ export class WorldGenerator {
       }
     }
 
-    // Drain outer circular rings smoothly within a strict per-frame budget
-    // (at most once per animation frame so physics substeps never stall the frame!)
     const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
     let streamedAny = false;
+
+    // 1) Harvest outer circular chunks generated in parallel across CPU worker cores
+    if (!force && this.chunkPool.isAvailable()) {
+      const ready = this.chunkPool.drainCompleted(8);
+      for (let i = 0; i < ready.length; i++) {
+        const ch = ready[i];
+        if (this.chunks.has(ch.key)) continue;
+        const dx = ch.cx - this.lastCenterChunkX;
+        const dz = ch.cz - this.lastCenterChunkZ;
+        const dt = ch.tier - this.lastCenterTier;
+        if (Math.abs(dt) <= 1 && dx * dx + dz * dz <= unloadRadiusSq) {
+          this.chunks.set(ch.key, ch);
+          streamedAny = true;
+        }
+      }
+    }
+
+    // 2) Fallback: drain outer circular rings smoothly within a strict per-frame budget
+    //    when Web Workers are unavailable (e.g. Node unit tests)
     if (!force && this.pendingChunkQueue.length > 0 && nowMs - this.lastStreamTickMs >= 10) {
       this.lastStreamTickMs = nowMs;
       const budgetStart = nowMs;
@@ -2074,7 +1536,7 @@ export class WorldGenerator {
     }
 
     if (this.instanceBuffersDirty) {
-      const queueDone = this.pendingChunkQueue.length === 0;
+      const queueDone = this.getPendingChunkCount() === 0;
       const throttleElapsed = nowMs - this.lastInstanceRebuildMs >= REBUILD_THROTTLE_MS;
       if (force || coreChanged || queueDone || throttleElapsed) {
         this.rebuildInstanceBuffers();
