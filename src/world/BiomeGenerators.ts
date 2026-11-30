@@ -1,7 +1,113 @@
+import * as THREE from 'three';
 import { hash3i } from '../utils/noise';
 import type { BiomeSubzoneKind, StairwellVariant, WorldBiomeTheme } from './WorldThemes';
 import type { ChunkData, SurfaceMaterial } from './ChunkBuilder';
 import type { LandmarkPartKind, PortalDoorDestinationKind } from './GigastructureLandmarks';
+
+const _rootUp = new THREE.Vector3(0, 1, 0);
+const _rootDir = new THREE.Vector3();
+const _rootQuat = new THREE.Quaternion();
+const _rootEuler = new THREE.Euler();
+
+/**
+ * Emits a true 3D cylindrical root segment (`root_bark`) oriented cleanly from point A to point B!
+ * Eliminates flat rectangular foliage billboards in favor of sculptural, thick, branching 3D roots.
+ */
+function placeRootSegment(
+  chunk: ChunkData,
+  x0: number,
+  y0: number,
+  z0: number,
+  x1: number,
+  y1: number,
+  z1: number,
+  diameter: number,
+  color = 0x5c4634,
+  solid = false
+): void {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const dz = z1 - z0;
+  const len = Math.hypot(dx, dy, dz);
+  if (len < 0.08) return;
+  _rootDir.set(dx / len, dy / len, dz / len);
+  _rootQuat.setFromUnitVectors(_rootUp, _rootDir);
+  _rootEuler.setFromQuaternion(_rootQuat, 'XYZ');
+  const cx = (x0 + x1) * 0.5;
+  const cy = (y0 + y1) * 0.5;
+  const cz = (z0 + z1) * 0.5;
+  placeDecor(chunk, 'root_bark', cx, cy, cz, diameter, len + diameter * 0.25, diameter, {
+    rotX: _rootEuler.x,
+    rotY: _rootEuler.y,
+    rotZ: _rootEuler.z,
+    color,
+  });
+  if (solid && diameter >= 0.42) {
+    chunk.colliders.push({
+      minX: Math.min(x0, x1) - diameter * 0.35,
+      maxX: Math.max(x0, x1) + diameter * 0.35,
+      minZ: Math.min(z0, z1) - diameter * 0.35,
+      maxZ: Math.max(z0, z1) + diameter * 0.35,
+      minY: Math.min(y0, y1) - diameter * 0.25,
+      topY: Math.max(y0, y1) + diameter * 0.25,
+      surface: 'wood',
+    });
+  }
+}
+
+/**
+ * Builds a horizontal floor/ceiling slab over `[ox, ox+CHUNK_SIZE] x [oz, oz+CHUNK_SIZE]`
+ * WITH a clean rectangular cutout `[cutMinX, cutMaxX] x [cutMinZ, cutMaxZ]` so staircases pass
+ * smoothly up to the next floor without ever colliding into a solid ceiling!
+ * Optionally mounts slim safety railings along the cutout borders.
+ */
+function placeSlabWithStairCutout(
+  chunk: ChunkData,
+  floorKind: LandmarkPartKind,
+  ox: number,
+  oz: number,
+  y: number,
+  thickness: number,
+  cutMinX: number,
+  cutMaxX: number,
+  cutMinZ: number,
+  cutMaxZ: number,
+  railColor?: number
+): void {
+  const maxX = ox + CHUNK_SIZE;
+  const maxZ = oz + CHUNK_SIZE;
+  const cy = y - thickness * 0.5;
+  // North strip (oz .. cutMinZ)
+  if (cutMinZ > oz + 0.1) {
+    const sz = cutMinZ - oz;
+    placeSolid(chunk, floorKind, ox + CHUNK_SIZE * 0.5, cy, oz + sz * 0.5, CHUNK_SIZE, thickness, sz, 'concrete');
+  }
+  // South strip (cutMaxZ .. maxZ)
+  if (maxZ > cutMaxZ + 0.1) {
+    const sz = maxZ - cutMaxZ;
+    placeSolid(chunk, floorKind, ox + CHUNK_SIZE * 0.5, cy, cutMaxZ + sz * 0.5, CHUNK_SIZE, thickness, sz, 'concrete');
+  }
+  // West strip between cutMinZ .. cutMaxZ
+  const midSpanZ = Math.max(0.1, cutMaxZ - cutMinZ);
+  const midCutZ = (cutMinZ + cutMaxZ) * 0.5;
+  if (cutMinX > ox + 0.1) {
+    const sx = cutMinX - ox;
+    placeSolid(chunk, floorKind, ox + sx * 0.5, cy, midCutZ, sx, thickness, midSpanZ, 'concrete');
+  }
+  // East strip between cutMinZ .. cutMaxZ
+  if (maxX > cutMaxX + 0.1) {
+    const sx = maxX - cutMaxX;
+    placeSolid(chunk, floorKind, cutMaxX + sx * 0.5, cy, midCutZ, sx, thickness, midSpanZ, 'concrete');
+  }
+  // Optional safety railings along cutout edges on upper landing
+  if (railColor !== undefined) {
+    const midCutX = (cutMinX + cutMaxX) * 0.5;
+    const midSpanX = Math.max(0.1, cutMaxX - cutMinX);
+    placeSolid(chunk, 'prop_accent', cutMinX - 0.08, y + 0.52, midCutZ, 0.14, 1.04, midSpanZ, 'stone', { color: railColor, railing: true });
+    placeSolid(chunk, 'prop_accent', cutMaxX + 0.08, y + 0.52, midCutZ, 0.14, 1.04, midSpanZ, 'stone', { color: railColor, railing: true });
+    placeSolid(chunk, 'prop_accent', midCutX, y + 0.52, cutMinZ - 0.08, midSpanX, 1.04, 0.14, 'stone', { color: railColor, railing: true });
+  }
+}
 
 const CHUNK_SIZE = 16.8; // 8 * 2.1m — matches CHUNK_CELLS * GRID_PITCH exactly
 export const STAIRWELL_STORY_H = 5.6;
@@ -252,12 +358,15 @@ export function getBiomeSubzoneAtWorldPos(
     if ((tier === 0 && cx === -1 && cz === -2) || (Math.abs(cx) + Math.abs(cz) >= 3 && h0 >= 0.79 && h0 <= 0.88)) {
       return 'atrium_waterfall';
     }
-    const arch = Math.floor(h0 * 5);
+    const hArch = hash3i(cx, tier, cz, worldSeed + 7777);
+    const arch = Math.floor(hArch * 7);
     if (arch === 0) return 'atrium_parkour_chasm';
     if (arch === 1) return 'atrium_amphitheater';
     if (arch === 2) return 'atrium_skybridges';
     if (arch === 3) return 'atrium_fragments';
-    return 'atrium_colonnade';
+    if (arch === 4) return 'atrium_colonnade';
+    if (arch === 5) return 'atrium_escalator_hall';
+    return 'atrium_secret_observatory';
   }
 
   if (theme === 'sluice') {
@@ -266,24 +375,29 @@ export function getBiomeSubzoneAtWorldPos(
     if ((tier === 0 && cx === 0 && cz === -2) || (tier === 0 && Math.abs(cx) + Math.abs(cz) >= 3 && h0 > 0.89)) {
       return 'sluice_monolith';
     }
-    const arch = Math.floor(h0 * 6);
+    const hArch = hash3i(cx, tier, cz, worldSeed + 8888);
+    const arch = Math.floor(hArch * 8);
     if (arch === 0) return 'sluice_canyon';
     if (arch === 1) return 'sluice_gate_lock';
     if (arch === 2) return 'sluice_pumping_hall';
     if (arch === 3) return 'sluice_spillway';
     if (arch === 4) return 'sluice_reservoir';
-    return 'sluice_pipe_trestle';
+    if (arch === 5) return 'sluice_pipe_trestle';
+    if (arch === 6) return 'sluice_turbine_well';
+    return 'sluice_secret_caisson';
   }
 
   // Stairwell #37
   if (tier === 0 && (cx === 0 || cx === -1) && (cz === 0 || cz === -1)) return 'stairwell_entry';
-  const mod = Math.abs(cx * 5 + cz * 3 + tier * 7) % 6;
+  const mod = Math.abs(cx * 5 + cz * 3 + tier * 7) % 8;
   if (mod === 0) return 'stairwell_shaft';
   if (mod === 1) return 'stairwell_collapsed_flight';
   if (mod === 2) return 'stairwell_corridor';
   if (mod === 3) return 'stairwell_elevator_hall';
   if (mod === 4) return 'stairwell_overpass';
-  return 'stairwell_branch_vestibule';
+  if (mod === 5) return 'stairwell_branch_vestibule';
+  if (mod === 6) return 'stairwell_attic_machine';
+  return 'stairwell_secret_inverted';
 }
 
 // =============================================================================
@@ -472,8 +586,10 @@ function buildAtriumChunk(
     return;
   }
 
-  // --- 5 DISTINCT MANDATORY-PARKOUR & EXPLORATION ATRIUM ARCHETYPES ---
-  const archetype = Math.floor(h0 * 5);
+  // --- 7 DISTINCT MANDATORY-PARKOUR, EXPLORATION & HARD-TO-REACH SECRET ATRIUM ARCHETYPES ---
+  // Independent hash so POOL/WATERFALL early returns never truncate the upper archetypes (5 & 6)!
+  const hArchAtrium = hash3i(cx, tier, cz, worldSeed + 7777);
+  const archetype = Math.floor(hArchAtrium * 7);
   const primaryY = base + (h1 > 0.68 ? 4.4 : 0.0);
 
   if (archetype === 0) {
@@ -521,20 +637,22 @@ function buildAtriumChunk(
     placeSolid(chunk, 'atrium_concrete', ox + 4.4, base + 7.8 - 0.35, oz + 4.2, 8.2, 0.65, 6.2, 'concrete');
     placeSpringboardBlock(chunk, 'atrium_concrete', 'parkour_hint_atrium', ox + 10.6, base + 3.9, oz + 4.2, 1.2, 0.72, 2.0, 'x', 1);
 
-    // Rare hidden technical Door #37 tucked onto the hard-to-reach upper mezzanine -> Stairwell #37!
-    if (h2 > 0.86 && Math.abs(cx) + Math.abs(cz) >= 3) {
-      placeSolid(chunk, 'stairwell_wall', ox + 16.2, base + 3.9 + 1.5, midZ, 0.5, 3.0, 2.4, 'concrete');
-      placeSolid(chunk, 'door_37', ox + 15.86, base + 3.9 + 1.25, midZ, 0.14, 2.50, 1.32, 'wood');
-      chunk.portalDoors.push({
-        id: `atrium_door37_${cx}_${cz}_${tier}`,
-        x: ox + 15.76,
-        y: base + 3.9,
-        z: midZ,
-        normalX: -1,
-        normalZ: 0,
-        kind: 'biome_transition',
+    // Deeply hidden, host-biome-blended concrete service recess tucked behind upper terrace (+7.8m) -> Stairwell #37!
+    // Uses pure Atrium concrete (ZERO green Door #37 slab sticking out in the bright Atrium!)
+    if (h2 > 0.84 && Math.abs(cx) + Math.abs(cz) >= 3) {
+      placeSolid(chunk, 'atrium_concrete', ox + 1.2, base + 7.8 + 1.5, oz + 2.1, 0.55, 3.0, 2.6, 'concrete');
+      placeSolid(chunk, 'atrium_concrete', ox + 2.3, base + 7.8 + 2.8, oz + 1.4, 2.2, 0.45, 1.8, 'concrete');
+      placeDecor(chunk, 'prop_accent', ox + 1.50, base + 7.8 + 1.28, oz + 1.9, 0.08, 2.46, 1.18, { color: 0x8e897f });
+      placeDecor(chunk, 'prop_accent', ox + 1.56, base + 7.8 + 1.12, oz + 2.32, 0.05, 0.16, 0.04, { color: 0x5c5850 });
+      chunk.biomeTransitions.push({
+        id: `atrium_hidden_stairwell_${cx}_${cz}_${tier}`,
+        x: ox + 2.05,
+        y: base + 7.8 + 1.1,
+        z: oz + 1.9,
+        radius: 1.15,
         targetTheme: 'stairwell',
-        labelRu: 'Служебная дверь №37',
+        style: 'door37',
+        labelRu: 'Потайная бетонная створка',
       });
     }
   } else if (archetype === 2) {
@@ -600,8 +718,8 @@ function buildAtriumChunk(
       placeSpringboardBlock(chunk, 'prop_accent', 'parkour_hint_atrium', midX, primaryY, midZ + 2.4, 2.6, 0.58, 0.72, 'z', 1, 0x6f7578);
       chunk.landmarkAnchors.push({ x: midX, y: primaryY + 1.4, z: midZ + 3.2, kind: 'supermarket_rack', labelRu: 'Стеллаж супермаркета' });
     }
-  } else {
-    // MONUMENTAL COLONNADE HALL WITH PARKOUR WALLS & RARE HIDDEN ARCHIVE GATEWAY
+  } else if (archetype === 4) {
+    // MONUMENTAL COLONNADE HALL WITH PARKOUR WALLS & DEEPLY HIDDEN CONCRETE ARCHIVE RECESS
     placeSolid(chunk, 'atrium_concrete', midX, base - 0.35, midZ, CHUNK_SIZE, 0.70, CHUNK_SIZE, 'concrete');
     placeSolid(chunk, 'atrium_concrete', midX, base + 12.5, midZ, CHUNK_SIZE, 0.90, CHUNK_SIZE, 'concrete');
     for (const dx of [-4.8, 4.8]) {
@@ -617,21 +735,86 @@ function buildAtriumChunk(
     placeSolid(chunk, 'atrium_concrete', midX + 0.1, base + 4.8, midZ - 0.4, 0.45, 3.6, 5.8, 'concrete');
     placeParkourHint(chunk, 'parkour_hint_atrium', midX - 0.15, base + 4.5, midZ - 0.4, 4.6, 1.25, 'x');
 
-    // Rare hidden dark wooden archive doorway recessed on the elevated +5.6m pad -> Liminal Archive!
-    if (h2 > 0.85 && Math.abs(cx) + Math.abs(cz) >= 3) {
-      placeSolid(chunk, 'prop_accent', midX + 2.6, base + 5.6 + 1.4, midZ + 4.1, 2.2, 2.8, 0.35, 'wood', { color: 0x3b2618 });
-      placeDecor(chunk, 'emissive_warm', midX + 2.6, base + 5.6 + 2.55, midZ + 3.88, 1.5, 0.10, 0.10, { color: 0xe6b46c });
+    // Deeply camouflaged narrow concrete service seam hidden behind the far +5.6m colonnade pillar -> Liminal Archive!
+    if (h2 > 0.84 && Math.abs(cx) + Math.abs(cz) >= 3) {
+      placeSolid(chunk, 'atrium_concrete', midX + 2.6, base + 5.6 + 1.5, midZ + 4.25, 2.4, 3.0, 0.44, 'concrete');
+      placeDecor(chunk, 'prop_accent', midX + 2.6, base + 5.6 + 1.3, midZ + 3.98, 1.15, 2.45, 0.08, { color: 0x868176 });
       chunk.biomeTransitions.push({
         id: `atrium_to_archive_${cx}_${cz}_${tier}`,
         x: midX + 2.6,
         y: base + 5.6 + 1.1,
-        z: midZ + 3.3,
-        radius: 1.35,
+        z: midZ + 3.45,
+        radius: 1.15,
         targetTheme: 'archive',
         style: 'archive_arch',
-        labelRu: 'Тёмный проём в Архив',
+        labelRu: 'Скрытая бетонная ниша',
       });
     }
+  } else if (archetype === 5) {
+    // 5. FROZEN ESCALATOR CONCOURSE & HANGING WAITING GALLERY (new Atrium POI + parkour beams!)
+    placeSolid(chunk, 'atrium_concrete', midX, base - 0.35, midZ, CHUNK_SIZE, 0.70, CHUNK_SIZE, 'concrete');
+    // Broad ceremonial concrete escalator ramp ascending smoothly from z = oz+14 -> oz+2 (+5.2m upper concourse!)
+    buildStairFlight(chunk, 'atrium_concrete', midX, oz + 13.4, base, 5.2, 9.2, 3.4, 'z', -1);
+    // Sleek dark rubber/aluminum escalator balustrades flanking the frozen steps
+    placeSolid(chunk, 'prop_accent', midX - 1.95, base + 3.1, oz + 8.8, 0.24, 1.1, 9.6, 'stone', { color: 0x5c6064, rotX: 0.51 });
+    placeSolid(chunk, 'prop_accent', midX + 1.95, base + 3.1, oz + 8.8, 0.24, 1.1, 9.6, 'stone', { color: 0x5c6064, rotX: 0.51 });
+    // Upper sunlit concourse deck (+5.2m) with empty waiting benches & glass balustrade
+    placeSolid(chunk, 'atrium_concrete', midX, base + 5.2 - 0.30, oz + 2.2, CHUNK_SIZE - 0.8, 0.60, 4.2, 'concrete');
+    placeSolid(chunk, 'prop_accent', midX - 4.4, base + 5.55, oz + 2.2, 2.8, 0.48, 0.65, 'stone', { color: 0x7a756b });
+    placeSolid(chunk, 'prop_accent', midX + 4.4, base + 5.55, oz + 2.2, 2.8, 0.48, 0.65, 'stone', { color: 0x7a756b });
+    // Side high-speed parkour wallrun beams spanning alongside the escalator (+3.4m)
+    placeSolid(chunk, 'atrium_concrete', ox + 1.6, base + 4.2, midZ, 0.55, 6.4, 11.2, 'concrete');
+    placeParkourHint(chunk, 'parkour_hint_atrium', ox + 1.92, base + 3.6, midZ, 8.0, 1.35, 'x');
+    placeSpringboardBlock(chunk, 'atrium_concrete', 'parkour_hint_atrium', ox + 3.2, base, oz + 12.6, 1.5, 0.72, 1.1, 'z', -1);
+    // Overhead suspended departure sign board (completely blank — eerie liminal concourse!)
+    placeSolid(chunk, 'prop_accent', midX, base + 8.8, oz + 4.8, 6.2, 1.15, 0.28, 'stone', { color: 0x3b4044 });
+    placeDecor(chunk, 'emissive_warm', midX, base + 8.8, oz + 4.98, 5.6, 0.78, 0.04, { color: 0xe6d9be });
+    chunk.landmarkAnchors.push({ x: midX, y: base + 6.4, z: oz + 2.2, kind: 'escalator_concourse', labelRu: 'Застывший эскалатор' });
+  } else {
+    // 6. HARD-TO-REACH ATRIUM SECRET: "ANTI-GRAVITY PENDULUM OBSERVATORY" (+9.6m hidden sky-dome!)
+    // Requires a full parkour ascent: springboard -> alternating double wallrun -> upper ledge -> dome chamber!
+    placeSolid(chunk, 'atrium_concrete', midX, base - 0.35, midZ, CHUNK_SIZE, 0.70, CHUNK_SIZE, 'concrete');
+    // Outer twin wallrun canyon shafts rising 11m high around the secret elevated observatory
+    placeSolid(chunk, 'atrium_concrete', ox + 2.2, base + 5.6, midZ, 0.65, 11.4, 12.2, 'concrete');
+    placeSolid(chunk, 'atrium_concrete', ox + CHUNK_SIZE - 2.2, base + 5.6, midZ, 0.65, 11.4, 12.2, 'concrete');
+    placeParkourHint(chunk, 'parkour_hint_atrium', ox + 2.56, base + 3.2, midZ + 1.2, 7.2, 1.35, 'x');
+    placeParkourHint(chunk, 'parkour_hint_atrium', ox + CHUNK_SIZE - 2.56, base + 6.8, midZ - 1.2, 7.2, 1.35, 'x');
+    // Step 1: Launch from ground springboard onto +3.6m West ledge
+    placeSpringboardBlock(chunk, 'atrium_concrete', 'parkour_hint_atrium', ox + 5.0, base, midZ + 4.2, 1.6, 0.74, 1.2, 'z', -1);
+    placeSolid(chunk, 'atrium_concrete', ox + 4.4, base + 3.6, midZ - 3.6, 3.6, 0.55, 3.6, 'concrete');
+    // Step 2: Springboard from +3.6m ledge across wallrun onto +6.9m East ledge
+    placeSpringboardBlock(chunk, 'atrium_concrete', 'parkour_hint_atrium', ox + 5.2, base + 3.88, midZ - 2.2, 1.4, 0.68, 1.2, 'x', -1);
+    placeSolid(chunk, 'atrium_concrete', ox + CHUNK_SIZE - 4.4, base + 6.9, midZ + 3.4, 3.6, 0.55, 3.6, 'concrete');
+    // Step 3: Final vault into the secluded +9.6m Secret Observatory Deck suspended under the skylight!
+    placeSpringboardBlock(chunk, 'atrium_concrete', 'parkour_hint_atrium', ox + CHUNK_SIZE - 4.8, base + 7.18, midZ + 1.8, 1.4, 0.68, 1.2, 'z', 1);
+    placeSolid(chunk, 'atrium_concrete', midX, base + 9.6, midZ - 0.6, 7.2, 0.55, 7.2, 'concrete');
+    // Protective low circular parapet & slender perimeter columns framing the secret anomaly
+    for (const [cxOff, czOff] of [[-3.1, -3.1], [3.1, -3.1], [-3.1, 3.1], [3.1, 3.1]]) {
+      placeSolid(chunk, 'atrium_concrete', midX + cxOff, base + 12.1, midZ - 0.6 + czOff, 0.48, 4.6, 0.48, 'concrete');
+    }
+    // THEMATIC ATRIUM ANOMALY: "Anti-Gravity Concrete Pendulum" — suspended fractured concrete monoliths
+    // & orbiting silent white-gold geometric spheres frozen mid-air around a radiant core!
+    placeSolid(chunk, 'monolith_sphere', midX, base + 12.0, midZ - 0.6, 1.45, 1.45, 1.45, 'stone');
+    placeDecor(chunk, 'emissive_warm', midX, base + 12.0, midZ - 0.6, 0.45, 3.6, 0.45, { color: 0xf6e6c4 });
+    placeDecor(chunk, 'atrium_concrete', midX - 2.0, base + 11.4, midZ - 1.6, 1.25, 0.45, 1.65, { rotX: 0.34, rotZ: -0.28 });
+    placeDecor(chunk, 'atrium_concrete', midX + 2.1, base + 12.8, midZ + 0.5, 1.10, 0.50, 1.40, { rotX: -0.26, rotZ: 0.42 });
+    placeDecor(chunk, 'atrium_concrete', midX + 0.4, base + 13.6, midZ - 2.3, 1.55, 0.38, 0.95, { rotX: 0.18, rotY: 0.55 });
+    placeDecor(chunk, 'prop_accent', midX - 1.4, base + 12.9, midZ + 1.1, 0.42, 0.42, 0.42, { color: 0xd9c28c, rotY: 0.6 });
+    placeDecor(chunk, 'prop_accent', midX + 1.5, base + 11.2, midZ - 1.8, 0.36, 0.36, 0.36, { color: 0xd9c28c, rotX: 0.5 });
+    // Secret lore plaque reward at the heart of the Observatory!
+    chunk.plaques.push({
+      x: midX,
+      y: base + 9.90,
+      z: midZ + 2.1,
+      rotY: 0,
+      variant: 2,
+      codeText: 'СЕКРЕТ АТРИУМА · КУПОЛ АНТИГРАВИТАЦИИ',
+      subText: 'Обломки бетона застыли в полуметре от падения. Здесь нет ни ветра, ни веса.',
+      noteId: `secret_atrium_pendulum_${cx}_${cz}_${tier}`,
+      loreIdx: 22,
+    });
+    chunk.lamps.push({ x: midX, y: base + 13.2, z: midZ - 0.6, intensity: 6.2, unstable: false, phase: 0.8, fixture: 'none' });
+    chunk.landmarkAnchors.push({ x: midX, y: base + 10.8, z: midZ - 0.6, kind: 'secret_atrium_pendulum', labelRu: 'Купол Антигравитации' });
   }
 
   // Ambient architectural light strictly without floating desk-lamp mesh!
@@ -756,8 +939,10 @@ function buildSluiceChunk(
     return;
   }
 
-  // --- 6 NON-LINEAR MULTI-TIER SLUICE ARCHETYPES (varied elevations, geometry, parkour & transitions!) ---
-  const arch = Math.floor(h0 * 6);
+  // --- 8 NON-LINEAR MULTI-TIER SLUICE ARCHETYPES (varied elevations, geometry, parkour, slide gates & hard-to-reach secrets!) ---
+  // Independent hash so monolith early returns never truncate arch === 7!
+  const hArchSluice = hash3i(cx, tier, cz, worldSeed + 8888);
+  const arch = Math.floor(hArchSluice * 8);
   // Uneven elevation offset between neighboring sluice chambers so the world is NEVER a flat plane!
   const elevOffset = h1 > 0.68 ? 3.2 : h1 < 0.26 ? -1.8 : 0.0;
   const flY = base + elevOffset;
@@ -793,18 +978,18 @@ function buildSluiceChunk(
       kind: 'pool',
     });
   } else if (arch === 1) {
-    // 1. SLUICE GATE LOCK: Half-lowered heavy steel bulkhead (SLIDE under at 1.18m clearance OR springboard onto +4.4m catwalk!)
+    // 1. SLUICE GATE LOCK: Half-lowered heavy steel bulkhead (1.40m clean clearance for smooth power-slide under OR keep left springboard onto +4.4m catwalk!)
     placeSolid(chunk, 'sluice_concrete', midX, flY - 0.75, midZ, CHUNK_SIZE, 0.70, CHUNK_SIZE, 'concrete');
-    // Dry raised concrete spillway deck along center
+    // Dry raised concrete spillway deck along center (top surface = flY + 0.04)
     placeSolid(chunk, 'sluice_concrete', midX, flY - 0.18, midZ, 8.8, 0.44, CHUNK_SIZE, 'concrete');
-    // Massive lowered steel sluice gate with a 1.18m gap underneath (perfect for sprint power-slide!)
-    placeSolid(chunk, 'prop_accent', midX, flY + 3.28, midZ, 9.2, 4.20, 0.68, 'stone', { color: 0x2b3338 });
-    placeParkourHint(chunk, 'parkour_hint_sluice', midX, flY + 1.48, midZ + 0.37, 4.8, 0.55, 'z');
-    placeParkourHint(chunk, 'parkour_hint_sluice', midX, flY + 1.48, midZ - 0.37, 4.8, 0.55, 'z');
+    // Massive lowered steel sluice gate with clean 1.40m gap underneath (bottom = flY + 1.44; blocks standing 1.80m, smooth slide/crouch 1.14m!)
+    placeSolid(chunk, 'prop_accent', midX, flY + 3.54, midZ, 9.2, 4.20, 0.68, 'stone', { color: 0x2b3338 });
+    placeParkourHint(chunk, 'parkour_hint_sluice', midX, flY + 1.74, midZ + 0.37, 4.8, 0.55, 'z');
+    placeParkourHint(chunk, 'parkour_hint_sluice', midX, flY + 1.74, midZ - 0.37, 4.8, 0.55, 'z');
     // Heavy flanking concrete lock towers
     placeSolid(chunk, 'sluice_concrete', ox + 2.1, flY + 4.4, midZ, 4.2, 10.6, 5.2, 'concrete');
     placeSolid(chunk, 'sluice_concrete', ox + CHUNK_SIZE - 2.1, flY + 4.4, midZ, 4.2, 10.6, 5.2, 'concrete');
-    // Upper catwalk passing OVER the gate (+4.4m) — reached by springboard block on south side!
+    // Upper catwalk passing OVER the gate (+4.4m) — reached by left springboard block on south side (preserved verbatim!)
     placeSolid(chunk, 'sluice_concrete', midX, flY + 4.4, midZ, CHUNK_SIZE, 0.50, 3.2, 'concrete');
     placeSpringboardBlock(chunk, 'prop_accent', 'parkour_hint_sluice', midX - 2.8, flY + 0.04, midZ + 3.4, 1.6, 0.72, 1.1, 'z', 1, 0x454e52);
     // Shallow water trenches flanking the central lock
@@ -838,19 +1023,20 @@ function buildSluiceChunk(
     placeDecor(chunk, 'emissive_blue', ox + CHUNK_SIZE - 0.72, flY + 6.2, midZ - 1.6, 0.08, 0.55, 1.2, { color: 0x6ea2c4 });
     placeParkourHint(chunk, 'parkour_hint_sluice', ox + CHUNK_SIZE - 5.02, flY + 4.85, midZ, 3.6, 0.48, 'x');
 
-    // Rare hidden emergency Door #37 inside the elevated pumping booth -> Stairwell #37!
-    if (h2 > 0.80 && Math.abs(cx) + Math.abs(cz) >= 3) {
-      placeSolid(chunk, 'door_37', ox + CHUNK_SIZE - 0.74, flY + 5.05 + 1.25, midZ + 1.1, 0.14, 2.50, 1.32, 'wood');
-      chunk.portalDoors.push({
-        id: `sluice_door37_${cx}_${cz}_${tier}`,
-        x: ox + CHUNK_SIZE - 0.86,
-        y: flY + 5.05,
-        z: midZ + 1.1,
-        normalX: -1,
-        normalZ: 0,
-        kind: 'biome_transition',
+    // Deeply camouflaged rusty steel bulkhead hatch behind the pumping booth pipes -> Stairwell #37!
+    // Blends 100% into Sluice steel/concrete style (ZERO jarring green Door #37!)
+    if (h2 > 0.82 && Math.abs(cx) + Math.abs(cz) >= 3) {
+      placeDecor(chunk, 'prop_accent', ox + CHUNK_SIZE - 0.72, flY + 5.05 + 1.22, midZ + 1.4, 0.12, 2.38, 1.24, { color: 0x2d383c });
+      placeDecor(chunk, 'prop_accent', ox + CHUNK_SIZE - 0.80, flY + 5.05 + 1.16, midZ + 1.4, 0.08, 0.42, 0.42, { color: 0x4e423a });
+      chunk.biomeTransitions.push({
+        id: `sluice_hidden_stairwell_${cx}_${cz}_${tier}`,
+        x: ox + CHUNK_SIZE - 1.35,
+        y: flY + 5.05 + 1.1,
+        z: midZ + 1.4,
+        radius: 1.15,
         targetTheme: 'stairwell',
-        labelRu: 'Аварийная дверь №37',
+        style: 'door37',
+        labelRu: 'Ржавый гермолюк-переход',
       });
     }
   } else if (arch === 3) {
@@ -869,21 +1055,22 @@ function buildSluiceChunk(
     placeSolid(chunk, 'sluice_concrete', ox + 0.55, flY + 4.2, midZ, 0.75, 10.8, CHUNK_SIZE, 'concrete');
     placeParkourHint(chunk, 'parkour_hint_sluice', ox + 0.96, flY + 3.8, midZ, 8.2, 1.35, 'x');
 
-    // Rare hidden bright skylight ascent shaft at top of spillway -> Bright Mega-Atrium!
-    if (h2 > 0.78 && Math.abs(cx) + Math.abs(cz) >= 3) {
-      placeSolid(chunk, 'atrium_concrete', midX - 1.4, flY + 5.8 + 1.6, oz + 1.4, 0.48, 3.2, 0.70, 'concrete');
-      placeSolid(chunk, 'atrium_concrete', midX + 1.4, flY + 5.8 + 1.6, oz + 1.4, 0.48, 3.2, 0.70, 'concrete');
-      placeSolid(chunk, 'atrium_concrete', midX, flY + 5.8 + 3.1, oz + 1.4, 3.28, 0.48, 0.70, 'concrete');
-      placeDecor(chunk, 'emissive_warm', midX, flY + 5.8 + 2.8, oz + 1.4, 2.2, 0.14, 0.25, { color: 0xf4e3be });
+    // Deeply hidden narrow concrete overflow shaft tucked behind top spillway weir -> Mega-Atrium!
+    // Uses pure Sluice concrete (blends seamlessly into the weir wall until discovered!)
+    if (h2 > 0.80 && Math.abs(cx) + Math.abs(cz) >= 3) {
+      placeSolid(chunk, 'sluice_concrete', midX - 1.2, flY + 5.8 + 1.5, oz + 1.1, 0.48, 3.0, 0.90, 'concrete');
+      placeSolid(chunk, 'sluice_concrete', midX + 1.2, flY + 5.8 + 1.5, oz + 1.1, 0.48, 3.0, 0.90, 'concrete');
+      placeSolid(chunk, 'sluice_concrete', midX, flY + 5.8 + 3.0, oz + 1.1, 2.88, 0.48, 0.90, 'concrete');
+      placeDecor(chunk, 'prop_accent', midX, flY + 5.8 + 1.4, oz + 0.72, 1.8, 2.6, 0.12, { color: 0x3b484c });
       chunk.biomeTransitions.push({
         id: `sluice_to_atrium_${cx}_${cz}_${tier}`,
         x: midX,
         y: flY + 5.8 + 1.1,
-        z: oz + 1.6,
-        radius: 1.45,
+        z: oz + 1.4,
+        radius: 1.20,
         targetTheme: 'atrium',
         style: 'skylight_shaft',
-        labelRu: 'Светлая шахта в Мега-Атриум',
+        labelRu: 'Скрытая дренажная шахта',
       });
     }
   } else if (arch === 4) {
@@ -915,8 +1102,8 @@ function buildSluiceChunk(
       kind: 'pool',
     });
     chunk.landmarkAnchors.push({ x: ox + 1.6, y: flY + 1.4, z: midZ, kind: 'sluice_basin', labelRu: 'Глубокий резервуар' });
-  } else {
-    // 5. COLLAPSED COLLECTOR & SURVIVOR CAMP + TRESTLE CATWALK + HIDDEN ARCHIVE CULVERT!
+  } else if (arch === 5) {
+    // 5. COLLAPSED COLLECTOR & SURVIVOR CAMP + TRESTLE CATWALK + CAMOUFLAGED ARCHIVE CULVERT!
     placeSolid(chunk, 'sluice_concrete', midX, flY - 0.75, midZ, CHUNK_SIZE, 0.70, CHUNK_SIZE, 'concrete');
     chunk.waterVolumes.push({
       minX: ox + 0.1,
@@ -940,21 +1127,118 @@ function buildSluiceChunk(
     placeSolid(chunk, 'sluice_concrete', ox + 0.45, flY + 4.8, midZ, 0.90, 11.2, CHUNK_SIZE, 'concrete');
     chunk.landmarkAnchors.push({ x: ox + 3.2, y: flY + 1.6, z: midZ + 2.4, kind: 'survivor_camp', labelRu: 'Привал выжившего' });
 
-    // Rare hidden dry wooden-framed archival tunnel on upper slab -> Liminal Archive!
-    if (h2 > 0.76 && Math.abs(cx) + Math.abs(cz) >= 3) {
-      placeSolid(chunk, 'prop_accent', ox + 13.6, flY + 5.2 + 1.4, oz + 1.4, 2.2, 2.8, 0.36, 'wood', { color: 0x422a1a });
-      placeDecor(chunk, 'emissive_warm', ox + 13.6, flY + 5.2 + 2.55, oz + 1.62, 1.6, 0.10, 0.10, { color: 0xe8b974 });
+    // Deeply hidden dark steel culvert recess tucked into upper concrete bulkhead -> Liminal Archive!
+    if (h2 > 0.78 && Math.abs(cx) + Math.abs(cz) >= 3) {
+      placeSolid(chunk, 'sluice_concrete', ox + 13.6, flY + 5.2 + 1.45, oz + 1.2, 2.6, 2.9, 0.42, 'concrete');
+      placeDecor(chunk, 'prop_accent', ox + 13.6, flY + 5.2 + 1.25, oz + 1.44, 1.22, 2.38, 0.10, { color: 0x2e373a });
       chunk.biomeTransitions.push({
         id: `sluice_to_archive_${cx}_${cz}_${tier}`,
         x: ox + 13.6,
         y: flY + 5.2 + 1.1,
-        z: oz + 2.2,
-        radius: 1.4,
+        z: oz + 2.0,
+        radius: 1.15,
         targetTheme: 'archive',
         style: 'archive_arch',
-        labelRu: 'Сухой проход в Архив',
+        labelRu: 'Глухой техлюк коллектора',
       });
     }
+  } else if (arch === 6) {
+    // 6. GIANT TURBINE WELL & DOUBLE SLIDE GAUNTLET (new Sluice POI + chained parkour!)
+    const wellBot = flY - 2.6;
+    placeSolid(chunk, 'sluice_concrete', midX, wellBot - 0.35, midZ, CHUNK_SIZE, 0.70, CHUNK_SIZE, 'concrete');
+    chunk.waterVolumes.push({
+      minX: ox + 0.1,
+      maxX: ox + CHUNK_SIZE - 0.1,
+      minZ: oz + 0.1,
+      maxZ: oz + CHUNK_SIZE - 0.1,
+      bottomY: wellBot,
+      surfaceY: flY - 0.18,
+      kind: 'pool',
+    });
+    // Perimeter service catwalks + massive central rusted steel turbine hub & 4 walkable blades!
+    placeSolid(chunk, 'sluice_concrete', ox + 1.7, flY - 0.20, midZ, 3.4, 0.50, CHUNK_SIZE, 'concrete');
+    placeSolid(chunk, 'sluice_concrete', ox + CHUNK_SIZE - 1.7, flY - 0.20, midZ, 3.4, 0.50, CHUNK_SIZE, 'concrete');
+    placeSolid(chunk, 'prop_accent', midX, flY + 0.8, midZ, 2.8, 6.8, 2.8, 'stone', { color: 0x2b363a });
+    // Four huge turbine blades radiating at staggered heights for dynamic circular parkour!
+    placeSolid(chunk, 'prop_accent', midX - 3.6, flY + 0.25, midZ, 4.4, 0.42, 1.85, 'stone', { color: 0x3b484d });
+    placeSolid(chunk, 'prop_accent', midX + 3.6, flY + 1.35, midZ, 4.4, 0.42, 1.85, 'stone', { color: 0x3b484d });
+    placeSolid(chunk, 'prop_accent', midX, flY + 0.80, midZ - 3.6, 1.85, 0.42, 4.4, 'stone', { color: 0x3b484d });
+    placeSolid(chunk, 'prop_accent', midX, flY + 1.95, midZ + 3.6, 1.85, 0.42, 4.4, 'stone', { color: 0x3b484d });
+    // Two consecutive lowered slide-under bulkhead beams along West walkway (clean 1.42m clearance!)
+    placeSolid(chunk, 'prop_accent', ox + 1.7, flY + 2.65, oz + 5.0, 3.4, 2.40, 0.56, 'stone', { color: 0x2b3338 });
+    placeSolid(chunk, 'prop_accent', ox + 1.7, flY + 2.65, oz + 11.8, 3.4, 2.40, 0.56, 'stone', { color: 0x2b3338 });
+    placeParkourHint(chunk, 'parkour_hint_sluice', ox + 1.7, flY + 1.72, oz + 5.31, 2.6, 0.46, 'z');
+    placeParkourHint(chunk, 'parkour_hint_sluice', ox + 1.7, flY + 1.72, oz + 12.11, 2.6, 0.46, 'z');
+    // Overhead yellow-grey gantry maintenance crane
+    placeSolid(chunk, 'prop_accent', midX, flY + 8.6, midZ, CHUNK_SIZE, 0.72, 1.4, 'stone', { color: 0x5c5842 });
+    chunk.landmarkAnchors.push({ x: midX, y: flY + 2.4, z: midZ, kind: 'turbine_well', labelRu: 'Турбинный колодец' });
+  } else {
+    // 7. HARD-TO-REACH SLUICE SECRET: "REVERSE WATERFALL PRESSURE CAISSON" (+6.4m hidden hydro-anomaly!)
+    // Access requires springboard onto elevated pipe -> long wallrun along wet bulkhead -> leap into +6.4m hatch!
+    placeSolid(chunk, 'sluice_concrete', midX, flY - 0.75, midZ, CHUNK_SIZE, 0.70, CHUNK_SIZE, 'concrete');
+    chunk.waterVolumes.push({
+      minX: ox + 0.1,
+      maxX: ox + CHUNK_SIZE - 0.1,
+      minZ: oz + 0.1,
+      maxZ: oz + CHUNK_SIZE - 0.1,
+      bottomY: flY - 0.40,
+      surfaceY: flY - 0.04,
+      kind: 'shallow',
+    });
+    // Parkour ascent chain along West & North walls
+    placeSolid(chunk, 'sluice_concrete', ox + 2.4, flY + 0.1, oz + 13.2, 4.2, 0.9, 5.2, 'concrete');
+    placeSpringboardBlock(chunk, 'prop_accent', 'parkour_hint_sluice', ox + 2.6, flY + 0.55, oz + 11.8, 1.5, 0.72, 1.1, 'z', -1, 0x424d52);
+    // Wet horizontal wallrun wall bridging from +2.6m pipe ledge up to +6.4m caisson entrance
+    placeSolid(chunk, 'sluice_concrete', ox + 0.55, flY + 4.8, midZ, 0.75, 9.8, 13.8, 'concrete');
+    placeParkourHint(chunk, 'parkour_hint_sluice', ox + 0.96, flY + 4.4, midZ - 0.8, 7.6, 1.35, 'x');
+    placeSolid(chunk, 'prop_accent', ox + 2.6, flY + 2.8, oz + 7.4, 1.35, 1.35, 4.8, 'stone', { color: 0x313d42 });
+    placeSpringboardBlock(chunk, 'prop_accent', 'parkour_hint_sluice', ox + 2.6, flY + 3.48, oz + 5.8, 1.2, 0.66, 1.1, 'z', -1, 0x455256);
+
+    // Suspended Sealed Caisson Observation Chamber (+6.4m in NE quadrant!)
+    const cX = ox + 11.4;
+    const cZ = oz + 5.4;
+    const cY = flY + 6.4;
+    placeSolid(chunk, 'sluice_concrete', cX, cY - 0.25, cZ, 8.6, 0.50, 8.6, 'concrete');
+    placeSolid(chunk, 'sluice_concrete', cX, cY + 4.6, cZ, 8.6, 0.50, 8.6, 'concrete');
+    // 3 solid walls + open western parkour doorway facing the wallrun landing!
+    placeSolid(chunk, 'sluice_concrete', cX + 4.1, cY + 2.2, cZ, 0.45, 4.6, 8.6, 'concrete');
+    placeSolid(chunk, 'sluice_concrete', cX, cY + 2.2, cZ - 4.1, 8.6, 4.6, 0.45, 'concrete');
+    placeSolid(chunk, 'sluice_concrete', cX, cY + 2.2, cZ + 4.1, 8.6, 4.6, 0.45, 'concrete');
+    // Narrow approach ledge right outside the caisson opening
+    placeSolid(chunk, 'sluice_concrete', ox + 5.6, cY - 0.25, oz + 2.6, 3.6, 0.50, 3.4, 'concrete');
+
+    // THEMATIC SLUICE ANOMALY: "Reverse Waterfall & Deep-Pressure Bathysphere"
+    // A shimmering vertical column of suspended water + glowing abyssal pressure sphere hovering inside the caisson!
+    placeSolid(chunk, 'monolith_sphere', cX, cY + 2.1, cZ, 1.75, 1.75, 1.75, 'stone');
+    placeDecor(chunk, 'glass_cyan', cX, cY + 2.25, cZ, 2.35, 4.2, 2.35, { color: 0x489cb8 });
+    placeDecor(chunk, 'emissive_blue', cX, cY + 0.16, cZ, 2.8, 0.10, 2.8, { color: 0x6ec6e6 });
+    placeDecor(chunk, 'emissive_blue', cX, cY + 4.28, cZ, 2.8, 0.10, 2.8, { color: 0x6ec6e6 });
+    // Suspended steel pressure valves orbiting around the reverse column
+    placeDecor(chunk, 'prop_accent', cX - 2.1, cY + 1.6, cZ - 1.5, 0.45, 0.45, 0.45, { color: 0x567a84, rotY: 0.7 });
+    placeDecor(chunk, 'prop_accent', cX + 2.0, cY + 2.8, cZ + 1.4, 0.42, 0.42, 0.42, { color: 0x567a84, rotX: 0.6 });
+    chunk.waterVolumes.push({
+      minX: cX - 1.15,
+      maxX: cX + 1.15,
+      minZ: cZ - 1.15,
+      maxZ: cZ + 1.15,
+      bottomY: cY + 0.05,
+      surfaceY: cY + 4.30,
+      kind: 'waterfall',
+      rotY: 0,
+    });
+    chunk.plaques.push({
+      x: cX - 2.4,
+      y: cY + 0.04,
+      z: cZ + 2.2,
+      rotY: 0.7,
+      variant: 1,
+      codeText: 'СЕКРЕТ ШЛЮЗОВ · КЕССОН ОБРАТНОГО ПОТОКА',
+      subText: 'Вода здесь течёт вверх. Манометр остановился на отметке минус семьдесят атмосфер.',
+      noteId: `secret_sluice_caisson_${cx}_${cz}_${tier}`,
+      loreIdx: 23,
+    });
+    chunk.lamps.push({ x: cX, y: cY + 3.8, z: cZ, intensity: 5.8, unstable: false, phase: 1.9, coldConcrete: true, fixture: 'none' });
+    chunk.landmarkAnchors.push({ x: cX, y: cY + 1.5, z: cZ, kind: 'secret_sluice_caisson', labelRu: 'Кессон Обратного Водопада' });
   }
 
   if (h1 > 0.46) {
@@ -1043,26 +1327,126 @@ function getStairwellPaletteKinds(variant: StairwellVariant): {
   }
 }
 
-/** Adds organic creeping vines/moss onto walls, floors, and hanging from ceilings for ruined_overgrown. */
-function placeOvergrownVines(
+/**
+ * Complex 3D Thick Branching Root System piercing through the endless Stairwell #37!
+ * Replaces flat green rectangular planes with multi-segment cylindrical 3D roots (`root_bark`)
+ * that burst through floor/ceiling slabs, wind across landings, wrap stair shafts, and fork
+ * organically into secondary/tertiary roots.
+ */
+function placeStairwellRootSystem(
   chunk: ChunkData,
   ox: number,
   oz: number,
   fy: number,
   seedHash: number
 ): void {
-  const midX = ox + CHUNK_SIZE * 0.5;
-  const midZ = oz + CHUNK_SIZE * 0.5;
-  // Wall creeping ivy sheets
-  placeDecor(chunk, 'vine_foliage', ox + 0.65, fy + 2.8, oz + 4.2 + (seedHash * 4), 0.14, 4.4, 3.2, { color: 0x3b5834 });
-  placeDecor(chunk, 'vine_foliage', ox + CHUNK_SIZE - 0.65, fy + 2.4, oz + 11.4 - (seedHash * 3), 0.14, 3.8, 3.4, { color: 0x304a2b });
-  // Moss / root carpet spreading across corners of the landing floor
-  placeDecor(chunk, 'vine_foliage', ox + 2.4, fy + 0.04, oz + 2.8, 2.8, 0.06, 2.4, { color: 0x2d4726 });
-  placeDecor(chunk, 'vine_foliage', ox + CHUNK_SIZE - 2.6, fy + 0.04, oz + CHUNK_SIZE - 2.8, 3.0, 0.06, 2.2, { color: 0x35512d });
-  // Hanging vine tendrils draping from the ceiling slab!
-  placeDecor(chunk, 'vine_foliage', midX - 2.6, fy + STAIRWELL_STORY_H - 1.15, midZ - 1.2, 0.18, 2.1, 0.22, { color: 0x2f4d28 });
-  placeDecor(chunk, 'vine_foliage', midX + 3.1, fy + STAIRWELL_STORY_H - 0.95, midZ + 1.8, 0.16, 1.7, 0.20, { color: 0x3c5c32 });
-  placeDecor(chunk, 'vine_foliage', ox + 3.4, fy + STAIRWELL_STORY_H - 0.75, oz + 6.4, 2.4, 0.18, 1.6, { color: 0x2c4425 });
+  const H = STAIRWELL_STORY_H;
+  const sA = seedHash;
+  const sB = (seedHash * 3.713) % 1;
+  const sC = (seedHash * 7.191) % 1;
+
+  // 1. Primary giant piercing root trunk #1: bursts through floor near West corner -> weaves across stairwell -> pierces ceiling!
+  const p0x = ox + 1.1 + sA * 1.4;
+  const p0z = oz + 1.6 + sB * 2.2;
+  const p1x = ox + 2.4 + sB * 1.8;
+  const p1z = oz + 4.8 + sC * 1.8;
+  const p2x = ox + 1.4 + sC * 2.1;
+  const p2z = oz + 8.6 + sA * 2.4;
+  const p3x = ox + 2.6 + sA * 1.8;
+  const p3z = oz + 12.2 + sB * 1.6;
+  placeRootSegment(chunk, p0x, fy - 0.5, p0z, p1x, fy + H * 0.34, p1z, 0.44, 0x5c4632);
+  placeRootSegment(chunk, p1x, fy + H * 0.34, p1z, p2x, fy + H * 0.70, p2z, 0.36, 0x513e2c);
+  placeRootSegment(chunk, p2x, fy + H * 0.70, p2z, p3x, fy + H + 0.55, p3z, 0.30, 0x483728);
+  // Forking secondary branches erupting off trunk #1 along wall & floor
+  placeRootSegment(chunk, p1x, fy + H * 0.34, p1z, ox + 0.35, fy + H * 0.56, p1z - 1.8, 0.19, 0x674f38);
+  placeRootSegment(chunk, p1x, fy + H * 0.34, p1z, p1x + 2.6, fy + 0.08, p1z + 1.4, 0.18, 0x5a4531);
+  placeRootSegment(chunk, p1x + 2.6, fy + 0.08, p1z + 1.4, p1x + 4.6, fy + 0.05, p1z + 0.4, 0.11, 0x4e3c2a);
+  placeRootSegment(chunk, p2x, fy + H * 0.70, p2z, ox + 5.8, fy + H - 0.42, p2z - 1.5, 0.16, 0x5c4733);
+
+  // 2. Primary giant piercing root trunk #2: plunges diagonally down from East ceiling corner into the opposite floor!
+  const q0x = ox + CHUNK_SIZE - 1.2 - sC * 1.4;
+  const q0z = oz + CHUNK_SIZE - 1.5 - sA * 2.1;
+  const q1x = ox + CHUNK_SIZE - 2.6 - sA * 1.6;
+  const q1z = oz + CHUNK_SIZE - 5.2 - sB * 1.9;
+  const q2x = ox + CHUNK_SIZE - 1.5 - sB * 1.8;
+  const q2z = oz + 6.4 - sC * 1.5;
+  const q3x = ox + CHUNK_SIZE - 2.2 - sC * 1.2;
+  const q3z = oz + 2.6 + sA * 1.4;
+  placeRootSegment(chunk, q0x, fy + H + 0.55, q0z, q1x, fy + H * 0.66, q1z, 0.42, 0x4f3c2b);
+  placeRootSegment(chunk, q1x, fy + H * 0.66, q1z, q2x, fy + H * 0.28, q2z, 0.34, 0x5b4633);
+  placeRootSegment(chunk, q2x, fy + H * 0.28, q2z, q3x, fy - 0.55, q3z, 0.28, 0x473526);
+  // Secondary & tertiary creeping tendrils anchoring into ceiling & stairs
+  placeRootSegment(chunk, q1x, fy + H * 0.66, q1z, ox + CHUNK_SIZE - 0.38, fy + H * 0.85, q1z + 1.7, 0.18, 0x624b35);
+  placeRootSegment(chunk, q2x, fy + H * 0.28, q2z, q2x - 2.8, fy + 0.08, q2z - 1.2, 0.17, 0x523f2c);
+  placeRootSegment(chunk, q2x - 2.8, fy + 0.08, q2z - 1.2, q2x - 4.7, fy + 0.05, q2z + 0.5, 0.10, 0x473625);
+
+  // 3. Overhead vaulting root bridge spanning across the ceiling slab between East & West walls
+  const bx0 = ox + 0.4;
+  const bx1 = ox + CHUNK_SIZE * 0.45 + (sB - 0.5) * 2.0;
+  const bx2 = ox + CHUNK_SIZE - 0.4;
+  const bz = oz + 4.4 + sA * 7.6;
+  placeRootSegment(chunk, bx0, fy + H - 0.32, bz - 1.1, bx1, fy + H - 0.82, bz + 0.6, 0.24, 0x56412e);
+  placeRootSegment(chunk, bx1, fy + H - 0.82, bz + 0.6, bx2, fy + H - 0.36, bz - 0.5, 0.20, 0x4b3928);
+  // Hanging curved root tip drooping from the ceiling arch
+  placeRootSegment(chunk, bx1, fy + H - 0.82, bz + 0.6, bx1 + 0.4, fy + H - 2.15, bz + 1.0, 0.11, 0x685038);
+  placeRootSegment(chunk, bx1 + 0.4, fy + H - 2.15, bz + 1.0, bx1 + 0.15, fy + H - 2.85, bz + 0.85, 0.06, 0x52402d);
+}
+
+/**
+ * Unmistakable physical fire damage props for the Burned Emergency variant (`burned_emergency`):
+ * fallen charred ceiling beams, piles of blackened ash & burnt planks, glowing red-orange embers,
+ * and melted sagging electrical conduits — making fire damage vividly obvious under the flashlight!
+ */
+function placeBurnedFireDamage(
+  chunk: ChunkData,
+  ox: number,
+  oz: number,
+  fy: number,
+  seedHash: number
+): void {
+  const H = STAIRWELL_STORY_H;
+  const sA = seedHash;
+  const sB = (seedHash * 5.137) % 1;
+
+  // 1. Fallen charred wooden beams resting diagonally against corners & landings
+  placeDecor(chunk, 'prop_accent', ox + 1.6 + sA * 1.2, fy + 0.42, oz + 2.4 + sB * 1.5, 0.22, 0.24, 2.8, {
+    color: 0x1b1614,
+    rotY: 0.42 + sA * 0.5,
+    rotX: 0.28,
+  });
+  placeDecor(chunk, 'prop_accent', ox + CHUNK_SIZE - 1.8 - sB * 1.2, fy + 0.26, oz + CHUNK_SIZE - 2.8 - sA * 1.6, 2.4, 0.18, 0.24, {
+    color: 0x201916,
+    rotY: -0.55 + sB * 0.6,
+    rotZ: 0.14,
+  });
+
+  // 2. Piles of blackened ash, charred door splinters & still-smoldering glowing embers!
+  const emberSpots: Array<[number, number]> = [
+    [ox + 2.2 + sA * 1.4, oz + 3.0 + sB * 1.6],
+    [ox + CHUNK_SIZE - 2.5 - sB * 1.2, oz + CHUNK_SIZE - 3.2 - sA * 1.4],
+  ];
+  for (let i = 0; i < emberSpots.length; i++) {
+    const [ex, ez] = emberSpots[i];
+    // Dark ash mound
+    placeDecor(chunk, 'prop_accent', ex, fy + 0.06, ez, 1.35, 0.12, 1.15, { color: 0x25211f, rotY: i * 1.1 + sA });
+    // Charred burnt timber chunks
+    placeDecor(chunk, 'prop_accent', ex - 0.18, fy + 0.15, ez + 0.12, 0.85, 0.11, 0.15, { color: 0x151110, rotY: 0.6 + i });
+    placeDecor(chunk, 'prop_accent', ex + 0.22, fy + 0.14, ez - 0.14, 0.72, 0.10, 0.14, { color: 0x1a1412, rotY: -0.8 + i });
+    // Warm orange-red glowing smoldering embers tucked inside the ash!
+    placeDecor(chunk, 'emissive_red', ex, fy + 0.13, ez, 0.22, 0.05, 0.18, { color: 0xf05220 });
+    placeDecor(chunk, 'emissive_warm', ex + 0.16, fy + 0.12, ez + 0.08, 0.10, 0.04, 0.10, { color: 0xff8c36 });
+  }
+
+  // 3. Melted, sagging blackened conduit pipes hanging from the smoke-scorched ceiling!
+  placeDecor(chunk, 'prop_accent', ox + 3.8 + sA * 2.0, fy + H - 0.85, oz + 5.2 + sB * 2.5, 0.09, 0.09, 3.6, {
+    color: 0x161414,
+    rotX: 0.26,
+    rotY: 0.18,
+  });
+  placeDecor(chunk, 'prop_accent', ox + CHUNK_SIZE - 4.2, fy + H - 0.78, oz + CHUNK_SIZE - 5.0, 3.2, 0.08, 0.08, {
+    color: 0x181515,
+    rotZ: -0.22,
+  });
 }
 
 /**
@@ -1208,40 +1592,49 @@ function buildStairwellChunk(
   const H = STAIRWELL_STORY_H;
 
   // --- UNIQUE STAIRWELL #37 SPAWN LANDING: (cx=-1..0, cz=0, tier=0) ---
-  // Sealed floor-wall-ceiling seams + flush rear doorway into SovietWakeupRoom at z = 5.20!
+  // Strictly isolated from SovietWakeupRoom (z ∈ [5.20, 9.80]): ZERO geometry/roots poke past z = 5.20!
   if (tier === 0 && cz === 0 && (cx === 0 || cx === -1)) {
     const isRight = cx === 0;
     const fx = isRight ? 4.2 : -4.2;
-    placeSolid(chunk, pal.floor, fx, -0.22, 2.75, 8.4, 0.44, 5.5, 'concrete');
-    placeSolid(chunk, pal.floor, fx, H - 0.22, 2.75, 8.4, 0.44, 5.5, 'concrete');
+    placeSolid(chunk, pal.floor, fx, -0.22, 2.60, 8.4, 0.44, 5.2, 'concrete');
+    placeSolid(chunk, pal.floor, fx, H - 0.22, 2.60, 8.4, 0.44, 5.2, 'concrete');
     buildRearWakeupDoorWall(chunk, pal.wall, isRight, H);
-    // Sealed side walls flush from y=0 to y=H (zero gaps!)
-    placeSolid(chunk, pal.wall, isRight ? 8.18 : -8.18, H * 0.5, 2.75, 0.44, H + 0.08, 5.5, 'concrete');
+    // Sealed side walls flush from y=0 to y=H (zero gaps, stops flush at z=5.20!)
+    placeSolid(chunk, pal.wall, isRight ? 8.18 : -8.18, H * 0.5, 2.60, 0.44, H + 0.08, 5.2, 'concrete');
 
     if (isRight) {
-      // Soviet metal mailbox bank + electrical panel mounted flush on rear wall
-      placeSolid(chunk, 'prop_accent', 2.4, 1.48, 4.98, 1.35, 1.15, 0.24, 'stone', { color: 0x3b484f });
-      placeSolid(chunk, 'prop_accent', 4.6, 1.68, 4.98, 0.82, 1.05, 0.18, 'stone', { color: 0x4b4f4d });
-      // Overhead black electrical conduit mounted flush to ceiling + ceiling light fixture (no floating desk lamp!)
-      placeDecor(chunk, 'prop_accent', 0.0, H - 0.50, 2.6, 0.08, 0.08, 5.0, { color: 0x16181a });
+      // Soviet metal mailbox bank + electrical panel mounted FLUSH against rear wall (z = 5.06, zero gap!)
+      placeSolid(chunk, 'prop_accent', 2.8, 1.48, 5.06, 1.35, 1.15, 0.20, 'stone', { color: 0x3b484f });
+      placeSolid(chunk, 'prop_accent', 5.1, 1.68, 5.08, 0.82, 1.05, 0.16, 'stone', { color: 0x4b4f4d });
+      // Overhead black electrical conduit mounted flush to ceiling + ceiling light fixture
+      placeDecor(chunk, 'prop_accent', 0.0, H - 0.50, 2.4, 0.08, 0.08, 4.6, { color: 0x16181a });
       placeDecor(chunk, pal.lightKind, 0.0, H - 0.48, 2.2, 0.34, 0.12, 0.34, { color: pal.lightColor });
       chunk.lamps.push({ x: 0.0, y: H - 0.85, z: 2.2, intensity: 4.5, unstable: pal.isRuined, phase: 0.9, fixture: 'none' });
+      if (pal.isBurned) {
+        // Subtle charred debris strictly in front of the landing (z <= 3.0 — never near bedroom!)
+        placeDecor(chunk, 'prop_accent', 5.6, 0.10, 1.4, 1.1, 0.14, 0.9, { color: 0x221d1b });
+        placeDecor(chunk, 'emissive_red', 5.6, 0.17, 1.4, 0.18, 0.05, 0.16, { color: 0xf05220 });
+      }
     } else {
-      // Interactive Portal Door #37 on left side of spawn landing!
-      registerPortalDoor37(chunk, `sw_spawn_door37`, -3.6, 0.0, 4.92, 0, -1, 0.55, cx, cz, tier);
-      placeDecor(chunk, 'chalk_1', -7.92, 1.85, 2.6, 0.04, 0.68, 1.85);
+      // Interactive Portal Door #37 mounted cleanly on the West side wall (never collides with bedroom wall!)
+      registerPortalDoor37(chunk, `sw_spawn_door37`, -7.90, 0.0, 2.5, 1, 0, 0.55, cx, cz, tier);
+      placeDecor(chunk, 'chalk_1', -3.6, 1.85, 5.14, 1.85, 0.68, 0.04);
     }
-    if (pal.isOvergrown) placeOvergrownVines(chunk, isRight ? 0 : -CHUNK_SIZE, 0, 0, h0);
     return;
   }
 
   // Forward welcoming stairwell vestibule at (cx=-1..0, cz=-1, tier=0) — keeps center x ∈ [-3.2,+3.2] open,
-  // provides stairs BOTH UP and DOWN + sealed walls + interactive Portal Door #37!
+  // provides stairs going UP cleanly through a real ceiling cutout (zero ceiling collisions!) + Portal Door #37!
   if (tier === 0 && cz === -1 && (cx === 0 || cx === -1)) {
     const isRight = cx === 0;
     const fx = isRight ? 4.2 : -4.2;
     placeSolid(chunk, pal.floor, fx, -0.22, midZ, 8.4, 0.44, CHUNK_SIZE, 'concrete');
-    placeSolid(chunk, pal.floor, fx, H - 0.22, midZ, 8.4, 0.44, CHUNK_SIZE, 'concrete');
+    if (isRight) {
+      // Right vestibule ceiling has a REAL stairwell opening above the ascending stair flight (x ∈ [3.6, 6.8], z ∈ [oz+3.8, oz+13.0])!
+      placeSlabWithStairCutout(chunk, pal.floor, 0, oz, H, 0.44, 3.6, 6.8, oz + 3.8, oz + 13.0, pal.railColor);
+    } else {
+      placeSolid(chunk, pal.floor, fx, H - 0.22, midZ, 8.4, 0.44, CHUNK_SIZE, 'concrete');
+    }
     // Sealed outer corridor walls with inset window bay on the far side (zero gaps!)
     const outerX = isRight ? 8.18 : -8.18;
     placeSolid(chunk, pal.wall, outerX, H * 0.5, oz + 3.2, 0.44, H + 0.08, 6.4, 'concrete');
@@ -1257,36 +1650,40 @@ function buildStairwellChunk(
       oz + 3.2,
       isRight ? -1 : 1,
       0,
-      isRight ? 0.80 : 0.42, // Right door often shows recursive self-view!
+      isRight ? 0.80 : 0.42,
       cx,
       cz,
       tier
     );
 
-    // Ascend stair flight on right side (z: -4.2 -> -10.8) reaching +2.8m landing
     if (isRight) {
-      buildStairFlight(chunk, pal.floor, 5.2, oz + 12.6, 0.0, H * 0.5, 5.4, 2.4, 'z', -1);
-      placeSolid(chunk, pal.floor, 5.2, H * 0.5 - 0.20, oz + 5.6, 2.8, 0.40, 3.2, 'concrete');
+      // Complete ascending 2-flight stair reaching full +H upper landing cleanly through the cutout!
+      buildStairFlight(chunk, pal.floor, 5.2, oz + 12.8, 0.0, H * 0.5, 4.8, 2.4, 'z', -1);
+      placeSolid(chunk, pal.floor, 5.2, H * 0.5 - 0.20, oz + 6.4, 2.8, 0.40, 3.2, 'concrete');
+      buildStairFlight(chunk, pal.floor, 5.2, oz + 4.8, H * 0.5, H * 0.5, 4.0, 2.4, 'z', -1);
       placeDecor(chunk, pal.lightKind, 0.0, H - 0.48, midZ, 0.34, 0.12, 0.34, { color: pal.lightColor });
       chunk.lamps.push({ x: 0.0, y: H - 0.85, z: midZ, intensity: 4.5, unstable: pal.isRuined, phase: 1.4, fixture: 'none' });
       chunk.landmarkAnchors.push({ x: 0.0, y: 1.4, z: midZ, kind: 'door37_enfilade', labelRu: 'Коридор дверей №37' });
     } else {
-      // Garbage chute pipe + electrical box + ceiling cables on left vestibule
-      placeSolid(chunk, 'prop_accent', -5.8, H * 0.5, oz + 12.8, 0.62, H, 0.62, 'stone', { color: 0x3b4244 });
+      // Garbage chute pipe mounted flush against outer wall (never floating in mid-room!)
+      placeSolid(chunk, 'prop_accent', -7.52, H * 0.5, oz + 13.6, 0.56, H, 0.56, 'stone', { color: 0x3b4244 });
       chunk.landmarkAnchors.push({ x: -4.2, y: 1.4, z: midZ, kind: 'stairwell37_shaft', labelRu: 'Лестничный пролёт №37' });
     }
-    if (pal.isOvergrown) placeOvergrownVines(chunk, ox, oz, 0, h1);
+    if (pal.isOvergrown) placeStairwellRootSystem(chunk, ox, oz, 0, h1);
+    if (pal.isBurned) placeBurnedFireDamage(chunk, ox, oz, 0, h1);
     return;
   }
 
-  // --- 6 DIVERSE PROCEDURAL STAIRWELL #37 MODULES ---
+  // --- 8 DIVERSE PROCEDURAL STAIRWELL #37 MODULES ---
   // 0 = Full Multi-Story Sealed Stairwell Shaft (continuous flights BOTH UP AND DOWN!)
   // 1 = Collapsed Parkour Stairwell Flight (mandatory wallrun + springboard across broken flight!)
   // 2 = Branching Soviet Apartment Corridor Enfilade (T-junctions, alcoves, mailboxes & Portal Doors #37!)
-  // 3 = Working Elevator Hall (enterable elevator cabin shifting into another Stairwell variant + side stairs!)
+  // 3 = Working Elevator Hall (fixed 1.64m portal + real staircase ceiling cutout + cabin ride!)
   // 4 = Dusk-Window Recursive Gallery (spacious sealed hall with deep window bays & Portal Doors!)
-  // 5 = Utility & Piping Branch Corridor (radiators, trash chutes, obstacle vaulting & rare cross-biome doors!)
-  const mod = Math.abs(cx * 5 + cz * 3 + tier * 7) % 6;
+  // 5 = Utility & Piping Branch Corridor (radiators, obstacle vaulting & camouflaged transitions!)
+  // 6 = Attic & Elevator Machine Room (winch drums, slide-under HVAC ducts & parkour beams!)
+  // 7 = Hard-to-Reach Secret: "Inverted Flat #37-B" (upside-down furniture & root/fire core anomaly!)
+  const mod = Math.abs(cx * 5 + cz * 3 + tier * 7) % 8;
 
   if (mod === 0) {
     buildSealedStairwellShaft(chunk, ox, oz, base, cx, cz, tier, h0 > 0.5, h1 > 0.5, pal, false);
@@ -1298,8 +1695,12 @@ function buildStairwellChunk(
     buildElevatorHallChunk(chunk, ox, oz, base, cx, cz, tier, h0, h1, h2, pal);
   } else if (mod === 4) {
     buildWindowGalleryChunk(chunk, ox, oz, base, cx, cz, tier, h0, h1, h2, pal);
-  } else {
+  } else if (mod === 5) {
     buildUtilityBranchChunk(chunk, ox, oz, base, cx, cz, tier, h0, h1, h2, pal);
+  } else if (mod === 6) {
+    buildAtticMachineRoomChunk(chunk, ox, oz, base, cx, cz, tier, h0, h1, h2, pal);
+  } else {
+    buildSecretInvertedFlatChunk(chunk, ox, oz, base, cx, cz, tier, h0, h1, h2, pal);
   }
 }
 
@@ -1380,8 +1781,9 @@ function buildSealedStairwellShaft(
       buildStairFlight(chunk, pal.floor, midX + 1.9, f2StartZ, midY, H * 0.5, 5.0, 2.8, 'z', f2Dir);
     }
 
-    // Iron central flight divider & shaft guardrails
-    placeSolid(chunk, 'prop_accent', midX, fy + H * 0.5, midZ, 0.14, H, 6.2, 'stone', { color: pal.railColor, railing: true });
+    // Grounded steel stair posts & landing guardrails (ZERO floating giant central curtain slabs!)
+    placeSolid(chunk, 'prop_accent', midX, fy + H * 0.5, oz + 4.9, 0.16, H, 0.16, 'stone', { color: pal.railColor });
+    placeSolid(chunk, 'prop_accent', midX, fy + H * 0.5, oz + CHUNK_SIZE - 4.9, 0.16, H, 0.16, 'stone', { color: pal.railColor });
     placeSolid(chunk, 'prop_accent', ox + 4.15, fy + 0.55, midZ, 0.16, 1.05, 7.0, 'stone', { color: pal.railColor, railing: true });
     if (!(collapsedParkour && s === 0)) {
       placeSolid(chunk, 'prop_accent', ox + CHUNK_SIZE - 4.15, fy + 0.55, midZ, 0.16, 1.05, 7.0, 'stone', { color: pal.railColor, railing: true });
@@ -1410,16 +1812,17 @@ function buildSealedStairwellShaft(
         cz,
         tier
       );
-      // Garbage chute & mailbox bank on opposite landing wall
-      placeSolid(chunk, 'prop_accent', ox + CHUNK_SIZE - 0.85, fy + H * 0.5, oz + CHUNK_SIZE - 4.1, 0.56, H, 0.56, 'stone', { color: 0x3b4446 });
-      placeSolid(chunk, 'prop_accent', ox + CHUNK_SIZE - 0.56, fy + 1.52, oz + CHUNK_SIZE - 2.2, 0.22, 1.15, 1.35, 'stone', { color: 0x3c4b52 });
+      // Garbage chute & mailbox bank mounted flush against opposite landing wall (ZERO floating gap!)
+      placeSolid(chunk, 'prop_accent', ox + CHUNK_SIZE - 0.72, fy + H * 0.5, oz + CHUNK_SIZE - 4.1, 0.56, H, 0.56, 'stone', { color: 0x3b4446 });
+      placeSolid(chunk, 'prop_accent', ox + CHUNK_SIZE - 0.54, fy + 1.52, oz + CHUNK_SIZE - 2.2, 0.22, 1.15, 1.35, 'stone', { color: 0x3c4b52 });
     }
 
     // Flush ceiling fixture (no floating desk lamp!)
     placeDecor(chunk, pal.lightKind, midX, fy + H - 0.48, oz + 2.4, 0.34, 0.12, 0.34, { color: pal.lightColor });
 
     if (s === 0) {
-      if (pal.isOvergrown) placeOvergrownVines(chunk, ox, oz, fy, hasChalk ? 0.8 : 0.3);
+      if (pal.isOvergrown) placeStairwellRootSystem(chunk, ox, oz, fy, hasChalk ? 0.8 : 0.3);
+      if (pal.isBurned) placeBurnedFireDamage(chunk, ox, oz, fy, hasChalk ? 0.8 : 0.3);
       if (hasChalk) {
         placeDecor(chunk, 'chalk_1', ox + 0.48, fy + 1.9, oz + 4.1, 0.04, 0.68, 1.85);
       }
@@ -1531,7 +1934,8 @@ function buildBranchingCorridorChunk(
     placeDecor(chunk, pal.lightKind, midX, fy + H - 0.48, midZ, 0.34, 0.12, 0.34, { color: pal.lightColor });
 
     if (f === 0) {
-      if (pal.isOvergrown) placeOvergrownVines(chunk, ox, oz, fy, h0);
+      if (pal.isOvergrown) placeStairwellRootSystem(chunk, ox, oz, fy, h0);
+      if (pal.isBurned) placeBurnedFireDamage(chunk, ox, oz, fy, h0);
       chunk.lamps.push({
         x: midX,
         y: fy + H - 0.85,
@@ -1548,9 +1952,9 @@ function buildBranchingCorridorChunk(
 
 /**
  * Working Soviet Elevator Hall!
- * Builds a real enterable elevator cabin (3 solid walls + floor + ceiling, open front shaft
- * whose animated sliding doors & ride sequence are driven by PortalDoorAndElevator via chunk.elevators!),
- * plus full sealed window bay and side staircase!
+ * - Exact 1.64m concrete elevator jamb piers framing the sliding twin metal doors cleanly!
+ * - Real stairwell ceiling cutout (`placeSlabWithStairCutout`) + guardrails so the side stairs
+ *   actually climb smoothly between floors instead of dead-ending into a solid ceiling!
  */
 function buildElevatorHallChunk(
   chunk: ChunkData,
@@ -1571,8 +1975,16 @@ function buildElevatorHallChunk(
 
   for (let f = 0; f < 3; f++) {
     const fy = base + f * H;
-    placeSolid(chunk, pal.floor, midX, fy - 0.22, midZ, CHUNK_SIZE, 0.44, CHUNK_SIZE, 'concrete');
-    placeSolid(chunk, pal.floor, midX, fy + H - 0.22, midZ, CHUNK_SIZE, 0.44, CHUNK_SIZE, 'concrete');
+    // Floor 0 is a solid foundation slab; upper floors have a clean rectangular stairwell cutout with safety railings!
+    if (f === 0) {
+      placeSolid(chunk, pal.floor, midX, fy - 0.22, midZ, CHUNK_SIZE, 0.44, CHUNK_SIZE, 'concrete');
+    }
+    if (f < 2) {
+      // Ceiling above floor f (= floor of f+1) gets an exact cutout around the companion staircase (x ∈ [3.1, 8.3], z ∈ [5.8, 13.4])!
+      placeSlabWithStairCutout(chunk, pal.floor, ox, oz, fy + H, 0.44, ox + 3.1, ox + 8.3, oz + 5.8, oz + 13.4, pal.railColor);
+    } else {
+      placeSolid(chunk, pal.floor, midX, fy + H - 0.22, midZ, CHUNK_SIZE, 0.44, CHUNK_SIZE, 'concrete');
+    }
 
     // Structural corner columns sealed full height
     for (const [px, pz] of [
@@ -1588,23 +2000,21 @@ function buildElevatorHallChunk(
     placeSealedWindowBay(chunk, pal.wall, ox + 0.22, fy, midZ, 5.2, 'x', 1, pal.isUnfinished);
 
     // WORKING ENTERABLE SOVIET ELEVATOR SHAFT & CABIN on East side!
-    // Cabin interior: x ∈ [ox + 13.6, ox + 16.0] (2.4m deep), z ∈ [midZ - 1.15, midZ + 1.15] (2.3m wide), height 2.65m!
-    // Front portal opens toward -X at x = ox + 13.6!
+    // Front portal opens toward -X at x = cabFrontX (ox + 13.6) with EXACT 1.64m clear doorway (z ∈ [midZ - 0.82, midZ + 0.82])!
     const cabCenterX = ox + CHUNK_SIZE - 2.0; // ox + 14.8
     const cabFrontX = ox + CHUNK_SIZE - 3.2;  // ox + 13.6
-    // Rear cabin wall, side cabin walls, cabin header & upper shaft wall (100% solid colliders!)
+    // Rear cabin wall & full-height side shaft walls (100% solid colliders!)
     placeSolid(chunk, pal.wall, ox + CHUNK_SIZE - 0.42, fy + H * 0.5, midZ, 0.52, H + 0.08, 4.8, 'concrete');
-    placeSolid(chunk, pal.wall, cabCenterX, fy + H * 0.5, midZ - 1.45, 2.7, H + 0.08, 0.48, 'concrete');
-    placeSolid(chunk, pal.wall, cabCenterX, fy + H * 0.5, midZ + 1.45, 2.7, H + 0.08, 0.48, 'concrete');
-    // Front wall header above 2.52m elevator doorway
-    placeSolid(chunk, pal.wall, cabFrontX, fy + 2.52 + (H - 2.52) * 0.5, midZ, 0.36, H - 2.52 + 0.08, 2.9, 'concrete');
-    // Interior cabin wood/metal lining + interior ceiling light + button panel!
-    placeDecor(chunk, 'prop_accent', ox + CHUNK_SIZE - 0.76, fy + 1.32, midZ, 0.06, 2.50, 2.28, { color: pal.isBurned ? 0x26201f : 0x5c4632 });
-    placeDecor(chunk, pal.lightKind, cabCenterX, fy + 2.46, midZ, 0.55, 0.08, 0.55, { color: pal.lightColor });
-    // Exterior call button box + interior floor button panel
-    placeDecor(chunk, 'prop_accent', cabFrontX - 0.22, fy + 1.28, midZ + 1.38, 0.08, 0.28, 0.16, { color: 0x3b4448 });
-    placeDecor(chunk, 'emissive_warm', cabFrontX - 0.27, fy + 1.28, midZ + 1.38, 0.03, 0.06, 0.06, { color: 0xf2c060 });
-    placeDecor(chunk, 'prop_accent', cabCenterX - 0.35, fy + 1.28, midZ + 1.18, 0.22, 0.44, 0.06, { color: 0x2c3336 });
+    placeSolid(chunk, pal.wall, cabCenterX, fy + H * 0.5, midZ - 1.48, 2.7, H + 0.08, 0.48, 'concrete');
+    placeSolid(chunk, pal.wall, cabCenterX, fy + H * 0.5, midZ + 1.48, 2.7, H + 0.08, 0.48, 'concrete');
+    // Front shaft concrete jamb piers narrowing the opening to an exact 1.64m doorway (sliding leaves tuck neatly behind them!)
+    placeSolid(chunk, pal.wall, cabFrontX, fy + 1.28, midZ - 1.18, 0.38, 2.56, 0.72, 'concrete');
+    placeSolid(chunk, pal.wall, cabFrontX, fy + 1.28, midZ + 1.18, 0.38, 2.56, 0.72, 'concrete');
+    // Front wall header sealing above the 2.56m elevator doorway
+    placeSolid(chunk, pal.wall, cabFrontX, fy + 2.56 + (H - 2.56) * 0.5, midZ, 0.38, H - 2.56 + 0.08, 3.10, 'concrete');
+    // Exterior call button box mounted cleanly on the right front pier
+    placeDecor(chunk, 'prop_accent', cabFrontX - 0.22, fy + 1.28, midZ + 1.18, 0.07, 0.26, 0.15, { color: 0x3b4448 });
+    placeDecor(chunk, 'emissive_warm', cabFrontX - 0.26, fy + 1.28, midZ + 1.18, 0.025, 0.06, 0.06, { color: 0xf2c060 });
 
     // Register working elevator on floor 0 & 1!
     if (f === 0 || f === 1) {
@@ -1618,7 +2028,7 @@ function buildElevatorHallChunk(
       });
     }
 
-    // Companion staircase in the north-west quadrant linking floors cleanly
+    // Companion staircase in the north-west quadrant rising cleanly right through the ceiling cutout!
     if (f < 2) {
       buildStairFlight(chunk, pal.floor, ox + 4.4, oz + 12.8, fy, H * 0.5, 4.4, 2.2, 'z', -1);
       placeSolid(chunk, pal.floor, ox + 5.7, fy + H * 0.5 - 0.20, oz + 7.2, 4.8, 0.40, 2.4, 'concrete');
@@ -1627,7 +2037,8 @@ function buildElevatorHallChunk(
 
     placeDecor(chunk, pal.lightKind, midX - 1.2, fy + H - 0.48, midZ, 0.38, 0.12, 0.38, { color: pal.lightColor });
     if (f === 0) {
-      if (pal.isOvergrown) placeOvergrownVines(chunk, ox, oz, fy, h1);
+      if (pal.isOvergrown) placeStairwellRootSystem(chunk, ox, oz, fy, h1);
+      if (pal.isBurned) placeBurnedFireDamage(chunk, ox, oz, fy, h1);
       chunk.lamps.push({
         x: midX - 1.2,
         y: fy + H - 0.85,
@@ -1688,7 +2099,7 @@ function buildWindowGalleryChunk(
         tier
       );
       if (pal.isOvergrown) {
-        placeOvergrownVines(chunk, ox, oz, fy, h2);
+        placeStairwellRootSystem(chunk, ox, oz, fy, h2);
         // Rain puddle collected beneath the weathered window
         chunk.waterVolumes.push({
           minX: ox + 1.0,
@@ -1700,6 +2111,7 @@ function buildWindowGalleryChunk(
           kind: 'shallow',
         });
       }
+      if (pal.isBurned) placeBurnedFireDamage(chunk, ox, oz, fy, h2);
       placeDecor(chunk, pal.lightKind, midX, fy + H - 0.48, midZ, 0.36, 0.12, 0.36, { color: pal.lightColor });
       chunk.lamps.push({
         x: midX,
@@ -1782,7 +2194,8 @@ function buildUtilityBranchChunk(
         cz,
         tier
       );
-      if (pal.isOvergrown) placeOvergrownVines(chunk, ox, oz, fy, h0);
+      if (pal.isOvergrown) placeStairwellRootSystem(chunk, ox, oz, fy, h0);
+      if (pal.isBurned) placeBurnedFireDamage(chunk, ox, oz, fy, h0);
       placeDecor(chunk, pal.lightKind, midX, fy + H - 0.48, midZ + 2.4, 0.34, 0.12, 0.34, { color: pal.lightColor });
       chunk.lamps.push({
         x: midX,
@@ -1795,4 +2208,179 @@ function buildUtilityBranchChunk(
       });
     }
   }
+}
+
+/**
+ * NEW Module 6: Attic & Elevator Machine Room ("Чердак и лифтовая машинная")
+ * Giant industrial elevator hoist winches, low galvanized ventilation ducts (1.40m clean slide clearance!),
+ * concrete roof trusses, and elevated parkour catwalk beams!
+ */
+function buildAtticMachineRoomChunk(
+  chunk: ChunkData,
+  ox: number,
+  oz: number,
+  base: number,
+  cx: number,
+  cz: number,
+  tier: number,
+  h0: number,
+  h1: number,
+  h2: number,
+  pal: ReturnType<typeof getStairwellPaletteKinds>
+): void {
+  const midX = ox + CHUNK_SIZE * 0.5;
+  const midZ = oz + CHUNK_SIZE * 0.5;
+  const H = STAIRWELL_STORY_H;
+
+  for (let f = 0; f < 2; f++) {
+    const fy = base + f * H;
+    placeSolid(chunk, pal.floor, midX, fy - 0.22, midZ, CHUNK_SIZE, 0.44, CHUNK_SIZE, 'concrete');
+    placeSolid(chunk, pal.floor, midX, fy + H - 0.22, midZ, CHUNK_SIZE, 0.44, CHUNK_SIZE, 'concrete');
+
+    // Heavy concrete machinery pedestals & giant steel elevator cable winch drum
+    placeSolid(chunk, pal.wall, midX - 2.6, fy + 0.65, midZ - 1.8, 3.6, 1.3, 3.2, 'concrete');
+    placeSolid(chunk, 'prop_accent', midX - 2.6, fy + 2.15, midZ - 1.8, 2.2, 1.8, 2.0, 'stone', { color: 0x364044 });
+    // Vertical elevator traction cables descending straight through floor slot!
+    for (let c = -1; c <= 1; c++) {
+      placeDecor(chunk, 'prop_accent', midX - 2.6 + c * 0.35, fy + H * 0.5, midZ - 1.8, 0.05, H, 0.05, { color: 0x1c2022 });
+    }
+
+    // Massive low-slung galvanized ventilation duct crossing the hall with 1.40m slide-under clearance!
+    placeSolid(chunk, 'prop_accent', midX + 3.2, fy + 2.25, midZ + 2.0, 7.6, 1.70, 1.25, 'stone', { color: 0x5c6466 });
+    placeParkourHint(chunk, 'parkour_hint_stairwell', midX + 3.2, fy + 1.65, midZ + 2.66, 4.8, 0.48, 'z');
+    // Springboard crate beside the winch pedestal to vault onto the upper concrete service beams (+3.2m)!
+    placeSpringboardBlock(chunk, 'prop_accent', 'parkour_hint_stairwell', midX + 1.2, fy, midZ - 2.2, 1.4, 0.72, 1.2, 'x', -1, 0x564635);
+    placeSolid(chunk, pal.floor, midX + 3.8, fy + 3.2, midZ - 3.6, 5.2, 0.38, 2.6, 'concrete');
+
+    // Deeply hidden maintenance crawlspace transition tucked behind the upper HVAC rack -> Flooded Sluices or Atrium!
+    if (f === 0 && h2 > 0.76 && Math.abs(cx) + Math.abs(cz) >= 2) {
+      placeSolid(chunk, pal.wall, ox + CHUNK_SIZE - 0.35, fy + 4.4, midZ - 3.6, 0.48, 2.4, 2.6, 'concrete');
+      placeDecor(chunk, 'prop_accent', ox + CHUNK_SIZE - 0.62, fy + 4.2, midZ - 3.6, 0.10, 1.95, 1.25, { color: 0x2c3234 });
+      chunk.biomeTransitions.push({
+        id: `sw_attic_hidden_${cx}_${cz}_${tier}`,
+        x: ox + CHUNK_SIZE - 1.25,
+        y: fy + 3.8,
+        z: midZ - 3.6,
+        radius: 1.15,
+        targetTheme: h1 > 0.5 ? 'sluice' : 'atrium',
+        style: 'drain_tunnel',
+        labelRu: 'Технический люк чердака',
+      });
+    }
+
+    if (f === 0) {
+      if (pal.isOvergrown) placeStairwellRootSystem(chunk, ox, oz, fy, h1);
+      if (pal.isBurned) placeBurnedFireDamage(chunk, ox, oz, fy, h1);
+      placeDecor(chunk, pal.lightKind, midX, fy + H - 0.48, midZ + 3.4, 0.36, 0.12, 0.36, { color: pal.lightColor });
+      chunk.lamps.push({
+        x: midX,
+        y: fy + H - 0.85,
+        z: midZ + 3.4,
+        intensity: 4.3,
+        unstable: pal.isRuined,
+        phase: h0 * 14,
+        fixture: 'none',
+      });
+      chunk.landmarkAnchors.push({ x: midX, y: fy + 1.5, z: midZ, kind: 'attic_machine', labelRu: 'Чердак и лифтовая машинная' });
+    }
+  }
+}
+
+/**
+ * NEW Module 7: HARD-TO-REACH STAIRWELL SECRET — "Inverted Apartment #37-B" ("Перевёрнутый Быт")!
+ * Reached via broken stairwell stub + springboard + horizontal wallrun along the shaft wall onto the
+ * secluded upper floor (+5.6m). Inside: an entire Soviet apartment glued UPSIDE-DOWN to the ceiling
+ * (bed, wardrobe, table, doorframes, hanging chandelier) with a giant central root/fire anomaly knot!
+ */
+function buildSecretInvertedFlatChunk(
+  chunk: ChunkData,
+  ox: number,
+  oz: number,
+  base: number,
+  cx: number,
+  cz: number,
+  tier: number,
+  h0: number,
+  h1: number,
+  _h2: number,
+  pal: ReturnType<typeof getStairwellPaletteKinds>
+): void {
+  const midX = ox + CHUNK_SIZE * 0.5;
+  const midZ = oz + CHUNK_SIZE * 0.5;
+  const H = STAIRWELL_STORY_H;
+
+  // Lower collapsed entry hall (y = base) with parkour climb up to the secret +H apartment!
+  placeSolid(chunk, pal.floor, midX, base - 0.22, midZ, CHUNK_SIZE, 0.44, CHUNK_SIZE, 'concrete');
+  // Upper floor at y = base + H WITH a wide parkour shaft cutout on the South-West side
+  placeSlabWithStairCutout(chunk, pal.floor, ox, oz, base + H, 0.44, ox + 1.2, ox + 7.6, oz + 7.8, oz + 15.6, pal.railColor);
+  // Sealed roof above the secret upper apartment (y = base + 2*H)
+  placeSolid(chunk, pal.floor, midX, base + 2 * H - 0.22, midZ, CHUNK_SIZE, 0.44, CHUNK_SIZE, 'concrete');
+
+  // Parkour ascent route inside the shaft cutout: broken stair stub -> springboard -> long wallrun wall -> upper landing!
+  buildStairFlight(chunk, pal.floor, ox + 3.2, oz + 14.8, base, 1.5, 2.6, 2.2, 'z', -1);
+  placeSpringboardBlock(chunk, 'prop_accent', 'parkour_hint_stairwell', ox + 3.2, base + 1.5, oz + 11.6, 1.6, 0.68, 1.1, 'z', -1, 0x4c524f);
+  placeSolid(chunk, pal.wall, ox + 0.55, base + H, midZ, 0.50, H * 2, CHUNK_SIZE, 'concrete');
+  placeParkourHint(chunk, 'parkour_hint_stairwell', ox + 0.84, base + 3.9, oz + 10.2, 6.2, 1.35, 'x');
+  // Mid-height wallrun catch ledge (+3.6m) + second springboard up to +5.6m secret threshold!
+  placeSolid(chunk, pal.floor, ox + 2.6, base + 3.6, oz + 6.8, 3.0, 0.36, 2.6, 'concrete');
+  placeSpringboardBlock(chunk, 'prop_accent', 'parkour_hint_stairwell', ox + 3.4, base + 3.78, oz + 6.8, 1.1, 0.64, 1.5, 'x', -1, 0x4c524f);
+
+  // SECRET UPPER CHAMBER: "INVERTED APARTMENT #37-B" (y = base + H .. base + 2*H)
+  const sy = base + H;
+  const ceilY = base + 2 * H - 0.44;
+  // Enclosed perimeter walls framing the surreal secret apartment
+  placeSolid(chunk, pal.wall, ox + CHUNK_SIZE - 0.22, sy + H * 0.5, midZ, 0.44, H + 0.08, CHUNK_SIZE, 'concrete');
+  placeSolid(chunk, pal.wall, midX, sy + H * 0.5, oz + 0.22, CHUNK_SIZE, H + 0.08, 0.44, 'concrete');
+  placeSolid(chunk, pal.wall, midX, sy + H * 0.5, oz + CHUNK_SIZE - 0.22, CHUNK_SIZE, H + 0.08, 0.44, 'concrete');
+
+  // THEMATIC STAIRWELL ANOMALY: Upside-down Soviet apartment furniture bolted to the CEILING!
+  const roomX = ox + 11.6;
+  const roomZ = oz + 6.4;
+  // Upside-down Soviet bed & red blanket hanging from the ceiling!
+  placeDecor(chunk, 'prop_accent', roomX - 2.2, ceilY - 0.28, roomZ - 2.0, 1.45, 0.34, 2.18, { color: 0x523422 });
+  placeDecor(chunk, 'prop_accent', roomX - 2.2, ceilY - 0.52, roomZ - 2.0, 1.32, 0.22, 1.72, { color: 0x622c26 });
+  // Upside-down Soviet lacquered wardrobe hanging down from ceiling!
+  placeDecor(chunk, 'prop_accent', roomX + 2.6, ceilY - 1.05, roomZ - 2.6, 1.22, 2.10, 0.72, { color: 0x5c361e });
+  // Upside-down dining table & four legs pointing downward into thin air!
+  placeDecor(chunk, 'prop_accent', roomX + 0.4, ceilY - 0.78, roomZ + 1.8, 1.65, 0.10, 1.15, { color: 0x6a472c });
+  for (const [lx, lz] of [[-0.7, -0.45], [0.7, -0.45], [-0.7, 0.45], [0.7, 0.45]]) {
+    placeDecor(chunk, 'prop_accent', roomX + 0.4 + lx, ceilY - 0.38, roomZ + 1.8 + lz, 0.09, 0.76, 0.09, { color: 0x4d321d });
+  }
+  // Upside-down glowing floor lamp standing on the floor pointing UPWARD!
+  placeDecor(chunk, pal.lightKind, roomX, sy + 0.14, roomZ, 0.48, 0.14, 0.48, { color: pal.lightColor });
+
+  // Central Anomaly Knot piercing through the center of the Inverted Apartment:
+  // Giant tangled 3D root nexus (or charred smoldering beam sculpture in burned_emergency!)
+  if (pal.isBurned) {
+    placeBurnedFireDamage(chunk, ox, oz, sy, h0);
+    placeDecor(chunk, 'emissive_red', roomX, sy + 2.4, roomZ, 0.65, 4.4, 0.65, { color: 0xf05220, rotZ: 0.18 });
+  } else {
+    placeRootSegment(chunk, roomX - 1.4, sy - 0.2, roomZ - 1.2, roomX + 0.2, sy + 2.6, roomZ + 0.1, 0.46, 0x5c4632);
+    placeRootSegment(chunk, roomX + 0.2, sy + 2.6, roomZ + 0.1, roomX + 1.8, ceilY + 0.2, roomZ + 1.4, 0.38, 0x4c3a28);
+    placeRootSegment(chunk, roomX + 1.6, sy - 0.2, roomZ - 0.8, roomX - 0.1, sy + 2.8, roomZ + 0.4, 0.36, 0x54402d);
+    placeRootSegment(chunk, roomX - 0.1, sy + 2.8, roomZ + 0.4, roomX - 2.1, ceilY + 0.2, roomZ - 1.3, 0.26, 0x624b34);
+    placeRootSegment(chunk, roomX + 0.2, sy + 2.6, roomZ + 0.1, roomX + 2.6, sy + 1.4, roomZ - 1.6, 0.18, 0x594430);
+  }
+
+  chunk.plaques.push({
+    x: roomX - 1.8,
+    y: sy + 0.04,
+    z: roomZ + 2.4,
+    rotY: 0.5,
+    variant: 3,
+    codeText: 'СЕКРЕТ ПОДЪЕЗДА · КВАРТИРА №37-Б',
+    subText: 'Потолок и пол перепутали, кто из них держит этот дом. Кто-то всё ещё стелет постель наверху.',
+    noteId: `secret_stairwell_inverted_${cx}_${cz}_${tier}`,
+    loreIdx: 24,
+  });
+  chunk.lamps.push({
+    x: roomX,
+    y: sy + 2.2,
+    z: roomZ,
+    intensity: 5.2,
+    unstable: pal.isRuined,
+    phase: h1 * 12,
+    fixture: 'none',
+  });
+  chunk.landmarkAnchors.push({ x: roomX, y: sy + 1.5, z: roomZ, kind: 'secret_stairwell_inverted', labelRu: 'Квартира №37-Б' });
 }

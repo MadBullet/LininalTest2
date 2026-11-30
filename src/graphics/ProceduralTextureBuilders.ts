@@ -1959,41 +1959,81 @@ function buildMiscJob(): Record<string, RawTextureBuffer> {
       width: w, height: h, data: extractPixels(rcCtx, w, h, 10, 37302), srgb: true, repeat: true,
     };
 
-    // 10d. Burned emergency stairwell wall (heavy charcoal soot rising from bottom, blistered paint)
+    // 10d. Burned emergency stairwell wall (unmistakable fire-damaged plaster, charred soot tongues, exposed red-brown brick & ash — calibrated albedo so flashlight beams carve dramatic texture!)
     const [, bwCtx] = makeCanvas(w, h);
     const bwRand = mulberry32(37401);
-    bwCtx.fillStyle = '#363230';
+    // Smoked pale-ash plaster base so flashlight reveals rich fire damage instead of swallowing light
+    bwCtx.fillStyle = '#92887e';
     bwCtx.fillRect(0, 0, w, h);
-    const sootGrad = bwCtx.createLinearGradient(0, 0, 0, h);
-    sootGrad.addColorStop(0, 'rgba(12,10,10,0.82)');
-    sootGrad.addColorStop(0.42, 'rgba(28,22,20,0.55)');
-    sootGrad.addColorStop(0.75, 'rgba(52,42,36,0.30)');
-    sootGrad.addColorStop(1, 'rgba(20,16,15,0.78)');
-    bwCtx.fillStyle = sootGrad;
-    bwCtx.fillRect(0, 0, w, h);
-    for (let i = 0; i < 240; i++) {
-      const cx = bwRand() * w, cy = bwRand() * h, rad = 12 + bwRand() * 52;
-      const g = bwCtx.createRadialGradient(cx, cy, 1, cx, cy, rad);
-      g.addColorStop(0, bwRand() < 0.72 ? 'rgba(10,8,8,0.44)' : 'rgba(92,58,42,0.22)');
-      g.addColorStop(1, 'rgba(0,0,0,0)');
-      bwCtx.fillStyle = g;
-      bwCtx.fillRect(cx - rad, cy - rad, rad * 2, rad * 2);
+    // Blistered peeling old green stairwell paint remnants near lower half
+    bwCtx.fillStyle = 'rgba(72, 84, 70, 0.42)';
+    bwCtx.fillRect(0, h * 0.48, w, h * 0.52);
+    // Exposed heat-cracked terracotta/brown brick patches where plaster spalled off in the fire
+    for (let p = 0; p < 16; p++) {
+      const px = bwRand() * (w - 90);
+      const py = 40 + bwRand() * (h - 110);
+      const pw = 42 + bwRand() * 76;
+      const ph = 28 + bwRand() * 54;
+      bwCtx.fillStyle = '#7e4936';
+      bwCtx.fillRect(px, py, pw, ph);
+      bwCtx.strokeStyle = 'rgba(42, 34, 30, 0.75)';
+      bwCtx.lineWidth = 2;
+      for (let by = py; by < py + ph; by += 12) {
+        bwCtx.beginPath(); bwCtx.moveTo(px, by); bwCtx.lineTo(px + pw, by); bwCtx.stroke();
+      }
+      for (let bx = px; bx < px + pw; bx += 22) {
+        bwCtx.beginPath(); bwCtx.moveTo(bx, py); bwCtx.lineTo(bx, py + ph); bwCtx.stroke();
+      }
     }
-    for (let s = 0; s < 36; s++) {
-      const sx = bwRand() * w, sy = bwRand() * h;
-      bwCtx.fillStyle = 'rgba(8,7,7,0.52)';
-      bwCtx.fillRect(sx, sy, 2 + bwRand() * 6, 40 + bwRand() * 140);
+    // Dramatic rising flame-lick soot plumes & smoke scorching toward the ceiling
+    for (let fl = 0; fl < 22; fl++) {
+      const fx = bwRand() * w;
+      const fy = h * (0.28 + bwRand() * 0.65);
+      const fw = 24 + bwRand() * 56;
+      const fh = 120 + bwRand() * 240;
+      const g = bwCtx.createLinearGradient(fx, fy, fx, fy - fh);
+      g.addColorStop(0, 'rgba(18, 14, 12, 0.88)');
+      g.addColorStop(0.45, 'rgba(34, 24, 18, 0.68)');
+      g.addColorStop(0.78, 'rgba(78, 52, 34, 0.34)');
+      g.addColorStop(1, 'rgba(120, 96, 82, 0.0)');
+      bwCtx.fillStyle = g;
+      bwCtx.beginPath();
+      bwCtx.moveTo(fx - fw * 0.5, fy);
+      bwCtx.quadraticCurveTo(fx - fw * 0.25, fy - fh * 0.55, fx + (bwRand() - 0.5) * 26, fy - fh);
+      bwCtx.quadraticCurveTo(fx + fw * 0.25, fy - fh * 0.55, fx + fw * 0.5, fy);
+      bwCtx.closePath();
+      bwCtx.fill();
+    }
+    // Heavy ceiling smoke band & blistered char streaks
+    const ceilSmoke = bwCtx.createLinearGradient(0, 0, 0, 148);
+    ceilSmoke.addColorStop(0, 'rgba(16, 13, 12, 0.90)');
+    ceilSmoke.addColorStop(0.55, 'rgba(34, 26, 22, 0.48)');
+    ceilSmoke.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    bwCtx.fillStyle = ceilSmoke;
+    bwCtx.fillRect(0, 0, w, 148);
+    // Fine ash speckles & heat cracks
+    for (let cr = 0; cr < 28; cr++) {
+      bwCtx.strokeStyle = 'rgba(20, 16, 14, 0.72)';
+      bwCtx.lineWidth = 1.4 + bwRand() * 1.8;
+      bwCtx.beginPath();
+      let cx = bwRand() * w, cy = bwRand() * h;
+      bwCtx.moveTo(cx, cy);
+      for (let st = 0; st < 5; st++) {
+        cx += (bwRand() - 0.5) * 34;
+        cy += (bwRand() - 0.5) * 34;
+        bwCtx.lineTo(cx, cy);
+      }
+      bwCtx.stroke();
     }
     result.stairwellBurnedWallMap = {
-      width: w, height: h, data: extractPixels(bwCtx, w, h, 12, 37402), srgb: true, repeat: true,
+      width: w, height: h, data: extractPixels(bwCtx, w, h, 10, 37402), srgb: true, repeat: true,
     };
 
-    // 10e. Overgrown ivy & damp moss foliage texture (dense matte greens for ruined_overgrown walls/ceilings/floors)
+    // 10e. Overgrown damp moss texture (retained for ground moss accents)
     const [, vfCtx] = makeCanvas(w, h);
     const vfRand = mulberry32(37501);
     vfCtx.fillStyle = '#253622';
     vfCtx.fillRect(0, 0, w, h);
-    // Woody tangled stems
     for (let st = 0; st < 44; st++) {
       vfCtx.strokeStyle = vfRand() < 0.5 ? '#2b331d' : '#3a4224';
       vfCtx.lineWidth = 2.5 + vfRand() * 3.5;
@@ -2003,7 +2043,6 @@ function buildMiscJob(): Record<string, RawTextureBuffer> {
       vfCtx.quadraticCurveTo(x0 + (vfRand() - 0.5) * 140, y0 + (vfRand() - 0.5) * 140, x0 + (vfRand() - 0.5) * 200, y0 + (vfRand() - 0.5) * 200);
       vfCtx.stroke();
     }
-    // Layered matte ivy leaves & moss patches
     for (let lf = 0; lf < 520; lf++) {
       const lx = vfRand() * w, ly = vfRand() * h;
       const lr = 6 + vfRand() * 15;
@@ -2017,6 +2056,138 @@ function buildMiscJob(): Record<string, RawTextureBuffer> {
     }
     result.vineFoliageMap = {
       width: w, height: h, data: extractPixels(vfCtx, w, h, 10, 37502), srgb: true, repeat: true,
+    };
+
+    // 10f. Thick 3D Root Bark Texture (deep longitudinal fibrous bark ridges & damp mossy crevices for Stairwell #37 roots)
+    const [, rbCtx] = makeCanvas(w, h);
+    const rbRand = mulberry32(37601);
+    rbCtx.fillStyle = '#473628';
+    rbCtx.fillRect(0, 0, w, h);
+    for (let x = 0; x < w; x += 4) {
+      const shade = rbRand();
+      const r = Math.round(54 + shade * 38);
+      const g = Math.round(40 + shade * 28);
+      const b = Math.round(28 + shade * 20);
+      rbCtx.fillStyle = `rgb(${r},${g},${b})`;
+      rbCtx.fillRect(x, 0, 5, h);
+    }
+    // Deep twisted bark fissures running along root axis (vertical V)
+    for (let f = 0; f < 95; f++) {
+      let fx = rbRand() * w;
+      rbCtx.strokeStyle = f % 3 === 0 ? 'rgba(20, 14, 10, 0.78)' : 'rgba(92, 74, 52, 0.42)';
+      rbCtx.lineWidth = 1.5 + rbRand() * 4.0;
+      rbCtx.beginPath();
+      rbCtx.moveTo(fx, 0);
+      for (let y = 0; y <= h; y += 32) {
+        fx += (rbRand() - 0.5) * 14;
+        rbCtx.lineTo(fx, y);
+      }
+      rbCtx.stroke();
+    }
+    // Sparse damp moss flecks wedged inside bark cracks
+    for (let m = 0; m < 120; m++) {
+      const mx = rbRand() * w, my = rbRand() * h;
+      const mr = 4 + rbRand() * 14;
+      rbCtx.fillStyle = `rgba(42, ${62 + Math.floor(rbRand() * 28)}, 34, ${0.18 + rbRand() * 0.28})`;
+      rbCtx.beginPath();
+      rbCtx.ellipse(mx, my, mr * 0.55, mr * 1.4, (rbRand() - 0.5) * 0.4, 0, Math.PI * 2);
+      rbCtx.fill();
+    }
+    result.rootBarkMap = {
+      width: w, height: h, data: extractPixels(rbCtx, w, h, 8, 37602), srgb: true, repeat: true,
+    };
+
+    // 10g. Brand-new Soviet Apartment Bedroom Exit Door (warm painted paneled wood, NO "37"!)
+    const [, wdCtx] = makeCanvas(w, h);
+    const wdRand = mulberry32(37701);
+    // Warm aged Soviet cream-ochre oil paint over wood
+    wdCtx.fillStyle = '#c4b394';
+    wdCtx.fillRect(0, 0, w, h);
+    // Subtle vertical brush strokes & aging patina
+    for (let s = 0; s < 220; s++) {
+      wdCtx.fillStyle = wdRand() < 0.5 ? 'rgba(155, 134, 102, 0.12)' : 'rgba(222, 208, 182, 0.10)';
+      wdCtx.fillRect(wdRand() * w, 0, 3 + wdRand() * 9, h);
+    }
+    // Outer stile & rail recessed trim
+    wdCtx.strokeStyle = '#8b775a';
+    wdCtx.lineWidth = 6;
+    wdCtx.strokeRect(18, 16, w - 36, h - 32);
+    // Upper recessed wood panel (classic Soviet interior door)
+    const drawPanel = (px: number, py: number, pw: number, ph: number) => {
+      wdCtx.fillStyle = '#b4a180';
+      wdCtx.fillRect(px, py, pw, ph);
+      wdCtx.strokeStyle = '#6c5a40';
+      wdCtx.lineWidth = 5;
+      wdCtx.strokeRect(px, py, pw, ph);
+      wdCtx.strokeStyle = '#dfd1b6';
+      wdCtx.lineWidth = 3;
+      wdCtx.strokeRect(px + 6, py + 6, pw - 12, ph - 12);
+      wdCtx.fillStyle = '#bdab8b';
+      wdCtx.fillRect(px + 12, py + 12, pw - 24, ph - 24);
+    };
+    drawPanel(62, 54, w - 124, 194);
+    drawPanel(62, 286, w - 124, 174);
+    // Subtle hand-smudge & peeling paint scuffs around lock plate (left side near handle)
+    const smudge = wdCtx.createRadialGradient(w - 58, h * 0.52, 4, w - 58, h * 0.52, 52);
+    smudge.addColorStop(0, 'rgba(64, 52, 38, 0.36)');
+    smudge.addColorStop(1, 'rgba(64, 52, 38, 0)');
+    wdCtx.fillStyle = smudge;
+    wdCtx.fillRect(w - 115, h * 0.52 - 55, 110, 110);
+    // Aged brass mortise lock plate
+    wdCtx.fillStyle = '#8e7442';
+    wdCtx.fillRect(w - 64, h * 0.52 - 28, 22, 72);
+    wdCtx.fillStyle = '#332818';
+    wdCtx.beginPath(); wdCtx.arc(w - 53, h * 0.52 + 22, 4, 0, Math.PI * 2); wdCtx.fill();
+    wdCtx.fillRect(w - 55, h * 0.52 + 22, 4, 12);
+    // Bottom kick-plate scuff marks
+    const kick = wdCtx.createLinearGradient(0, h - 54, 0, h);
+    kick.addColorStop(0, 'rgba(58, 46, 34, 0)');
+    kick.addColorStop(1, 'rgba(58, 46, 34, 0.35)');
+    wdCtx.fillStyle = kick;
+    wdCtx.fillRect(0, h - 54, w, 54);
+    result.wakeupDoorMap = {
+      width: w, height: h, data: extractPixels(wdCtx, w, h, 5, 37702), srgb: true, repeat: false,
+    };
+
+    // 10h. Soviet Passenger Elevator Steel Door Leaf (scratched steel-green paint, rubber edge trim, peephole, capacity stencil)
+    const [, edCtx] = makeCanvas(w, h);
+    const edRand = mulberry32(37801);
+    edCtx.fillStyle = '#5c6b66';
+    edCtx.fillRect(0, 0, w, h);
+    // Brushed worn steel horizontal & vertical scuffs
+    for (let i = 0; i < 240; i++) {
+      edCtx.fillStyle = edRand() < 0.5 ? 'rgba(34, 42, 40, 0.16)' : 'rgba(132, 146, 140, 0.14)';
+      edCtx.fillRect(edRand() * w, edRand() * h, 18 + edRand() * 75, 2 + edRand() * 4);
+    }
+    // Recessed stamped steel door panel border
+    edCtx.strokeStyle = '#36413e';
+    edCtx.lineWidth = 8;
+    edCtx.strokeRect(22, 18, w - 44, h - 36);
+    edCtx.strokeStyle = '#7b8c86';
+    edCtx.lineWidth = 3;
+    edCtx.strokeRect(30, 26, w - 60, h - 52);
+    // Vertical seam rubber bumper strip along edge
+    edCtx.fillStyle = '#222625';
+    edCtx.fillRect(w - 22, 0, 22, h);
+    // Small reinforced dusty glass inspection slit near upper third
+    edCtx.fillStyle = '#2a3432';
+    edCtx.fillRect(w * 0.42, 92, 68, 124);
+    edCtx.fillStyle = '#1b272c';
+    edCtx.fillRect(w * 0.42 + 8, 100, 52, 108);
+    // Subtle wire mesh inside glass slit
+    edCtx.strokeStyle = 'rgba(110, 128, 130, 0.32)';
+    edCtx.lineWidth = 1;
+    for (let gy = 104; gy < 208; gy += 12) {
+      edCtx.beginPath(); edCtx.moveTo(w * 0.42 + 8, gy); edCtx.lineTo(w * 0.42 + 60, gy); edCtx.stroke();
+    }
+    // Lower kick-plate rust & floor grime
+    const rust = edCtx.createLinearGradient(0, h - 96, 0, h);
+    rust.addColorStop(0, 'rgba(72, 44, 28, 0)');
+    rust.addColorStop(1, 'rgba(66, 42, 28, 0.58)');
+    edCtx.fillStyle = rust;
+    edCtx.fillRect(0, h - 96, w, 96);
+    result.elevatorDoorMap = {
+      width: w, height: h, data: extractPixels(edCtx, w, h, 8, 37802), srgb: true, repeat: false,
     };
   }
 

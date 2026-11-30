@@ -186,7 +186,8 @@ test('v1.4 Point 4: Stairwell #37 has 4 distinct variants, stairs UP & DOWN, liv
   for (const variant of expectedVariants) {
     const pal = getEffectiveWorldThemePalette('stairwell', variant);
     titles.add(pal.titleRu);
-    const ch = buildChunkData(0, 0, 0, {
+    // Test interior stairwell chunk (1, -1) — spawn landing (0, 0) intentionally isolates roots from the bedroom!
+    const ch = buildChunkData(1, -1, 0, {
       worldSeed: 3737,
       sectorOffsetX: 0,
       sectorOffsetZ: 0,
@@ -196,7 +197,8 @@ test('v1.4 Point 4: Stairwell #37 has 4 distinct variants, stairs UP & DOWN, liv
       stairwellVariant: variant,
     });
     if (variant === 'ruined_overgrown') {
-      assert.ok(ch.landmarkParts.some((p) => p.kind === 'vine_foliage'), 'ruined_overgrown spawns ivy/vine foliage');
+      assert.ok(ch.landmarkParts.some((p) => p.kind === 'root_bark'), 'ruined_overgrown spawns 3D branching root system');
+      assert.equal(ch.landmarkParts.some((p) => p.kind === 'vine_foliage'), false, 'ruined_overgrown replaces flat vine planes with 3D roots');
     } else if (variant === 'fresh_renovated') {
       assert.ok(ch.landmarkParts.some((p) => p.kind === 'stairwell_fresh_wall'), 'fresh_renovated uses renovated wall material');
     } else if (variant === 'unfinished_concrete') {
@@ -383,20 +385,22 @@ test('v1.4 Point 3: Physically docked Soviet Wakeup Room, 100% closed-door audio
   const walkAway = room.update(0.04, 2.5, farAway);
   assert.equal(walkAway.justAutoClosedDoor, true, 'Variant A quietly shuts door once player walks far away');
 
-  // Cycle through all 28 unseen pencil window secrets without immediate repeats
-  room.enter(false, false);
+  // Pencil drawing is STRICTLY one-time per visit/life: new drawing only after next spawn or death (`enter()`)!
   const seenIds = new Set<number>();
   for (let i = 0; i < PENCIL_WINDOW_SECRET_COUNT; i++) {
-    // Advance cooldown with realistic 50ms frame steps (room clamps dt <= 0.05s)
-    for (let s = 0; s < 20; s++) {
-      room.update(0.05, 10 + i * 1.1 + s * 0.05, room.standFeetPos);
-    }
+    room.enter(false, false);
     const res = room.triggerWindowSecret();
-    assert.equal(res.triggered, true, `secret press #${i + 1} succeeds`);
-    assert.ok(res.spec, `secret press #${i + 1} returns spec`);
+    assert.equal(res.triggered, true, `spawn #${i + 1}: first pencil window reveal succeeds`);
+    assert.ok(res.spec, `spawn #${i + 1}: returns secret spec`);
     seenIds.add(res.spec!.id);
+    // Attempting a second reveal during the SAME stay/life must be blocked!
+    for (let s = 0; s < 20; s++) {
+      room.update(0.05, 10 + i * 2 + s * 0.05, room.standFeetPos);
+    }
+    const secondTry = room.triggerWindowSecret();
+    assert.equal(secondTry.triggered, false, `spawn #${i + 1}: second reveal during same stay is strictly blocked`);
   }
-  assert.equal(seenIds.size, PENCIL_WINDOW_SECRET_COUNT, 'cycles cleanly through all 28 unique pencil-window secrets');
+  assert.equal(seenIds.size, PENCIL_WINDOW_SECRET_COUNT, 'cycles cleanly through all 28 unique pencil-window secrets across spawns');
   room.dispose();
 
   // Verify Archive entrance balcony has real pass-through doorway matching WAKEUP_DOOR_HALF_W / WAKEUP_DOOR_H
@@ -452,3 +456,186 @@ test('v1.4 Point 2: Recursion anomaly uses 512x512 floor-anchored RTT with groun
   assert.ok(anyRec.selfShadowBlob instanceof THREE.Mesh, 'Recursion Layer-2 self-avatar has floor contact shadow');
   rec.dispose();
 });
+
+test('v1.5 Post-v1.2.6 Fixes: Wakeup Room isolation, brand-new bedroom door, Stairwell 3D roots & fire damage', () => {
+  // 1. Stairwell #37 spawn chunks (cx=-1..0, cz=0) NEVER poke past WAKEUP_DOOR_PLANE_Z into SovietWakeupRoom!
+  for (const cx of [-1, 0]) {
+    const ch = buildChunkData(cx, 0, 0, {
+      worldSeed: 3737,
+      sectorOffsetX: 0,
+      sectorOffsetZ: 0,
+      isAlternateAbyssRealm: false,
+      plaqueVariantCount: 2,
+      worldTheme: 'stairwell',
+      stairwellVariant: 'ruined_overgrown',
+    });
+    const pokesIntoBedroom = ch.landmarkParts.some(
+      (p) => p.z + p.sz * 0.5 > WAKEUP_DOOR_PLANE_Z + 0.42 && Math.abs(p.x) < 3.0 && p.y < 3.0
+    );
+    assert.equal(pokesIntoBedroom, false, `Stairwell spawn chunk cx=${cx} must not poke geometry into SovietWakeupRoom`);
+    assert.equal(ch.landmarkParts.some((p) => p.kind === 'vine_foliage'), false, 'spawn landing has zero flat vine foliage planes');
+  }
+
+  // 2. Wakeup room door uses dedicated wakeupDoorMap (NOT door37Map!)
+  const tex = makeTextures();
+  const distinctDoorTex = new THREE.DataTexture(new Uint8Array([200, 180, 150, 255]), 1, 1);
+  const distinctDoor37Tex = new THREE.DataTexture(new Uint8Array([40, 110, 60, 255]), 1, 1);
+  tex.wakeupDoorMap = distinctDoorTex;
+  tex.door37Map = distinctDoor37Tex;
+  const scene = new THREE.Scene();
+  const room = new SovietWakeupRoom(scene, tex);
+  let usesWakeupDoorMap = false;
+  let usesDoor37Map = false;
+  room.group.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      const m = obj.material as THREE.MeshStandardMaterial;
+      if (m && m.map === distinctDoorTex) usesWakeupDoorMap = true;
+      if (m && m.map === distinctDoor37Tex) usesDoor37Map = true;
+    }
+  });
+  assert.equal(usesWakeupDoorMap, true, 'SovietWakeupRoom exit door uses new wakeupDoorMap');
+  assert.equal(usesDoor37Map, false, 'SovietWakeupRoom exit door is NOT Door #37');
+  room.dispose();
+
+  // 3. Burned Emergency Stairwell places visible fire debris & glowing embers
+  const burnedCh = buildChunkData(1, -2, 0, {
+    worldSeed: 3737,
+    sectorOffsetX: 0,
+    sectorOffsetZ: 0,
+    isAlternateAbyssRealm: false,
+    plaqueVariantCount: 2,
+    worldTheme: 'stairwell',
+    stairwellVariant: 'burned_emergency',
+  });
+  assert.ok(burnedCh.landmarkParts.some((p) => p.kind === 'emissive_red'), 'Burned stairwell contains glowing smoldering embers / emergency cues');
+  assert.ok(burnedCh.landmarkParts.some((p) => p.kind === 'prop_accent' && (p.color === 0x1b1614 || p.color === 0x25211f)), 'Burned stairwell contains physical charred beams & ash piles');
+});
+
+test('v1.5 Post-v1.2.6 Fixes: Sluices floodgate clean 1.40m slide clearance, Elevator cutout, and Camouflaged biome transitions', () => {
+  // 1. Sluices floodgate lock (`arch === 1`) has clean >= 1.38m slide clearance while still blocking standing (1.80m)
+  let checkedFloodgate = false;
+  for (let cx = -4; cx <= 4 && !checkedFloodgate; cx++) {
+    for (let cz = -4; cz <= 4 && !checkedFloodgate; cz++) {
+      if (Math.abs(cx) <= 1 && Math.abs(cz) <= 1) continue;
+      const ch = buildChunkData(cx, cz, 0, {
+        worldSeed: 4242,
+        sectorOffsetX: 0,
+        sectorOffsetZ: 0,
+        isAlternateAbyssRealm: false,
+        plaqueVariantCount: 2,
+        worldTheme: 'sluice',
+      });
+      // Look for the massive lowered steel sluice gate collider (sx ~ 9.2, sy ~ 4.2)
+      const gate = ch.colliders.find((c) => c.maxX - c.minX > 8.5 && c.maxX - c.minX < 9.8 && c.topY - c.minY > 3.9 && c.topY - c.minY < 4.5);
+      if (gate) {
+        const deck = ch.colliders.find((c) => c.maxX - c.minX > 8.2 && c.maxX - c.minX < 9.2 && c.topY < gate.minY);
+        assert.ok(deck, 'sluice gate sits over central spillway deck');
+        const clearance = gate.minY - deck!.topY;
+        assert.ok(clearance >= 1.36 && clearance <= 1.50, `Sluice floodgate slide clearance is ${clearance.toFixed(2)}m (smooth slide 1.14m, blocks standing 1.80m)`);
+        checkedFloodgate = true;
+      }
+    }
+  }
+  assert.equal(checkedFloodgate, true, 'Verified Sluice floodgate slide clearance across world chunks');
+
+  // 2. Elevator Hall chunk has a REAL ceiling cutout above its side staircase (no solid ceiling blocking climb!)
+  let checkedElevatorCutout = false;
+  for (let cx = -3; cx <= 3 && !checkedElevatorCutout; cx++) {
+    for (let cz = -3; cz <= 3 && !checkedElevatorCutout; cz++) {
+      if ((cx === 0 || cx === -1) && (cz === 0 || cz === -1)) continue;
+      const ch = buildChunkData(cx, cz, 0, {
+        worldSeed: 3737,
+        sectorOffsetX: 0,
+        sectorOffsetZ: 0,
+        isAlternateAbyssRealm: false,
+        plaqueVariantCount: 2,
+        worldTheme: 'stairwell',
+        stairwellVariant: 'fresh_renovated',
+      });
+      if (ch.elevators.length > 0) {
+        const ox = cx * 16.8;
+        const oz = cz * 16.8;
+        // Center of the companion staircase at ceiling height y = STAIRWELL_STORY_H should NOT be blocked by a full ceiling slab!
+        const stairCenterX = ox + 5.7;
+        const stairCenterZ = oz + 9.2;
+        const blockedByCeiling = ch.colliders.some(
+          (c) =>
+            !c.railing &&
+            c.minX < stairCenterX && c.maxX > stairCenterX &&
+            c.minZ < stairCenterZ && c.maxZ > stairCenterZ &&
+            c.topY > STAIRWELL_STORY_H - 0.15 && c.minY < STAIRWELL_STORY_H + 0.15
+        );
+        assert.equal(blockedByCeiling, false, 'Elevator hall ceiling has open stairwell cutout above companion staircase');
+        checkedElevatorCutout = true;
+      }
+    }
+  }
+  assert.equal(checkedElevatorCutout, true, 'Verified Elevator hall stairwell ceiling cutout');
+
+  // 3. ZERO jarring green Door #37 slabs standing inside Atrium, Sluices, or Archive!
+  for (const theme of ['atrium', 'sluice', 'archive'] as const) {
+    let foundDoor37Slab = false;
+    for (let cx = -5; cx <= 5; cx++) {
+      for (let cz = -5; cz <= 5; cz++) {
+        const ch = buildChunkData(cx, cz, 0, {
+          worldSeed: 7777,
+          sectorOffsetX: 0,
+          sectorOffsetZ: 0,
+          isAlternateAbyssRealm: false,
+          plaqueVariantCount: 2,
+          worldTheme: theme,
+        });
+        if (ch.landmarkParts.some((p) => p.kind === 'door_37')) {
+          foundDoor37Slab = true;
+        }
+      }
+    }
+    assert.equal(foundDoor37Slab, false, `Biome "${theme}" must NEVER display jarring green Door #37 slabs (transitions blend into host biome!)`);
+  }
+});
+
+test('v1.5 Massive World Expansion & Recursion 3D Floor Miniature across ALL 4 biomes', () => {
+  // 1. Verify Recursion 3D floor miniature samples real surrounding architectural geometry
+  const scene = new THREE.Scene();
+  const world = new WorldGenerator(scene, makeTextures(), 4242);
+  world.switchRealm(false, 4242, 0, 2.35, 'atrium');
+  const sampled = world.sampleMiniatureGeometry(0, 0, -4, 14.0, 160);
+  assert.ok(sampled.length >= 6, `WorldGenerator.sampleMiniatureGeometry returns real surrounding geometry (${sampled.length} parts)`);
+  world.dispose();
+
+  // 2. Verify ALL 4 biomes generate their new hard-to-reach secret locations with thematic anomalies & secret plaques!
+  const expectedSecrets: Array<{ theme: 'atrium' | 'sluice' | 'stairwell' | 'archive'; kind: string }> = [
+    { theme: 'atrium', kind: 'secret_atrium_pendulum' },
+    { theme: 'sluice', kind: 'secret_sluice_caisson' },
+    { theme: 'stairwell', kind: 'secret_stairwell_inverted' },
+    { theme: 'archive', kind: 'secret_archive_scriptorium' },
+  ];
+
+  for (const { theme, kind } of expectedSecrets) {
+    let foundSecretAnchor = false;
+    let foundSecretPlaque = false;
+    for (let cx = -6; cx <= 6 && !foundSecretAnchor; cx++) {
+      for (let cz = -6; cz <= 6 && !foundSecretAnchor; cz++) {
+        if (Math.abs(cx) + Math.abs(cz) < 3) continue;
+        const ch = buildChunkData(cx, cz, 0, {
+          worldSeed: 5555,
+          sectorOffsetX: 0,
+          sectorOffsetZ: 0,
+          isAlternateAbyssRealm: false,
+          plaqueVariantCount: 2,
+          worldTheme: theme,
+          stairwellVariant: 'ruined_overgrown',
+        });
+        if (ch.landmarkAnchors.some((a) => a.kind === kind)) {
+          foundSecretAnchor = true;
+          if (ch.plaques.some((p) => p.noteId.startsWith('secret_'))) {
+            foundSecretPlaque = true;
+          }
+        }
+      }
+    }
+    assert.equal(foundSecretAnchor, true, `Biome "${theme}" generates hard-to-reach secret location "${kind}"`);
+    assert.equal(foundSecretPlaque, true, `Secret location "${kind}" rewards explorer with a unique lore plaque`);
+  }
+});
+

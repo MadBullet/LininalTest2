@@ -75,10 +75,20 @@ export class RecursionAnomalyController {
   private currentDepth = 0;
   private currentScale = 1.0;
 
-  // Frameless, borderless volumetric refraction core (zero visible ring!)
+  // Frameless, borderless floor-anchored refraction core + 3D miniature diorama replica right on the floor!
   private readonly lensGroup = new THREE.Group();
   private readonly lensCore: THREE.Mesh;
   private readonly lensMat: THREE.ShaderMaterial;
+  private readonly floorBaseMesh: THREE.Mesh;
+  private readonly floorBaseMat: THREE.ShaderMaterial;
+  private readonly miniatureGroup = new THREE.Group();
+  private readonly miniatureMesh: THREE.InstancedMesh;
+  private readonly miniatureMat: THREE.MeshStandardMaterial;
+  private readonly miniPlayerMarker: THREE.Mesh;
+  private builtMiniatureNodeId: string | null = null;
+  private readonly miniDummy = new THREE.Object3D();
+  private readonly miniColor = new THREE.Color();
+
   private readonly portalCamera = new THREE.PerspectiveCamera(64, 1, 0.15, 70);
   private portalRT: THREE.WebGLRenderTarget | null = null;
   private lastPortalRenderMs = -1000;
@@ -136,54 +146,158 @@ export class RecursionAnomalyController {
           float r = length(p);
           if (r > 1.0) discard;
 
-          // Ultra-soft Gaussian falloff grounded cleanly toward the floor (zero hard circle rim!)
-          float floorGround = smoothstep(-0.98, -0.35, p.y);
-          float softMask = exp(-r * r * mix(4.2, 2.05, uDepth)) * (1.0 - smoothstep(0.76, 1.0, r)) * (0.65 + 0.35 * floorGround);
+          // Ultra-soft Gaussian falloff grounded directly on the floor (zero harsh border or sharpness!)
+          float floorGround = smoothstep(-0.98, -0.25, p.y);
+          float softMask = exp(-r * r * mix(4.6, 2.55, uDepth)) * (1.0 - smoothstep(0.62, 1.0, r)) * (0.58 + 0.42 * floorGround);
           float ang = atan(p.y, p.x);
 
-          // Subtle realistic air-heat refraction + delicate optical dispersion near core rim
-          float wave1 = sin(r * 14.0 - uTime * 2.1 + sin(ang * 3.0 + uTime * 0.6));
-          float wave2 = cos(r * 21.0 + uTime * 1.7 - ang * 2.0);
+          // Gentle optical air-refraction shimmer (soft, dreamy, never overly sharp)
+          float wave1 = sin(r * 11.0 - uTime * 1.8 + sin(ang * 3.0 + uTime * 0.5));
+          float wave2 = cos(r * 16.0 + uTime * 1.4 - ang * 2.0);
           float shimmer = 0.5 + 0.5 * (wave1 * 0.6 + wave2 * 0.4);
           vec2 radial = normalize(p + vec2(0.0001));
-          vec2 distort = radial * (wave1 * 0.012 * (1.0 - r));
+          vec2 distort = radial * (wave1 * 0.010 * (1.0 - r));
 
-          // Grounded centered perspective zoom inside the shrinking point
-          float zoom = mix(0.96, 0.78, uDepth);
-          vec2 centeredUv = vec2((vUv.x - 0.5) * zoom + 0.5, (vUv.y - 0.44) * zoom + 0.44);
-          vec2 pUv = clamp(centeredUv + distort, vec2(0.01), vec2(0.99));
+          // Floor-anchored perspective zoom inside the shrinking center
+          float zoom = mix(0.98, 0.82, uDepth);
+          vec2 centeredUv = vec2((vUv.x - 0.5) * zoom + 0.5, (vUv.y - 0.36) * zoom + 0.36);
+          vec2 pUv = clamp(centeredUv + distort, vec2(0.015), vec2(0.985));
 
-          vec3 col = vec3(0.36, 0.41, 0.46) * (0.24 + 0.18 * shimmer);
+          vec3 col = vec3(0.36, 0.41, 0.46) * (0.22 + 0.16 * shimmer);
           if (uHasPortal > 0.5) {
-            // Subtle optical chromatic fringe near edges for realistic lens refraction
-            vec2 caOff = radial * (0.0038 * r * (0.4 + 0.6 * uDepth));
-            vec3 outerView = vec3(
-              texture2D(tPortal, clamp(pUv + caOff, vec2(0.01), vec2(0.99))).r,
-              texture2D(tPortal, pUv).g,
-              texture2D(tPortal, clamp(pUv - caOff, vec2(0.01), vec2(0.99))).b
-            );
-            // Subtle deeper recursive echo anchored toward floor center
-            vec2 echoUv = clamp((centeredUv - vec2(0.5, 0.42)) * 1.65 + vec2(0.5, 0.42) + distort * 1.2, vec2(0.01), vec2(0.99));
+            // Soft 5-tap optical blur so the floor-level portal blends smoothly without harsh aliasing/sharpness!
+            float blurR = mix(0.0065, 0.0032, uDepth) * (0.65 + 0.85 * r);
+            vec3 c0 = texture2D(tPortal, pUv).rgb;
+            vec3 c1 = texture2D(tPortal, clamp(pUv + vec2(blurR, 0.0), vec2(0.01), vec2(0.99))).rgb;
+            vec3 c2 = texture2D(tPortal, clamp(pUv - vec2(blurR, 0.0), vec2(0.01), vec2(0.99))).rgb;
+            vec3 c3 = texture2D(tPortal, clamp(pUv + vec2(0.0, blurR), vec2(0.01), vec2(0.99))).rgb;
+            vec3 c4 = texture2D(tPortal, clamp(pUv - vec2(0.0, blurR), vec2(0.01), vec2(0.99))).rgb;
+            vec3 outerView = c0 * 0.36 + (c1 + c2 + c3 + c4) * 0.16;
+
+            vec2 echoUv = clamp((centeredUv - vec2(0.5, 0.36)) * 1.55 + vec2(0.5, 0.36) + distort, vec2(0.01), vec2(0.99));
             vec3 echoView = texture2D(tPortal, echoUv).rgb;
-            float echoMask = exp(-r * r * 9.0) * uDepth * 0.36;
+            float echoMask = exp(-r * r * 10.0) * uDepth * 0.28;
             col = mix(outerView, echoView, echoMask);
-            // Gentle atmospheric depth darkening around periphery so the portal blends realistically with the room
-            col *= mix(0.86, 1.0, exp(-r * r * 1.35));
+            col *= mix(0.84, 1.0, exp(-r * r * 1.55));
           }
 
-          float idleAlpha = softMask * (0.035 + 0.085 * shimmer);
-          float engagedAlpha = softMask * mix(0.18, 0.94, smoothstep(0.02, 0.58, uDepth));
-          float alpha = mix(idleAlpha, engagedAlpha, smoothstep(0.0, 0.20, uDepth)) * (1.0 - uCollapse);
+          float idleAlpha = softMask * (0.025 + 0.065 * shimmer);
+          float engagedAlpha = softMask * mix(0.14, 0.82, smoothstep(0.02, 0.62, uDepth));
+          float alpha = mix(idleAlpha, engagedAlpha, smoothstep(0.0, 0.22, uDepth)) * (1.0 - uCollapse);
           if (alpha < 0.005) discard;
           gl_FragColor = vec4(col, alpha);
         }
       `,
     });
 
-    // Single frameless circular quad (scaled down cleanly as the player approaches the shrinking core)
-    this.lensCore = new THREE.Mesh(new THREE.CircleGeometry(1.18, 36), this.lensMat);
+    // Single frameless circular quad anchored right above the floor miniature
+    this.lensCore = new THREE.Mesh(new THREE.CircleGeometry(1.12, 36), this.lensMat);
     this.lensGroup.add(this.lensCore);
     this.scene.add(this.lensGroup);
+
+    // 2. Soft floor-plane vignette disc grounding the 3D miniature replica seamlessly into the real floor
+    this.floorBaseMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      uniforms: {
+        uDepth: { value: 0.0 },
+        uCollapse: { value: 0.0 },
+        uTime: { value: 0.0 },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform float uDepth;
+        uniform float uCollapse;
+        uniform float uTime;
+        varying vec2 vUv;
+        void main() {
+          vec2 p = vUv * 2.0 - 1.0;
+          float r = length(p);
+          if (r > 1.0) discard;
+          float soft = exp(-r * r * 3.1) * (1.0 - smoothstep(0.68, 1.0, r));
+          float ripple = 0.92 + 0.08 * sin(r * 14.0 - uTime * 1.6);
+          float alpha = soft * mix(0.10, 0.44, smoothstep(0.0, 0.55, uDepth)) * (1.0 - uCollapse) * ripple;
+          gl_FragColor = vec4(0.06, 0.08, 0.10, alpha);
+        }
+      `,
+    });
+    this.floorBaseMesh = new THREE.Mesh(new THREE.CircleGeometry(1.42, 36), this.floorBaseMat);
+    this.floorBaseMesh.rotation.x = -Math.PI * 0.5;
+    this.floorBaseMesh.visible = false;
+    this.scene.add(this.floorBaseMesh);
+
+    // 3. True 3D Miniature Replica of the surrounding location right on the floor!
+    // Built dynamically from WorldGenerator.sampleMiniatureGeometry() around each active anomaly node!
+    this.miniatureGroup.name = 'RecursionFloorMiniature';
+    this.miniatureGroup.visible = false;
+    this.miniatureMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#ffffff'),
+      roughness: 0.90,
+      metalness: 0.04,
+      transparent: true,
+      opacity: 0.0,
+    });
+    this.miniatureMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), this.miniatureMat, 160);
+    this.miniatureMesh.count = 0;
+    this.miniatureMesh.frustumCulled = false;
+    this.miniatureMesh.castShadow = false;
+    this.miniatureMesh.receiveShadow = true;
+    this.miniatureGroup.add(this.miniatureMesh);
+
+    // Tiny synchronized player silhouette marker standing inside the floor miniature!
+    const markerMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#cfc6b4'),
+      roughness: 0.85,
+      transparent: true,
+      opacity: 0.75,
+    });
+    this.miniPlayerMarker = new THREE.Mesh(new THREE.CapsuleGeometry(0.024, 0.095, 4, 8), markerMat);
+    this.miniPlayerMarker.visible = false;
+    this.miniatureGroup.add(this.miniPlayerMarker);
+    this.scene.add(this.miniatureGroup);
+  }
+
+  /**
+   * Populates the floor-anchored 3D miniature replica from real nearby world architecture
+   * within a 12.5m radius around the anomaly center!
+   */
+  private rebuildFloorMiniature(node: RecursionAnomalyNode, world: WorldGenerator): void {
+    this.builtMiniatureNodeId = node.id;
+    const floorY = node.position.y - 1.32;
+    const radius = 12.5;
+    const parts = typeof world.sampleMiniatureGeometry === 'function'
+      ? world.sampleMiniatureGeometry(node.position.x, floorY, node.position.z, radius, 160)
+      : [];
+
+    const MINI_SCALE = 0.095; // ~1:10.5 faithful miniature scale directly on the floor!
+    let count = 0;
+    for (let i = 0; i < parts.length && count < 160; i++) {
+      const p = parts[i];
+      const distRatio = Math.hypot(p.dx, p.dz) / radius;
+      // Soft architectural taper near outer edge of the floor diorama so nothing clips harshly
+      const edgeTaper = THREE.MathUtils.clamp(1.0 - Math.max(0, distRatio - 0.65) / 0.35, 0.18, 1.0);
+      this.miniDummy.position.set(p.dx * MINI_SCALE, p.dy * MINI_SCALE * edgeTaper, p.dz * MINI_SCALE);
+      this.miniDummy.rotation.set(0, p.rotY, 0);
+      this.miniDummy.scale.set(
+        Math.max(0.015, p.sx * MINI_SCALE),
+        Math.max(0.015, p.sy * MINI_SCALE * edgeTaper),
+        Math.max(0.015, p.sz * MINI_SCALE)
+      );
+      this.miniDummy.updateMatrix();
+      this.miniatureMesh.setMatrixAt(count, this.miniDummy.matrix);
+      this.miniColor.setHex(p.colorHex).multiplyScalar(0.72 + 0.28 * edgeTaper);
+      this.miniatureMesh.setColorAt(count, this.miniColor);
+      count++;
+    }
+    this.miniatureMesh.count = count;
+    this.miniatureMesh.instanceMatrix.needsUpdate = true;
+    if (this.miniatureMesh.instanceColor) this.miniatureMesh.instanceColor.needsUpdate = true;
   }
 
   private ensureSelfAvatar(skinId: CharacterArchetypeId): RemoteCharacterAvatar | null {
@@ -278,6 +392,9 @@ export class RecursionAnomalyController {
     this.currentDepth = 0;
     this.currentScale = 1.0;
     this.lensGroup.visible = false;
+    this.floorBaseMesh.visible = false;
+    this.miniatureGroup.visible = false;
+    this.builtMiniatureNodeId = null;
     if (this.selfAvatar) this.selfAvatar.root.visible = false;
     this.autoSpawnCooldown = 10.0;
   }
@@ -468,12 +585,52 @@ export class RecursionAnomalyController {
       if (Math.abs(1.0 - this.currentScale) < 0.002) this.currentScale = 1.0;
     }
 
-    // 2. Position frameless volumetric refraction core & render external enlarged self-perspective RTT
+    // 2. Position floor-anchored 3D miniature replica + ultra-low floor-level refraction perspective!
     const visualNode = collapsingNode ?? nearestActive;
     if (visualNode && (collapsingNode || nearestDist <= 34.0)) {
+      const floorY = visualNode.position.y - 1.32;
+      const collapseFrac =
+        visualNode.state === 'collapsing'
+          ? Math.min(1, visualNode.collapseTimer / COLLAPSE_DURATION)
+          : 0;
+
+      // Rebuild the 3D miniature replica of the immediate room when a new anomaly becomes active
+      if (this.builtMiniatureNodeId !== visualNode.id) {
+        this.rebuildFloorMiniature(visualNode, world);
+      }
+
+      // Grounded soft floor vignette disc lying flush on the floor (y = floorY + 0.006)
+      this.floorBaseMesh.visible = true;
+      this.floorBaseMesh.position.set(visualNode.position.x, floorY + 0.006, visualNode.position.z);
+      const discScale = THREE.MathUtils.lerp(1.0, 0.72, this.currentDepth) * (1.0 - collapseFrac * 0.92);
+      this.floorBaseMesh.scale.setScalar(Math.max(0.05, discScale));
+      this.floorBaseMat.uniforms.uDepth.value = this.currentDepth;
+      this.floorBaseMat.uniforms.uCollapse.value = collapseFrac;
+      this.floorBaseMat.uniforms.uTime.value = time;
+
+      // 3D Miniature Replica standing directly on the floor!
+      // Becomes gently visible as player approaches (< 8m) and solidifies cleanly as player shrinks down into it,
+      // matching scale smoothly so the miniature rooms feel like the true micro-world beneath your feet!
+      const approachAlpha = THREE.MathUtils.clamp(1.0 - (nearestDist - 1.8) / 7.2, 0.14, 1.0);
+      const miniOpacity = THREE.MathUtils.lerp(0.24 * approachAlpha, 0.90, smoothstepVal(0.0, 0.45, this.currentDepth)) * (1.0 - collapseFrac);
+      this.miniatureGroup.visible = this.miniatureMesh.count > 0 && miniOpacity > 0.02;
+      this.miniatureGroup.position.set(visualNode.position.x, floorY + 0.008, visualNode.position.z);
+      const miniScaleMult = (1.0 - collapseFrac * 0.92);
+      this.miniatureGroup.scale.set(miniScaleMult, miniScaleMult * (1.0 - collapseFrac * 0.6), miniScaleMult);
+      this.miniatureMat.opacity = miniOpacity;
+
+      // Synchronize the tiny player silhouette inside the floor miniature!
+      const MINI_SCALE = 0.095;
+      const relX = (playerPos.x - visualNode.position.x) * MINI_SCALE;
+      const relZ = (playerPos.z - visualNode.position.z) * MINI_SCALE;
+      const relDist = Math.hypot(relX, relZ);
+      this.miniPlayerMarker.visible = this.miniatureGroup.visible && relDist < 1.15;
+      this.miniPlayerMarker.position.set(relX, 0.072 * this.currentScale, relZ);
+      this.miniPlayerMarker.scale.setScalar(Math.max(0.25, this.currentScale));
+
+      // Floor-level optical perspective lens lowered ALL the way onto the floor (no floating mid-air sphere!)
       this.lensGroup.visible = true;
-      // Anchor the volumetric core lower toward the floor & center line as player steps inside
-      const floorAnchoredY = THREE.MathUtils.lerp(visualNode.position.y - 0.24, playerPos.y + 0.56, this.currentDepth);
+      const floorAnchoredY = floorY + THREE.MathUtils.lerp(0.32, 0.13, this.currentDepth);
       this.lensGroup.position.set(
         visualNode.position.x,
         floorAnchoredY,
@@ -481,18 +638,12 @@ export class RecursionAnomalyController {
       );
       this.lensGroup.quaternion.copy(camera.quaternion);
 
-      const collapseFrac =
-        visualNode.state === 'collapsing'
-          ? Math.min(1, visualNode.collapseTimer / COLLAPSE_DURATION)
-          : 0;
-
-      // Core smoothly contracts toward the grounded center point
-      const depthRadius = THREE.MathUtils.lerp(1.18, 0.56, this.currentDepth);
+      const depthRadius = THREE.MathUtils.lerp(0.86, 0.42, this.currentDepth);
       const lensScale =
         visualNode.state === 'collapsing'
-          ? THREE.MathUtils.lerp(0.65, 0.03, collapseFrac)
-          : depthRadius * (1.0 + Math.sin(time * 1.8) * 0.02);
-      this.lensGroup.scale.set(lensScale, lensScale * (1.0 - collapseFrac * 0.90), 1.0);
+          ? THREE.MathUtils.lerp(0.55, 0.03, collapseFrac)
+          : depthRadius * (1.0 + Math.sin(time * 1.6) * 0.015);
+      this.lensGroup.scale.set(lensScale, lensScale * 0.72 * (1.0 - collapseFrac * 0.90), 1.0);
       this.lensMat.uniforms.uTime.value = time;
       this.lensMat.uniforms.uDepth.value = this.currentDepth;
       this.lensMat.uniforms.uCollapse.value = collapseFrac;
@@ -535,7 +686,7 @@ export class RecursionAnomalyController {
             }
           }
 
-          // Grounded, low-to-the-floor & centered external perspective looking straight along the floor at YOU!
+          // Floor-hugging perspective looking right along the floor tiles at the player so scale feels genuinely grounded!
           this.scratchVec.copy(playerPos).sub(visualNode.position);
           this.scratchVec.y = 0;
           if (this.scratchVec.lengthSq() < 0.04) {
@@ -543,40 +694,45 @@ export class RecursionAnomalyController {
           } else {
             this.scratchVec.normalize();
           }
-          const macroDist = THREE.MathUtils.lerp(2.5, 4.1, this.currentDepth);
-          // Minimal lateral angle (0.045 rad) keeps the self-view centered right down the corridor axis!
-          const sideAngle = 0.045;
+          const macroDist = THREE.MathUtils.lerp(2.6, 4.4, this.currentDepth);
+          const sideAngle = 0.04;
           const ox = this.scratchVec.x * Math.cos(sideAngle) - this.scratchVec.z * Math.sin(sideAngle);
           const oz = this.scratchVec.x * Math.sin(sideAngle) + this.scratchVec.z * Math.cos(sideAngle);
-          const lowFloorCamY = playerPos.y + THREE.MathUtils.lerp(0.76, 0.46, this.currentDepth);
+          const lowFloorCamY = floorY + THREE.MathUtils.lerp(0.38, 0.16, this.currentDepth);
           this.scratchCamPos.set(
             playerPos.x + ox * macroDist,
             lowFloorCamY,
             playerPos.z + oz * macroDist
           );
-          this.portalCamera.fov = THREE.MathUtils.lerp(56, 48, this.currentDepth);
+          this.portalCamera.fov = THREE.MathUtils.lerp(54, 46, this.currentDepth);
           this.portalCamera.updateProjectionMatrix();
           this.portalCamera.position.copy(this.scratchCamPos);
           this.portalCamera.lookAt(
             playerPos.x * 0.72 + visualNode.position.x * 0.28,
-            playerPos.y + THREE.MathUtils.lerp(0.86, 0.62, this.currentDepth),
+            floorY + THREE.MathUtils.lerp(0.54, 0.34, this.currentDepth),
             playerPos.z * 0.72 + visualNode.position.z * 0.28
           );
           this.portalCamera.updateMatrixWorld();
 
           const prevTarget = renderer.getRenderTarget();
           this.lensGroup.visible = false;
+          this.miniatureGroup.visible = false;
+          this.floorBaseMesh.visible = false;
           renderer.setRenderTarget(rt);
           renderer.clear();
           renderer.render(this.scene, this.portalCamera);
           renderer.setRenderTarget(prevTarget);
           this.lensGroup.visible = true;
+          this.floorBaseMesh.visible = true;
+          this.miniatureGroup.visible = this.miniatureMesh.count > 0 && miniOpacity > 0.02;
           if (avatar) avatar.root.visible = false;
           if (this.selfShadowBlob) this.selfShadowBlob.visible = false;
         }
       }
     } else {
       this.lensGroup.visible = false;
+      this.floorBaseMesh.visible = false;
+      this.miniatureGroup.visible = false;
       if (this.selfAvatar) this.selfAvatar.root.visible = false;
       if (this.selfShadowBlob) this.selfShadowBlob.visible = false;
     }
@@ -621,8 +777,16 @@ export class RecursionAnomalyController {
 
   public dispose(): void {
     this.scene.remove(this.lensGroup);
+    this.scene.remove(this.floorBaseMesh);
+    this.scene.remove(this.miniatureGroup);
     this.lensCore.geometry.dispose();
     this.lensMat.dispose();
+    this.floorBaseMesh.geometry.dispose();
+    this.floorBaseMat.dispose();
+    this.miniatureMesh.geometry.dispose();
+    this.miniatureMat.dispose();
+    this.miniPlayerMarker.geometry.dispose();
+    (this.miniPlayerMarker.material as THREE.Material).dispose();
     if (this.selfAvatar) {
       this.scene.remove(this.selfAvatar.root);
       this.selfAvatar.dispose();
@@ -637,4 +801,9 @@ export class RecursionAnomalyController {
     this.portalRT?.dispose();
     this.portalRT = null;
   }
+}
+
+function smoothstepVal(edge0: number, edge1: number, x: number): number {
+  const t = THREE.MathUtils.clamp((x - edge0) / Math.max(1e-5, edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
 }

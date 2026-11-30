@@ -65,6 +65,9 @@ export interface LibraryTextureSet {
   stairwellRawConcreteMap?: THREE.Texture;
   stairwellBurnedWallMap?: THREE.Texture;
   vineFoliageMap?: THREE.Texture;
+  rootBarkMap?: THREE.Texture;
+  wakeupDoorMap?: THREE.Texture;
+  elevatorDoorMap?: THREE.Texture;
   parkourHintAtriumMap?: THREE.Texture;
   parkourHintSluiceMap?: THREE.Texture;
   parkourHintStairwellMap?: THREE.Texture;
@@ -181,6 +184,9 @@ function assembleTextureSet(
     stairwellRawConcreteMap: getOpt('stairwellRawConcreteMap', 'concreteMap'),
     stairwellBurnedWallMap: getOpt('stairwellBurnedWallMap', 'concreteMap'),
     vineFoliageMap: getOpt('vineFoliageMap', 'woodMap'),
+    rootBarkMap: getOpt('rootBarkMap', 'woodMap'),
+    wakeupDoorMap: getOpt('wakeupDoorMap', 'woodMap'),
+    elevatorDoorMap: getOpt('elevatorDoorMap', 'concreteMap'),
     parkourHintAtriumMap: getOpt('parkourHintAtriumMap', 'plaqueMap_0'),
     parkourHintSluiceMap: getOpt('parkourHintSluiceMap', 'plaqueMap_0'),
     parkourHintStairwellMap: getOpt('parkourHintStairwellMap', 'plaqueMap_0'),

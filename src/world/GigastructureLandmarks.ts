@@ -29,6 +29,7 @@ export type LandmarkPartKind =
   | 'stairwell_raw_concrete'
   | 'stairwell_burned_wall'
   | 'vine_foliage'
+  | 'root_bark'
   | 'door_37'
   | 'glass_cyan'
   | 'emissive_warm'
@@ -102,7 +103,7 @@ export interface BiomeTransitionAnchor {
   z: number;
   radius: number;
   targetTheme: WorldBiomeTheme;
-  style: 'portal_door' | 'drain_tunnel' | 'skylight_shaft' | 'archive_arch';
+  style: 'portal_door' | 'door37' | 'drain_tunnel' | 'skylight_shaft' | 'archive_arch';
   labelRu: string;
 }
 
@@ -120,7 +121,15 @@ export interface LandmarkAnchor {
     | 'survivor_camp'
     | 'sluice_basin'
     | 'door37_enfilade'
-    | 'stairwell37_shaft';
+    | 'stairwell37_shaft'
+    | 'escalator_concourse'
+    | 'secret_atrium_pendulum'
+    | 'turbine_well'
+    | 'secret_sluice_caisson'
+    | 'attic_machine'
+    | 'secret_stairwell_inverted'
+    | 'archive_sky_scriptorium'
+    | 'secret_archive_scriptorium';
   labelRu: string;
 }
 
@@ -305,7 +314,7 @@ function buildBusStopAndPayphones(
     out.parts.push({ kind: 'prop_accent', x: px + 0.02, y: baseY + 1.45, z: wz + 0.41, sx: 0.18, sy: 0.24, sz: 0.05, color: 0x9aa4ab });
   }
   for (const dx of [-2.1, 2.1]) {
-    out.parts.push({ kind: 'door_37', x: wx + dx, y: baseY + 1.15, z: wz + 0.24, sx: 1.05, sy: 2.28, sz: 0.08 });
+    out.parts.push({ kind: 'prop_accent', x: wx + dx, y: baseY + 1.15, z: wz + 0.24, sx: 1.05, sy: 2.28, sz: 0.08, color: 0x52483e });
   }
 
   out.anchors.push({
@@ -720,11 +729,10 @@ export function generateChunkLandmarks(
     else if (sub < 0.86) buildFloatingOffice(out, lx, ly + 1.2, lz);
     else buildPoolLandmark(out, lx, ly, lz, 6.8, 5.2, 2.2, true);
   } else {
-    // Classic Archive: subtle rare intrusions of other gigastructure layers (Variant B)
+    // Classic Archive: atmospheric liminal landmarks without jarring green Door #37 slabs
     if (roll < 0.14) {
-      if (sub < 0.30) buildPoolLandmark(out, lx, ly, lz, 7.2, 5.4, 2.2, true);
-      else if (sub < 0.55) buildMonolithSphereAndCamp(out, lx, ly, lz);
-      else if (sub < 0.80) buildRecursiveStairwell37(out, lx, ly, lz, 3);
+      if (sub < 0.34) buildPoolLandmark(out, lx, ly, lz, 7.2, 5.4, 2.2, true);
+      else if (sub < 0.68) buildMonolithSphereAndCamp(out, lx, ly, lz);
       else buildFloatingOffice(out, lx, ly + 1.5, lz);
     }
   }

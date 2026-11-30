@@ -1229,7 +1229,71 @@ export function buildChunkData(cx: number, cz: number, tier: number, params: Chu
         }
       }
 
-      // Rare hidden real-time cross-biome gateways tucked away in deeper archive chunks (~6% of chunks)
+      // NEW Archive Parkour Mezzanines & Hard-to-Reach Secret: "Suspended Obsidian Scriptorium" (+9.2m)!
+      if (hTr > 0.81 && hTr <= 0.88) {
+        // Elevated wooden reading sky-bridge (+6.4m) with springboard lectern & wallrun panel for vertical Archive parkour!
+        const by = base + 6.4;
+        chunk.landmarkParts.push(
+          { kind: 'prop_accent', x: midX, y: by - 0.18, z: midZ, sx: 6.4, sy: 0.36, sz: 2.8, color: 0x4b3320 },
+          { kind: 'prop_accent', x: midX - 2.6, y: by + 0.34, z: midZ, sx: 1.1, sy: 0.68, sz: 1.2, color: 0x614228 },
+          { kind: 'parkour_hint_archive', x: midX - 2.02, y: by + 0.34, z: midZ, sx: 0.03, sy: 0.56, sz: 0.95 },
+          { kind: 'prop_accent', x: midX + 3.4, y: by + 1.4, z: midZ, sx: 0.32, sy: 3.4, sz: 5.4, color: 0x3e2a1b },
+          { kind: 'parkour_hint_archive', x: midX + 3.21, y: by + 1.25, z: midZ, sx: 0.03, sy: 1.15, sz: 4.2 }
+        );
+        chunk.colliders.push(
+          { minX: midX - 3.2, maxX: midX + 3.2, minZ: midZ - 1.4, maxZ: midZ + 1.4, minY: by - 0.36, topY: by, surface: 'wood' },
+          { minX: midX - 3.15, maxX: midX - 2.05, minZ: midZ - 0.6, maxZ: midZ + 0.6, minY: by, topY: by + 0.68, surface: 'wood' },
+          { minX: midX + 3.24, maxX: midX + 3.56, minZ: midZ - 2.7, maxZ: midZ + 2.7, minY: by - 0.3, topY: by + 3.1, surface: 'wood' }
+        );
+        chunk.landmarkAnchors.push({ x: midX, y: by + 1.2, z: midZ, kind: 'archive_sky_scriptorium', labelRu: 'Подвесная галерея чтеца' });
+      } else if (hTr > 0.88 && hTr <= 0.94) {
+        // HARD-TO-REACH ARCHIVE SECRET: "Suspended Obsidian Scriptorium" (+9.2m under the vaults!)
+        // Requires climbing bookshelves -> springboard off intermediate +5.8m ledge -> wallrun into hidden +9.2m chamber!
+        const midLedgeY = base + 5.8;
+        const secY = base + 9.2;
+        chunk.landmarkParts.push(
+          // Intermediate parkour step + wallrun timber spine leading up to the secluded vault
+          { kind: 'prop_accent', x: midX - 4.4, y: midLedgeY - 0.18, z: midZ + 2.8, sx: 3.0, sy: 0.36, sz: 3.0, color: 0x4c3421 },
+          { kind: 'prop_accent', x: midX - 3.8, y: midLedgeY + 0.34, z: midZ + 1.8, sx: 1.1, sy: 0.68, sz: 1.1, color: 0x62452a },
+          { kind: 'prop_accent', x: midX - 5.6, y: base + 8.4, z: midZ - 0.6, sx: 0.36, sy: 6.2, sz: 7.4, color: 0x3b2718 },
+          { kind: 'parkour_hint_archive', x: midX - 5.39, y: base + 7.9, z: midZ - 0.6, sx: 0.03, sy: 1.25, sz: 5.2 },
+          // Secret Suspended Scriptorium platform (+9.2m) & four corner reading pillars
+          { kind: 'prop_accent', x: midX, y: secY - 0.22, z: midZ - 1.2, sx: 6.8, sy: 0.44, sz: 6.8, color: 0x462f1d },
+          { kind: 'prop_accent', x: midX - 3.0, y: secY + 1.9, z: midZ - 4.2, sx: 0.42, sy: 3.8, sz: 0.42, color: 0x362315 },
+          { kind: 'prop_accent', x: midX + 3.0, y: secY + 1.9, z: midZ - 4.2, sx: 0.42, sy: 3.8, sz: 0.42, color: 0x362315 },
+          { kind: 'prop_accent', x: midX - 3.0, y: secY + 1.9, z: midZ + 1.8, sx: 0.42, sy: 3.8, sz: 0.42, color: 0x362315 },
+          { kind: 'prop_accent', x: midX + 3.0, y: secY + 1.9, z: midZ + 1.8, sx: 0.42, sy: 3.8, sz: 0.42, color: 0x362315 },
+          // THEMATIC ARCHIVE ANOMALY: "Levitating Folio Monolith" — glossy obsidian sphere encircled by floating shelf fragments & warm ink-gold beam!
+          { kind: 'monolith_sphere', x: midX, y: secY + 2.1, z: midZ - 1.2, sx: 1.50, sy: 1.50, sz: 1.50 },
+          { kind: 'emissive_warm', x: midX, y: secY + 2.1, z: midZ - 1.2, sx: 0.34, sy: 3.8, sz: 0.34, color: 0xf2cd7e },
+          { kind: 'prop_accent', x: midX - 1.8, y: secY + 1.8, z: midZ - 2.4, sx: 0.95, sy: 1.35, sz: 0.36, color: 0x6b4726, rotY: 0.45, rotZ: 0.24 },
+          { kind: 'prop_accent', x: midX + 1.9, y: secY + 2.5, z: midZ - 0.1, sx: 0.85, sy: 1.25, sz: 0.34, color: 0x5c3c20, rotY: -0.52, rotX: 0.28 },
+          { kind: 'prop_accent', x: midX + 0.3, y: secY + 3.2, z: midZ - 2.9, sx: 1.10, sy: 0.36, sz: 0.78, color: 0x7c552e, rotX: -0.22, rotY: 0.35 }
+        );
+        chunk.colliders.push(
+          { minX: midX - 5.9, maxX: midX - 2.9, minZ: midZ + 1.3, maxZ: midZ + 4.3, minY: midLedgeY - 0.36, topY: midLedgeY, surface: 'wood' },
+          { minX: midX - 4.35, maxX: midX - 3.25, minZ: midZ + 1.25, maxZ: midZ + 2.35, minY: midLedgeY, topY: midLedgeY + 0.68, surface: 'wood' },
+          { minX: midX - 5.78, maxX: midX - 5.42, minZ: midZ - 4.3, maxZ: midZ + 3.1, minY: base + 5.3, topY: base + 11.5, surface: 'wood' },
+          { minX: midX - 3.4, maxX: midX + 3.4, minZ: midZ - 4.6, maxZ: midZ + 2.2, minY: secY - 0.44, topY: secY, surface: 'wood' },
+          { minX: midX - 0.75, maxX: midX + 0.75, minZ: midZ - 1.95, maxZ: midZ - 0.45, minY: secY + 1.35, topY: secY + 2.85, surface: 'stone' }
+        );
+        chunk.plaques.push({
+          x: midX,
+          y: secY + 0.04,
+          z: midZ + 1.1,
+          rotY: 0,
+          variant: 0,
+          codeText: 'СЕКРЕТ АРХИВА · ВИСЯЧИЙ СКРИПТОРИЙ',
+          subText: 'Здесь собраны тома, которые ещё не написаны. Их страницы тяжелее камня, но висят в воздухе.',
+          noteId: `secret_archive_scriptorium_${cx}_${cz}_${tier}`,
+          loreIdx: 21,
+        });
+        chunk.lamps.push({ x: midX, y: secY + 3.2, z: midZ - 1.2, intensity: 5.6, unstable: false, phase: hTr * 14, fixture: 'none' });
+        chunk.landmarkAnchors.push({ x: midX, y: secY + 1.5, z: midZ - 1.2, kind: 'secret_archive_scriptorium', labelRu: 'Висячий Скрипторий' });
+      }
+
+      // Deeply camouflaged cross-biome wooden cabinet recesses hidden in deep Archive shelves (~6% of chunks)
+      // 100% Archive wood styling — ZERO jarring green Door #37 or bright neon arches!
       if (hTr > 0.94 && chunk.colliders.length > 0) {
         const floorCol = chunk.colliders.find(
           (c) => !c.railing && c.maxX - c.minX >= 1.6 && c.maxZ - c.minZ >= 1.6 && c.topY >= base - 2 && c.topY <= base + 14
@@ -1239,58 +1303,45 @@ export function buildChunkData(cx: number, cz: number, tier: number, params: Chu
           const ty = floorCol.topY;
           const tz = (floorCol.minZ + floorCol.maxZ) * 0.5;
           const pick = Math.abs(cx * 7 + cz * 13 + tier) % 3;
+          // Recessed dark-oak false bookcase panel blending seamlessly into Archive woodwork
+          chunk.landmarkParts.push(
+            { kind: 'prop_accent', x: tx - 0.72, y: ty + 1.35, z: tz, sx: 0.24, sy: 2.70, sz: 0.54, color: 0x3b2617 },
+            { kind: 'prop_accent', x: tx + 0.72, y: ty + 1.35, z: tz, sx: 0.24, sy: 2.70, sz: 0.54, color: 0x3b2617 },
+            { kind: 'prop_accent', x: tx, y: ty + 2.66, z: tz, sx: 1.68, sy: 0.28, sz: 0.54, color: 0x3b2617 },
+            { kind: 'prop_accent', x: tx, y: ty + 1.28, z: tz - 0.14, sx: 1.18, sy: 2.46, sz: 0.10, color: 0x4a311e }
+          );
           if (pick === 0) {
-            // Strange misplaced Apartment Door #37 embedded in the Archive -> Stairwell #37!
-            chunk.landmarkParts.push(
-              { kind: 'stairwell_wall', x: tx, y: ty + 1.45, z: tz - 0.16, sx: 2.1, sy: 2.9, sz: 0.24 },
-              { kind: 'door_37', x: tx, y: ty + 1.25, z: tz, sx: 1.32, sy: 2.50, sz: 0.14 }
-            );
-            chunk.portalDoors.push({
-              id: `arch_door37_${cx}_${cz}_${tier}`,
+            chunk.biomeTransitions.push({
+              id: `arch_hidden_stairwell_${cx}_${cz}_${tier}`,
               x: tx,
-              y: ty,
-              z: tz + 0.08,
-              normalX: 0,
-              normalZ: 1,
-              kind: 'biome_transition',
+              y: ty + 1.1,
+              z: tz + 0.35,
+              radius: 1.15,
               targetTheme: 'stairwell',
-              labelRu: 'Дверь №37 (в Подъезд)',
+              style: 'door37',
+              labelRu: 'Потайная створка за стеллажом',
             });
           } else if (pick === 1) {
-            // Pale luminous brutalist threshold arch -> Bright Mega-Atrium!
-            chunk.landmarkParts.push(
-              { kind: 'atrium_concrete', x: tx - 1.1, y: ty + 1.5, z: tz, sx: 0.45, sy: 3.0, sz: 0.65 },
-              { kind: 'atrium_concrete', x: tx + 1.1, y: ty + 1.5, z: tz, sx: 0.45, sy: 3.0, sz: 0.65 },
-              { kind: 'atrium_concrete', x: tx, y: ty + 2.95, z: tz, sx: 2.65, sy: 0.42, sz: 0.65 },
-              { kind: 'emissive_warm', x: tx, y: ty + 2.68, z: tz, sx: 1.75, sy: 0.08, sz: 0.20, color: 0xf4e4c2 }
-            );
             chunk.biomeTransitions.push({
               id: `arch_to_atrium_${cx}_${cz}_${tier}`,
               x: tx,
               y: ty + 1.1,
-              z: tz,
-              radius: 1.35,
+              z: tz + 0.35,
+              radius: 1.15,
               targetTheme: 'atrium',
               style: 'skylight_shaft',
-              labelRu: 'Светлая галерея Атриума',
+              labelRu: 'Потайной проход архива',
             });
           } else {
-            // Damp concrete culvert hatch with dark seepage -> Flooded Sluices!
-            chunk.landmarkParts.push(
-              { kind: 'sluice_concrete', x: tx - 1.15, y: ty + 1.35, z: tz, sx: 0.48, sy: 2.7, sz: 0.72 },
-              { kind: 'sluice_concrete', x: tx + 1.15, y: ty + 1.35, z: tz, sx: 0.48, sy: 2.7, sz: 0.72 },
-              { kind: 'sluice_concrete', x: tx, y: ty + 2.65, z: tz, sx: 2.75, sy: 0.45, sz: 0.72 },
-              { kind: 'emissive_blue', x: tx, y: ty + 2.38, z: tz, sx: 1.80, sy: 0.08, sz: 0.18, color: 0x7da4be }
-            );
             chunk.biomeTransitions.push({
               id: `arch_to_sluice_${cx}_${cz}_${tier}`,
               x: tx,
               y: ty + 1.1,
-              z: tz,
-              radius: 1.35,
+              z: tz + 0.35,
+              radius: 1.15,
               targetTheme: 'sluice',
               style: 'drain_tunnel',
-              labelRu: 'Дренажный шлюз',
+              labelRu: 'Тёмный шкаф-лаз',
             });
           }
         }

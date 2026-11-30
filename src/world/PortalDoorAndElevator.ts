@@ -78,6 +78,9 @@ export class PortalDoorAndElevatorSystem {
   private readonly doorMat: THREE.MeshStandardMaterial;
   private readonly frameMat: THREE.MeshStandardMaterial;
   private readonly liftDoorMat: THREE.MeshStandardMaterial;
+  private readonly liftSteelMat: THREE.MeshStandardMaterial;
+  private readonly liftCabinWoodMat: THREE.MeshStandardMaterial;
+  private readonly liftIndicatorMat: THREE.MeshBasicMaterial;
   private readonly handleMat: THREE.MeshStandardMaterial;
 
   private readonly doorSlots = new Map<string, DoorVisualSlot>();
@@ -117,10 +120,24 @@ export class PortalDoorAndElevatorSystem {
       metalness: 0.08,
     });
     this.liftDoorMat = new THREE.MeshStandardMaterial({
-      map: textures.sluiceConcreteMap ?? textures.concreteMap,
-      color: new THREE.Color('#44524c'),
-      roughness: 0.62,
-      metalness: 0.42,
+      map: textures.elevatorDoorMap ?? textures.sluiceConcreteMap ?? textures.concreteMap,
+      color: new THREE.Color('#c8d2ce'),
+      roughness: 0.56,
+      metalness: 0.34,
+    });
+    this.liftSteelMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#343c3a'),
+      roughness: 0.52,
+      metalness: 0.58,
+    });
+    this.liftCabinWoodMat = new THREE.MeshStandardMaterial({
+      map: textures.woodMap,
+      color: new THREE.Color('#6a4c34'),
+      roughness: 0.72,
+      metalness: 0.05,
+    });
+    this.liftIndicatorMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color('#f0c268'),
     });
     this.handleMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color('#9e9580'),
@@ -275,13 +292,52 @@ export class PortalDoorAndElevatorSystem {
     root.position.set(anchor.x, anchor.y, anchor.z);
     root.rotation.y = rotY;
 
-    // Sliding twin metal elevator doors positioned at the front face of the cabin (+1.18m local Z)
-    const leafGeo = new THREE.BoxGeometry(0.68, 2.48, 0.08);
+    // 1. Sealed steel elevator portal jamb frame aligned cleanly to the 1.64m concrete shaft opening (local Z = +1.18)
+    const portalZ = 1.18;
+    const leftPost = new THREE.Mesh(new THREE.BoxGeometry(0.11, 2.56, 0.24), this.liftSteelMat);
+    leftPost.position.set(-0.86, 1.28, portalZ);
+    const rightPost = new THREE.Mesh(new THREE.BoxGeometry(0.11, 2.56, 0.24), this.liftSteelMat);
+    rightPost.position.set(0.86, 1.28, portalZ);
+    const topLintel = new THREE.Mesh(new THREE.BoxGeometry(1.84, 0.14, 0.24), this.liftSteelMat);
+    topLintel.position.set(0, 2.54, portalZ);
+    // Floor guide track sill (metallic groove where doors slide)
+    const sillTrack = new THREE.Mesh(new THREE.BoxGeometry(1.68, 0.028, 0.18), this.liftSteelMat);
+    sillTrack.position.set(0, 0.014, portalZ);
+    // Vintage glowing floor-number indicator transom mounted above doorway
+    const indicatorHousing = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.16, 0.09), this.liftSteelMat);
+    indicatorHousing.position.set(0, 2.68, portalZ + 0.08);
+    const indicatorLens = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.075, 0.025), this.liftIndicatorMat);
+    indicatorLens.position.set(0, 2.68, portalZ + 0.125);
+    root.add(leftPost, rightPost, topLintel, sillTrack, indicatorHousing, indicatorLens);
+
+    // 2. Properly proportioned sliding twin metal elevator doors (0.82m × 2.48m each => exact 1.64m doorway!)
+    const leafGeo = new THREE.BoxGeometry(0.82, 2.48, 0.065);
     const leftLeaf = new THREE.Mesh(leafGeo, this.liftDoorMat);
-    leftLeaf.position.set(-0.34, 1.24, 1.18);
+    leftLeaf.position.set(-0.41, 1.24, portalZ - 0.02);
     const rightLeaf = new THREE.Mesh(leafGeo, this.liftDoorMat);
-    rightLeaf.position.set(0.34, 1.24, 1.18);
+    rightLeaf.position.set(0.41, 1.24, portalZ - 0.02);
+    // Mirror right leaf horizontally so the dark rubber bumper meets cleanly at the center seam!
+    rightLeaf.scale.x = -1;
     root.add(leftLeaf, rightLeaf);
+
+    // 3. Detailed Soviet elevator cabin interior (wooden veneer panels, rear steel handrail, side button panel, rubber mat)
+    const backPanel = new THREE.Mesh(new THREE.BoxGeometry(2.14, 2.46, 0.05), this.liftCabinWoodMat);
+    backPanel.position.set(0, 1.24, -1.04);
+    const leftCabinWall = new THREE.Mesh(new THREE.BoxGeometry(0.05, 2.46, 2.12), this.liftCabinWoodMat);
+    leftCabinWall.position.set(-1.08, 1.24, 0.02);
+    const rightCabinWall = new THREE.Mesh(new THREE.BoxGeometry(0.05, 2.46, 2.12), this.liftCabinWoodMat);
+    rightCabinWall.position.set(1.08, 1.24, 0.02);
+    const cabinCeiling = new THREE.Mesh(new THREE.BoxGeometry(2.18, 0.06, 2.16), this.liftSteelMat);
+    cabinCeiling.position.set(0, 2.50, 0.02);
+    const cabinPlafond = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.04, 0.62), this.liftIndicatorMat);
+    cabinPlafond.position.set(0, 2.45, -0.05);
+    const rearRail = new THREE.Mesh(new THREE.BoxGeometry(1.76, 0.045, 0.045), this.handleMat);
+    rearRail.position.set(0, 0.96, -0.94);
+    const cabinButtons = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.48, 0.24), this.liftSteelMat);
+    cabinButtons.position.set(1.03, 1.26, 0.56);
+    const cabinButtonGlow = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.05, 0.05), this.liftIndicatorMat);
+    cabinButtonGlow.position.set(1.005, 1.34, 0.56);
+    root.add(backPanel, leftCabinWall, rightCabinWall, cabinCeiling, cabinPlafond, rearRail, cabinButtons, cabinButtonGlow);
 
     this.rootGroup.add(root);
     return {
@@ -673,16 +729,16 @@ export class PortalDoorAndElevatorSystem {
       } else {
         slot.openProgress = Math.max(0.0, slot.openProgress - clampedDt * speed);
       }
-      const slide = slot.openProgress * 0.64;
-      slot.leftLeaf.position.x = -0.34 - slide;
-      slot.rightLeaf.position.x = 0.34 + slide;
+      const slide = slot.openProgress * 0.78;
+      slot.leftLeaf.position.x = -0.41 - slide;
+      slot.rightLeaf.position.x = 0.41 + slide;
 
       // Dynamic door collider blocking shaft entry whenever elevator doors are shut
       if (slot.openProgress < 0.72) {
         const frontX = a.x + a.facingX * 1.18;
         const frontZ = a.z + a.facingZ * 1.18;
-        const sx = Math.abs(a.facingX) > 0.5 ? 0.18 : 1.5;
-        const sz = Math.abs(a.facingZ) > 0.5 ? 0.18 : 1.5;
+        const sx = Math.abs(a.facingX) > 0.5 ? 0.18 : 1.72;
+        const sz = Math.abs(a.facingZ) > 0.5 ? 0.18 : 1.72;
         this.activeColliders.push({
           minX: frontX - sx * 0.5,
           maxX: frontX + sx * 0.5,
@@ -754,6 +810,9 @@ export class PortalDoorAndElevatorSystem {
     this.doorMat.dispose();
     this.frameMat.dispose();
     this.liftDoorMat.dispose();
+    this.liftSteelMat.dispose();
+    this.liftCabinWoodMat.dispose();
+    this.liftIndicatorMat.dispose();
     this.handleMat.dispose();
     if (this.selfAvatar) {
       this.scene.remove(this.selfAvatar.root);

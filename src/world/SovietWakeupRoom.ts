@@ -131,7 +131,7 @@ export class SovietWakeupRoom {
     const wpTex = textures.sovietWallpaperMap ?? textures.concreteMap;
     const rugTex = textures.sovietRugMap ?? textures.woodMap;
     const floorTex = textures.sovietFloorMap ?? textures.woodMap;
-    const doorTex = textures.door37Map ?? textures.woodMap;
+    const doorTex = textures.wakeupDoorMap ?? textures.woodMap;
     this.normalWindowTex = textures.pencilWindowMap ?? textures.pageMap;
     this.fallbackSecretWindowTex = textures.pencilWindowSecretMap ?? textures.pageMap;
 
@@ -142,6 +142,14 @@ export class SovietWakeupRoom {
       color: new THREE.Color('#cfc6b2'),
     });
     wpTex?.repeat?.set(3, 1.5);
+
+    // Dark opaque exterior casing so bright bedroom wallpaper never leaks visually into Stairwell #37 or other biomes
+    const exteriorShellMat = new THREE.MeshStandardMaterial({
+      map: textures.concreteMap,
+      roughness: 0.96,
+      metalness: 0.0,
+      color: new THREE.Color('#2c302e'),
+    });
 
     const floorMat = new THREE.MeshStandardMaterial({
       map: floorTex,
@@ -198,9 +206,22 @@ export class SovietWakeupRoom {
 
     const doorMat = new THREE.MeshStandardMaterial({
       map: doorTex,
-      roughness: 0.80,
-      metalness: 0.04,
-      color: new THREE.Color('#aa957c'),
+      roughness: 0.72,
+      metalness: 0.02,
+      color: new THREE.Color('#dfd5c4'),
+    });
+
+    const doorTrimMat = new THREE.MeshStandardMaterial({
+      map: textures.woodMap,
+      roughness: 0.76,
+      metalness: 0.02,
+      color: new THREE.Color('#8a7457'),
+    });
+
+    const brassMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#b69249'),
+      roughness: 0.36,
+      metalness: 0.78,
     });
 
     this.pencilWindowMat = new THREE.MeshStandardMaterial({
@@ -259,6 +280,12 @@ export class SovietWakeupRoom {
     addBox(wallpaperMat, -ROOM_HALF_X - wallT * 0.5, ROOM_HEIGHT * 0.5, 0, wallT, ROOM_HEIGHT, ROOM_HALF_Z * 2 + 0.4, true, 'concrete');
     addBox(wallpaperMat, ROOM_HALF_X + wallT * 0.5, ROOM_HEIGHT * 0.5, 0, wallT, ROOM_HEIGHT, ROOM_HALF_Z * 2 + 0.4, true, 'concrete');
 
+    // Exterior opaque shell sheathing outside the bedroom walls/roof so wallpaper never pokes out into the world
+    addBox(exteriorShellMat, 0, ROOM_HEIGHT * 0.5, ROOM_HALF_Z + wallT + 0.05, ROOM_HALF_X * 2 + 0.62, ROOM_HEIGHT + 0.34, 0.08, false);
+    addBox(exteriorShellMat, -ROOM_HALF_X - wallT - 0.05, ROOM_HEIGHT * 0.5, 0.06, 0.08, ROOM_HEIGHT + 0.34, ROOM_HALF_Z * 2 + 0.52, false);
+    addBox(exteriorShellMat, ROOM_HALF_X + wallT + 0.05, ROOM_HEIGHT * 0.5, 0.06, 0.08, ROOM_HEIGHT + 0.34, ROOM_HALF_Z * 2 + 0.52, false);
+    addBox(exteriorShellMat, 0, ROOM_HEIGHT + 0.32, 0.06, ROOM_HALF_X * 2 + 0.62, 0.08, ROOM_HALF_Z * 2 + 0.62, false);
+
     // Painted wooden baseboards around room perimeter (split cleanly at doorway)
     addBox(woodDarkMat, -sideCX, 0.06, -ROOM_HALF_Z + wallT + 0.02, sideW, 0.12, 0.05, false);
     addBox(woodDarkMat, sideCX, 0.06, -ROOM_HALF_Z + wallT + 0.02, sideW, 0.12, 0.05, false);
@@ -303,25 +330,55 @@ export class SovietWakeupRoom {
     pencilWindowMesh.rotation.y = -Math.PI * 0.5;
     this.group.add(pencilWindowMesh);
 
-    // 8. REAL PASS-THROUGH EXIT DOOR AT WORLD Z = 5.20 (no fake black backing — real dream world is behind it!)
-    addBox(woodDarkMat, -WAKEUP_DOOR_HALF_W - 0.04, WAKEUP_DOOR_H * 0.5, -ROOM_HALF_Z + 0.14, 0.10, WAKEUP_DOOR_H, 0.30, false);
-    addBox(woodDarkMat, WAKEUP_DOOR_HALF_W + 0.04, WAKEUP_DOOR_H * 0.5, -ROOM_HALF_Z + 0.14, 0.10, WAKEUP_DOOR_H, 0.30, false);
-    addBox(woodDarkMat, 0.0, WAKEUP_DOOR_H + 0.04, -ROOM_HALF_Z + 0.14, WAKEUP_DOOR_HALF_W * 2 + 0.18, 0.10, 0.30, false);
+    // 8. BRAND-NEW SOVIET APARTMENT BEDROOM EXIT DOOR AT WORLD Z = 5.20 (NOT Door #37!)
+    // Molded wooden door casing / nalichniki framing the doorway cleanly
+    addBox(doorTrimMat, -WAKEUP_DOOR_HALF_W - 0.05, WAKEUP_DOOR_H * 0.5, -ROOM_HALF_Z + 0.14, 0.12, WAKEUP_DOOR_H + 0.06, 0.32, false);
+    addBox(doorTrimMat, WAKEUP_DOOR_HALF_W + 0.05, WAKEUP_DOOR_H * 0.5, -ROOM_HALF_Z + 0.14, 0.12, WAKEUP_DOOR_H + 0.06, 0.32, false);
+    addBox(doorTrimMat, 0.0, WAKEUP_DOOR_H + 0.05, -ROOM_HALF_Z + 0.14, WAKEUP_DOOR_HALF_W * 2 + 0.24, 0.12, 0.32, false);
+    // Low wooden door threshold sill on the floor
+    addBox(woodDarkMat, 0.0, 0.015, -ROOM_HALF_Z + 0.14, WAKEUP_DOOR_HALF_W * 2, 0.03, 0.26, false);
 
-    // Hinged door leaf swinging INWARD (+Z inside room) so player sees the actual world right outside!
+    // Hinged paneled apartment door leaf swinging INWARD (+Z inside room)
     const leafW = WAKEUP_DOOR_HALF_W * 2 - 0.04;
     const leafH = WAKEUP_DOOR_H - 0.04;
     this.exitDoorPivot.position.set(-leafW * 0.5, 0.0, WAKEUP_DOOR_PLANE_Z + 0.18);
-    const doorLeaf = new THREE.Mesh(new THREE.BoxGeometry(leafW, leafH, 0.07), doorMat);
+    const doorLeaf = new THREE.Mesh(new THREE.BoxGeometry(leafW, leafH, 0.065), doorMat);
     doorLeaf.position.set(leafW * 0.5, leafH * 0.5, 0.0);
     this.exitDoorPivot.add(doorLeaf);
-    // Handles on BOTH sides of the door so it looks real when looking back from the world!
-    const handleIn = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.04, 0.08), ironMat);
-    handleIn.position.set(leafW - 0.14, 1.05, 0.06);
-    this.exitDoorPivot.add(handleIn);
-    const handleOut = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.04, 0.08), ironMat);
-    handleOut.position.set(leafW - 0.14, 1.05, -0.06);
-    this.exitDoorPivot.add(handleOut);
+
+    // 3D raised wooden panel molding rails on BOTH faces of the bedroom door (distinct silhouette!)
+    const addPanelMolding = (cy: number, ph: number) => {
+      const pw = leafW - 0.26;
+      const t = 0.022;
+      const d = 0.088;
+      const topBar = new THREE.Mesh(new THREE.BoxGeometry(pw, t, d), doorTrimMat);
+      topBar.position.set(leafW * 0.5, cy + ph * 0.5, 0);
+      const botBar = new THREE.Mesh(new THREE.BoxGeometry(pw, t, d), doorTrimMat);
+      botBar.position.set(leafW * 0.5, cy - ph * 0.5, 0);
+      const leftBar = new THREE.Mesh(new THREE.BoxGeometry(t, ph, d), doorTrimMat);
+      leftBar.position.set(leafW * 0.5 - pw * 0.5, cy, 0);
+      const rightBar = new THREE.Mesh(new THREE.BoxGeometry(t, ph, d), doorTrimMat);
+      rightBar.position.set(leafW * 0.5 + pw * 0.5, cy, 0);
+      this.exitDoorPivot.add(topBar, botBar, leftBar, rightBar);
+    };
+    addPanelMolding(1.56, 0.78);
+    addPanelMolding(0.58, 0.72);
+
+    // Aged brass escutcheon backplates, curved lever handles & top security slide-latch
+    for (const side of [-1, 1]) {
+      const zOff = side * 0.036;
+      const plate = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.19, 0.012), brassMat);
+      plate.position.set(leafW - 0.12, 1.03, zOff);
+      const stem = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.025, 0.055), brassMat);
+      stem.position.set(leafW - 0.12, 1.06, side * 0.058);
+      const lever = new THREE.Mesh(new THREE.BoxGeometry(0.135, 0.024, 0.022), brassMat);
+      lever.position.set(leafW - 0.175, 1.06, side * 0.082);
+      this.exitDoorPivot.add(plate, stem, lever);
+    }
+    // Interior vintage door chain/deadbolt bar mounted on bedroom side
+    const latch = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.032, 0.026), ironMat);
+    latch.position.set(leafW - 0.11, 1.42, 0.044);
+    this.exitDoorPivot.add(latch);
     this.group.add(this.exitDoorPivot);
 
     // Dynamic collider blocking doorway only while closed
@@ -465,13 +522,14 @@ export class SovietWakeupRoom {
   }
 
   /**
-   * Triggers one of 28 creepy pencil-drawn window variations (can be pressed repeatedly to uncover more!).
+   * Triggers ONE of 28 creepy pencil-drawn window variations per spawn / life!
+   * Once revealed during this stay, the drawing stays fixed until the next spawn or after death (`enter()`).
    */
   public triggerWindowSecret(explicitVariant?: number): {
     triggered: boolean;
     spec: PencilWindowSecretSpec | null;
   } {
-    if (!this.active || this.windowSecretCooldown > 0) {
+    if (!this.active || this.windowSecretRevealed || this.windowSecretCooldown > 0) {
       return { triggered: false, spec: null };
     }
 
@@ -555,16 +613,14 @@ export class SovietWakeupRoom {
       };
     }
 
-    // 2. Check pencil-drawn window on the east wall (only when inside bedroom)
-    if (this.isPlayerInsideRoom(playerPos)) {
+    // 2. Check pencil-drawn window on the east wall (only ONCE per spawn/life while inside bedroom!)
+    if (this.isPlayerInsideRoom(playerPos) && !this.windowSecretRevealed) {
       const toWin = this.windowPos.clone().sub(eyePos);
       const winDist = Math.hypot(playerPos.x - this.windowPos.x, playerPos.z - this.windowPos.z);
       if (winDist < 2.45 && toWin.normalize().dot(lookDir) > 0.36) {
         return {
           kind: 'window',
-          text: this.windowSecretRevealed
-            ? '[E] Присмотреться к рисунку ещё раз'
-            : '[E] Осмотреть нарисованное окно',
+          text: '[E] Осмотреть нарисованное окно',
         };
       }
     }

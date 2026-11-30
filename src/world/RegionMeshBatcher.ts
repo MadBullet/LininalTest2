@@ -26,6 +26,7 @@ export function getRegionKey(cx: number, cz: number, tier: number): string {
 
 export interface RegionSharedAssets {
   unitBox: THREE.BoxGeometry;
+  rootCylinderGeo: THREE.CylinderGeometry;
   tendrilGeo: THREE.CylinderGeometry;
   driftGeo: THREE.ConeGeometry;
   streamGeo: THREE.PlaneGeometry;
@@ -67,6 +68,7 @@ export interface RegionSharedAssets {
   stairwellRawConcreteMat: THREE.MeshStandardMaterial;
   stairwellBurnedWallMat: THREE.MeshStandardMaterial;
   vineFoliageMat: THREE.MeshStandardMaterial;
+  rootBarkMat: THREE.MeshStandardMaterial;
   door37Mat: THREE.MeshStandardMaterial;
   glassCyanMat: THREE.MeshStandardMaterial;
   emissiveWarmMat: THREE.MeshBasicMaterial;
@@ -450,6 +452,7 @@ export class RegionMeshBatcher {
       stairwell_raw_concrete: 0,
       stairwell_burned_wall: 0,
       vine_foliage: 0,
+      root_bark: 0,
       door_37: 0,
       glass_cyan: 0,
       emissive_warm: 0,
@@ -718,6 +721,7 @@ export class RegionMeshBatcher {
       stairwell_raw_concrete: makeMesh(this.assets.unitBox, this.assets.stairwellRawConcreteMat, landmarkCounts.stairwell_raw_concrete, true, true),
       stairwell_burned_wall: makeMesh(this.assets.unitBox, this.assets.stairwellBurnedWallMat, landmarkCounts.stairwell_burned_wall, true, true),
       vine_foliage: makeMesh(this.assets.unitBox, this.assets.vineFoliageMat, landmarkCounts.vine_foliage, false, true),
+      root_bark: makeMesh(this.assets.rootCylinderGeo, this.assets.rootBarkMat, landmarkCounts.root_bark, true, true),
       door_37: makeMesh(this.assets.unitBox, this.assets.door37Mat, landmarkCounts.door_37, false, true),
       glass_cyan: makeMesh(this.assets.unitBox, this.assets.glassCyanMat, landmarkCounts.glass_cyan, false, false),
       emissive_warm: makeMesh(this.assets.unitBox, this.assets.emissiveWarmMat, landmarkCounts.emissive_warm, false, false),
@@ -770,6 +774,7 @@ export class RegionMeshBatcher {
       stairwell_raw_concrete: 0,
       stairwell_burned_wall: 0,
       vine_foliage: 0,
+      root_bark: 0,
       door_37: 0,
       glass_cyan: 0,
       emissive_warm: 0,
@@ -1041,7 +1046,8 @@ export class RegionMeshBatcher {
             lp.kind === 'emissive_blue' ||
             lp.kind === 'emissive_red' ||
             lp.kind === 'glass_cyan' ||
-            lp.kind === 'vine_foliage'
+            lp.kind === 'vine_foliage' ||
+            lp.kind === 'root_bark'
           ) {
             scratchCol.setHex(lp.color ?? 0xffffff);
             im.setColorAt(idx, scratchCol);

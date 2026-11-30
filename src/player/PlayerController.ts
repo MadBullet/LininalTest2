@@ -294,17 +294,17 @@ export class PlayerController {
     // IMPORTANT: Three.js SpotLight defaults to position (0, +1, 0)!
     // Wide, comfortable beam cone (~90 deg full width, widened further in v1.3 per Screen 5 feedback)
     // with subtle handheld offset from optical axis to eliminate flat center-screen specular hotspot glare.
-    this.spotMain = new THREE.SpotLight('#f3e6cf', 0, 98, 0.78, 0.78, 1.10);
+    this.spotMain = new THREE.SpotLight('#f5ead6', 0, 108, 0.80, 0.76, 1.0);
     this.spotMain.position.set(0.14, -0.14, 0.04);
     this.spotMain.castShadow = true;
     this.spotMain.shadow.autoUpdate = false;
     this.spotMain.shadow.mapSize.set(1024, 1024);
     this.spotMain.shadow.camera.near = 0.15;
-    this.spotMain.shadow.camera.far = 56;
+    this.spotMain.shadow.camera.far = 64;
     this.spotMain.shadow.bias = -0.00015;
     this.spotMain.shadow.normalBias = 0.025;
 
-    this.spotSpill = new THREE.SpotLight('#d8c4a6', 0, 38, 1.24, 0.97, 1.32);
+    this.spotSpill = new THREE.SpotLight('#dfd0b6', 0, 46, 1.28, 0.96, 1.15);
     this.spotSpill.position.set(0.14, -0.14, 0.04);
 
     this.spotTarget.position.set(0, 0, -25);
@@ -448,13 +448,13 @@ export class PlayerController {
   }
 
   private applyFlashlightIntensities(): void {
-    this.spotMain.intensity = this.flashlightOn ? 62.0 * this.presenceLightMult : 0;
+    this.spotMain.intensity = this.flashlightOn ? 92.0 * this.presenceLightMult : 0;
     // Keep castShadow=true permanently (zero shader recompilation on toggle) while
     // skipping the 1024x1024 shadow pass whenever the flashlight is off.
     this.spotMain.shadow.autoUpdate = this.flashlightOn;
     if (this.flashlightOn) this.spotMain.shadow.needsUpdate = true;
-    // Broad, gentle peripheral fill to widen visible areas without leaking behind walls.
-    this.spotSpill.intensity = this.flashlightOn ? 6.2 * this.presenceLightMult : 0;
+    // Broad peripheral fill so burned/dark emergency corridors carve clear depth under flashlight
+    this.spotSpill.intensity = this.flashlightOn ? 14.0 * this.presenceLightMult : 0;
   }
 
   private isCrouchKeyHeld(): boolean {
@@ -1165,9 +1165,9 @@ export class PlayerController {
         );
         this.neckStrainRoll = 0;
 
-        // Upward parabolic entry kick proportional to player's speed -> smooth curved arc!
-        const upwardArcKick = 2.35 + 1.85 * this.wallSpeedRatio;
-        this.velocity.y = Math.max(0, this.velocity.y * 0.35) + upwardArcKick;
+        // Gentle, controlled initial upward lift on horizontal wallrun entry (rises only slightly, never skyrocketing!)
+        const upwardArcKick = 0.95 + 0.55 * this.wallSpeedRatio;
+        this.velocity.y = Math.min(0.65, Math.max(0, this.velocity.y * 0.22)) + upwardArcKick;
         this.velocity.x = tx * this.wallSpeed;
         this.velocity.z = tz * this.wallSpeed;
 
@@ -1552,8 +1552,8 @@ export class PlayerController {
       this.wallTimer += clampedDt;
       this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - clampedDt);
 
-      // Curved parabolic arc: upward entry velocity smoothly pulled over crest by speed-scaled gravity!
-      const arcGravity = this.quickturnActive ? 5.2 : 9.35 - 1.55 * this.wallSpeedRatio;
+      // Gentle shallow parabolic arc matching the low, controlled entry lift
+      const arcGravity = this.quickturnActive ? 3.8 : 5.35 - 0.85 * this.wallSpeedRatio;
       this.velocity.y -= arcGravity * clampedDt;
 
       // Slight natural speed taper along the end of the arc

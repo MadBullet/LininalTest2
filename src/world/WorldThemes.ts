@@ -330,6 +330,8 @@ export type BiomeSubzoneKind =
   | 'atrium_colonnade'
   | 'atrium_fragments'
   | 'atrium_parkour_chasm'
+  | 'atrium_escalator_hall'
+  | 'atrium_secret_observatory'
   // Sluice subzones
   | 'sluice_entry'
   | 'sluice_canyon'
@@ -339,6 +341,8 @@ export type BiomeSubzoneKind =
   | 'sluice_reservoir'
   | 'sluice_spillway'
   | 'sluice_monolith'
+  | 'sluice_turbine_well'
+  | 'sluice_secret_caisson'
   // Stairwell subzones
   | 'stairwell_entry'
   | 'stairwell_shaft'
@@ -346,7 +350,9 @@ export type BiomeSubzoneKind =
   | 'stairwell_elevator_hall'
   | 'stairwell_collapsed_flight'
   | 'stairwell_branch_vestibule'
-  | 'stairwell_overpass';
+  | 'stairwell_overpass'
+  | 'stairwell_attic_machine'
+  | 'stairwell_secret_inverted';
 
 export const BIOME_SUBZONE_NAMES_RU: Record<BiomeSubzoneKind, string> = {
   atrium_entry: 'Входная галерея',
@@ -357,6 +363,8 @@ export const BIOME_SUBZONE_NAMES_RU: Record<BiomeSubzoneKind, string> = {
   atrium_colonnade: 'Колоннада света',
   atrium_fragments: 'Осколки тишины',
   atrium_parkour_chasm: 'Обрыв перебежек',
+  atrium_escalator_hall: 'Застывший эскалатор',
+  atrium_secret_observatory: 'Купол Антигравитации',
 
   sluice_entry: 'Входной затвор',
   sluice_canyon: 'Затопленный каньон',
@@ -366,6 +374,8 @@ export const BIOME_SUBZONE_NAMES_RU: Record<BiomeSubzoneKind, string> = {
   sluice_reservoir: 'Глубокий резервуар',
   sluice_spillway: 'Переливной водослив',
   sluice_monolith: 'Зал Чёрной Сферы',
+  sluice_turbine_well: 'Турбинный колодец',
+  sluice_secret_caisson: 'Кессон Обратного Водопада',
 
   stairwell_entry: 'Лестничная площадка №37',
   stairwell_shaft: 'Лестничный пролёт',
@@ -374,6 +384,8 @@ export const BIOME_SUBZONE_NAMES_RU: Record<BiomeSubzoneKind, string> = {
   stairwell_collapsed_flight: 'Обрушенный марш',
   stairwell_branch_vestibule: 'Боковой тамбур',
   stairwell_overpass: 'Межэтажный переход',
+  stairwell_attic_machine: 'Чердак и машинная',
+  stairwell_secret_inverted: 'Квартира №37-Б',
 };
 
 /** Deterministic theme selection for a dream seed (Variant B: any layer can be the starting realm).

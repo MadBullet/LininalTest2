@@ -1381,9 +1381,9 @@ export class AudioEngine {
     }
 
     const dreadSel = this.selections.presence_dread;
-    if (dreadSel === 'pd_silent' || now < this.duckUntilTime) {
+    if (dreadSel === 'pd_silent' || now < this.duckUntilTime || worldMix < 0.06) {
       if (this.dreadLoopGain) {
-        this.dreadLoopGain.gain.setTargetAtTime(0.0, now, 0.12);
+        this.dreadLoopGain.gain.setTargetAtTime(0.0, now, 0.08);
       }
     } else if (dreadSel === 'pd_real_heartbeat') {
       if (this.dreadLoopGain) {
@@ -1397,7 +1397,7 @@ export class AudioEngine {
             this.buffers.get('audio/pres_heart_scp.ogg') ??
             this.buffers.get('audio/presence_heartbeat.wav');
           this.playBufferOneShot(hbBuf, {
-            gain: (this.presenceTension - 0.36) * 0.36,
+            gain: (this.presenceTension - 0.36) * 0.36 * worldMix,
             wet: 0.05,
             rate: 0.92,
             lowpassHz: 320,
@@ -1409,7 +1409,7 @@ export class AudioEngine {
         this.refreshDreadLoopSource();
       }
       if (this.dreadLoopGain) {
-        const targetDread = Math.max(0, this.presenceTension - 0.18) * 0.45;
+        const targetDread = Math.max(0, this.presenceTension - 0.18) * 0.45 * worldMix;
         this.dreadLoopGain.gain.setTargetAtTime(targetDread, now, 0.18);
       }
     }
@@ -1424,10 +1424,11 @@ export class AudioEngine {
 
     if (this.windBusGain) {
       const windFactor = Math.min(1, Math.max(0, (freefallSpeed - 8.5) / 15.0));
-      this.windBusGain.gain.setTargetAtTime(windFactor * 0.72, now, 0.1);
+      this.windBusGain.gain.setTargetAtTime(windFactor * 0.72 * worldMix, now, 0.1);
     }
 
-    if (now >= this.duckUntilTime) {
+    // Completely suppress extraneous world creaks & whispers while inside the closed Soviet Wakeup Room!
+    if (now >= this.duckUntilTime && worldMix > 0.12) {
       this.envCreakTimer -= dt;
       if (this.envCreakTimer <= 0) {
         this.envCreakTimer = 8.5 + Math.random() * 12.5;

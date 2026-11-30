@@ -128,6 +128,7 @@ class LiminalLibraryGame {
   private plaqueCaption = document.getElementById('plaque-caption')!;
   private plaqueCode = document.getElementById('plaque-code')!;
   private plaqueSub = document.getElementById('plaque-sub')!;
+  private plaqueNoteHint = document.getElementById('plaque-note-hint');
   private mantleHint = document.getElementById('mantle-hint')!;
   private deathOverlay = document.getElementById('death-overlay')!;
   private deathSub = document.getElementById('death-sub')!;
@@ -1903,6 +1904,9 @@ class LiminalLibraryGame {
           this.hudLastPlaqueSub = subTxt;
           this.plaqueSub.textContent = subTxt;
         }
+        // Show "[E] ВЗЯТЬ ЗАПИСКУ · [J] ЖУРНАЛ" STRICTLY for collectible plaques/notes — never on elevators, doors or transitions!
+        const isCollectibleNote = wakeHint.kind === null && portalHint.kind === null && plaque !== null;
+        this.plaqueNoteHint?.classList.toggle('hidden', !isCollectibleNote);
       }
 
       const cycleText = `СОН ${toRoman(this.player.cycleCount)}`;

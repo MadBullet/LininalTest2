@@ -1580,10 +1580,10 @@ export class WorldGenerator {
     const stairwellBurnedWallMat = new THREE.MeshStandardMaterial({
       map: this.textures.stairwellBurnedWallMap ?? this.textures.concreteMap,
       normalMap: this.textures.concreteNormal,
-      normalScale: new THREE.Vector2(0.45, 0.45),
-      roughness: 0.96,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      roughness: 0.90,
       metalness: 0.0,
-      color: new THREE.Color('#5c524e'),
+      color: new THREE.Color('#c8bfb8'),
     });
     this.applyAtmosphericFogShader(stairwellBurnedWallMat, true);
 
@@ -1594,6 +1594,18 @@ export class WorldGenerator {
       color: new THREE.Color('#ffffff'),
     });
     this.applyAtmosphericFogShader(vineFoliageMat, true);
+
+    const rootBarkMat = new THREE.MeshStandardMaterial({
+      map: this.textures.rootBarkMap ?? this.textures.woodMap,
+      normalMap: this.textures.woodNormal,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+      roughness: 0.92,
+      metalness: 0.0,
+      color: new THREE.Color('#d2c6b8'),
+    });
+    this.applyAtmosphericFogShader(rootBarkMat, true);
+
+    const rootCylinderGeo = new THREE.CylinderGeometry(0.42, 0.56, 1.0, 9);
 
     const door37Mat = new THREE.MeshStandardMaterial({
       map: this.textures.door37Map ?? this.textures.woodMap,
@@ -1844,6 +1856,7 @@ export class WorldGenerator {
 
     this.sharedAssets = {
       unitBox,
+      rootCylinderGeo,
       tendrilGeo,
       driftGeo,
       streamGeo,
@@ -1882,6 +1895,7 @@ export class WorldGenerator {
       stairwellRawConcreteMat,
       stairwellBurnedWallMat,
       vineFoliageMat,
+      rootBarkMat,
       door37Mat,
       glassCyanMat,
       emissiveWarmMat,
@@ -3181,6 +3195,158 @@ export class WorldGenerator {
 
   public getTotalLoreNotesCount(): number {
     return PLAQUE_INSCRIPTIONS.length;
+  }
+
+  /**
+   * Samples real surrounding architectural boxes (shelves, columns, walls, stairs, props)
+   * within `radius` around `(cx, floorY, cz)` so the Recursion Anomaly can build an accurate,
+   * seamless 3D miniature replica of the immediate room right on the floor!
+   */
+  public sampleMiniatureGeometry(
+    cx: number,
+    floorY: number,
+    cz: number,
+    radius = 12.0,
+    maxParts = 160
+  ): Array<{
+    dx: number;
+    dy: number;
+    dz: number;
+    sx: number;
+    sy: number;
+    sz: number;
+    rotY: number;
+    colorHex: number;
+  }> {
+    const out: Array<{
+      dx: number;
+      dy: number;
+      dz: number;
+      sx: number;
+      sy: number;
+      sz: number;
+      rotY: number;
+      colorHex: number;
+    }> = [];
+    const r2 = radius * radius;
+    const theme = this.worldTheme;
+    const defaultWallColor =
+      theme === 'atrium'
+        ? 0xa29c90
+        : theme === 'sluice'
+          ? 0x5c686a
+          : theme === 'stairwell'
+            ? this.stairwellVariant === 'fresh_renovated'
+              ? 0xb8beb6
+              : this.stairwellVariant === 'burned_emergency'
+                ? 0x544842
+                : this.stairwellVariant === 'unfinished_concrete'
+                  ? 0x7a7e82
+                  : 0x627364
+            : 0x6b4d33;
+
+    const kindColor = (kind: string, override?: number): number => {
+      if (override !== undefined) return override;
+      if (kind === 'atrium_concrete' || kind === 'atrium_ceiling') return 0xaba598;
+      if (kind === 'sluice_concrete') return 0x586669;
+      if (kind === 'pool_tile') return 0x3b8a99;
+      if (kind === 'stairwell_fresh_wall' || kind === 'stairwell_fresh_floor') return 0xbec2ba;
+      if (kind === 'stairwell_burned_wall') return 0x4f443e;
+      if (kind === 'stairwell_raw_concrete') return 0x7b8085;
+      if (kind === 'stairwell_wall') return 0x58705c;
+      if (kind === 'stairwell_floor') return 0x6f7470;
+      if (kind === 'root_bark') return 0x4a3828;
+      if (kind === 'emissive_warm') return 0xf2cf8a;
+      if (kind === 'emissive_blue') return 0x6ea8c9;
+      if (kind === 'emissive_red') return 0xd44b3c;
+      return defaultWallColor;
+    };
+
+    const chunkSpan = CHUNK_CELLS * GRID_PITCH;
+    for (const ch of this.chunks.values()) {
+      const chCenterX = (ch.cx + 0.5) * chunkSpan;
+      const chCenterZ = (ch.cz + 0.5) * chunkSpan;
+      if (Math.abs(chCenterX - cx) > radius + chunkSpan || Math.abs(chCenterZ - cz) > radius + chunkSpan) {
+        continue;
+      }
+
+      // 1. Archive bookshelves & structural cores (skip flat floor slabs)
+      for (let i = 0; i < ch.shelfBoxes.length && out.length < maxParts; i++) {
+        const sh = ch.shelfBoxes[i];
+        if (sh.slab && sh.sy < 0.85) continue;
+        const dx = sh.x - cx;
+        const dz = sh.z - cz;
+        if (dx * dx + dz * dz > r2) continue;
+        const relBot = sh.y - sh.sy * 0.5 - floorY;
+        const relTop = sh.y + sh.sy * 0.5 - floorY;
+        if (relBot > 3.6 || relTop < -0.5) continue;
+        const cBot = Math.max(0.0, relBot);
+        const cTop = Math.min(4.8, relTop);
+        const effSy = cTop - cBot;
+        if (effSy < 0.08) continue;
+        out.push({
+          dx,
+          dy: (cBot + cTop) * 0.5,
+          dz,
+          sx: Math.min(sh.sx, 8.5),
+          sy: effSy,
+          sz: Math.min(sh.sz, 8.5),
+          rotY: 0,
+          colorHex: sh.isConcrete ? 0x6c6860 : 0x6b4b31,
+        });
+      }
+
+      // 2. Landmark architectural parts (walls, stairs, columns, roots, props — skip flat ceilings/floor slabs)
+      if (ch.landmarkParts) {
+        for (let i = 0; i < ch.landmarkParts.length && out.length < maxParts; i++) {
+          const lp = ch.landmarkParts[i];
+          if (lp.kind.startsWith('parkour_hint_') || lp.kind.startsWith('chalk_')) continue;
+          const dx = lp.x - cx;
+          const dz = lp.z - cz;
+          if (dx * dx + dz * dz > r2) continue;
+          const relBottom = lp.y - lp.sy * 0.5 - floorY;
+          const relTop = lp.y + lp.sy * 0.5 - floorY;
+          if (relBottom > 3.6 || relTop < -0.6) continue;
+          if (lp.sx > 12 && lp.sz > 12 && lp.sy < 0.9) continue;
+          const clampedTop = Math.min(4.8, relTop);
+          const clampedBot = Math.max(0.0, relBottom);
+          const effSy = clampedTop - clampedBot;
+          if (effSy < 0.08) continue;
+          out.push({
+            dx,
+            dy: (clampedBot + clampedTop) * 0.5,
+            dz,
+            sx: Math.min(lp.sx, 9.0),
+            sy: effSy,
+            sz: Math.min(lp.sz, 9.0),
+            rotY: lp.rotY ?? 0,
+            colorHex: kindColor(lp.kind, lp.color),
+          });
+        }
+      }
+
+      // 3. Elevated bridge decks / walkways
+      for (let i = 0; i < ch.bridgeParts.length && out.length < maxParts; i++) {
+        const bp = ch.bridgeParts[i];
+        const dx = bp.x - cx;
+        const dz = bp.z - cz;
+        if (dx * dx + dz * dz > r2) continue;
+        const dy = bp.y - floorY;
+        if (dy < 0.25 || dy > 4.6) continue;
+        out.push({
+          dx,
+          dy,
+          dz,
+          sx: Math.min(bp.sx, 8.5),
+          sy: Math.min(bp.sy, 4.4),
+          sz: Math.min(bp.sz, 8.5),
+          rotY: 0,
+          colorHex: defaultWallColor,
+        });
+      }
+    }
+
+    return out;
   }
 
   public getDiscoveredNotes(): Array<{ loreIdx: number; title: string; body: string }> {
