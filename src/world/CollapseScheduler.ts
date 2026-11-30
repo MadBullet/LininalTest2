@@ -66,6 +66,16 @@ export class CollapseScheduler {
     this.survivalTriggered = false;
   }
 
+  /** Non-mutating check indicating whether `advance(dt)` would trigger an event on this tick. */
+  public willTrigger(dt: number): boolean {
+    if (!Number.isFinite(dt) || dt <= 0) return false;
+    const nextElapsed = this.elapsed + dt;
+    if (nextElapsed - this.lastCollapse < 300) return false;
+    const due = nextElapsed >= this.nextScheduled;
+    const longSurvival = !this.survivalTriggered && nextElapsed - this.lastDeath >= 480;
+    return due || longSurvival;
+  }
+
   /**
    * Returns true at most once per tick. The caller must start a collapse when
    * true is returned. A survival streak triggers at most once, while ordinary

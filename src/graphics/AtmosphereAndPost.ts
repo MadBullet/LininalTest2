@@ -5,7 +5,7 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { LibraryTextureSet } from './ProceduralTextures';
-import { createVolumetricFogPass } from './VolumetricFog';
+import { createVolumetricFogPass, VolumetricFogPass } from './VolumetricFog';
 import { RealtimeReflections } from './RealtimeReflections';
 
 export interface SpatialAnomalyScreenInfo {
@@ -21,7 +21,7 @@ export class AtmosphereAndPost {
   private composer: EffectComposer;
   private bloomPass: UnrealBloomPass;
   private dreamPass: ShaderPass;
-  private fogPass: ShaderPass;
+  private fogPass: VolumetricFogPass;
   private camera: THREE.PerspectiveCamera;
   private reflections: RealtimeReflections;
   private voidSphere: THREE.Mesh;
@@ -34,8 +34,8 @@ export class AtmosphereAndPost {
   private dirMain: THREE.DirectionalLight;
   private ceilingBounce: THREE.DirectionalLight;
   private dustPoints: THREE.Points;
-  private dustMat: THREE.PointsMaterial;
-  private dustPositions: Float32Array;
+  private dustMat: THREE.ShaderMaterial;
+  private dustFallAccum = 0;
   private dustCount = 1350;
 
   private readonly archiveTop = new THREE.Color('#070d12');
@@ -115,31 +115,78 @@ export class AtmosphereAndPost {
     this.voidSphere.frustumCulled = false;
     scene.add(this.voidSphere);
 
-    // 3. Floating Dust Motes / Falling Sand Grains (accelerates into fine falling sand in Desolation Zone!)
+    // 3. GPU-Driven Floating Dust Motes / Falling Sand Grains (zero per-frame CPU loop or buffer upload!)
     const dustGeo = new THREE.BufferGeometry();
-    this.dustPositions = new Float32Array(this.dustCount * 3);
+    const dustBasePositions = new Float32Array(this.dustCount * 3);
+    const dustSeeds = new Float32Array(this.dustCount * 2);
     for (let i = 0; i < this.dustCount; i++) {
-      this.dustPositions[i * 3 + 0] = (Math.random() - 0.5) * 40;
-      this.dustPositions[i * 3 + 1] = (Math.random() - 0.5) * 28;
-      this.dustPositions[i * 3 + 2] = (Math.random() - 0.5) * 40;
+      dustBasePositions[i * 3 + 0] = (Math.random() - 0.5) * 40;
+      dustBasePositions[i * 3 + 1] = (Math.random() - 0.5) * 28;
+      dustBasePositions[i * 3 + 2] = (Math.random() - 0.5) * 40;
+      dustSeeds[i * 2 + 0] = i;
+      dustSeeds[i * 2 + 1] = 0.7 + (i % 5) * 0.16;
     }
-    dustGeo.setAttribute('position', new THREE.BufferAttribute(this.dustPositions, 3));
+    dustGeo.setAttribute('position', new THREE.BufferAttribute(dustBasePositions, 3));
+    dustGeo.setAttribute('aDustSeed', new THREE.BufferAttribute(dustSeeds, 2));
 
-    this.dustMat = new THREE.PointsMaterial({
-      map: textures.glowMap,
-      color: new THREE.Color('#a6947c'),
-      size: 0.058,
-      sizeAttenuation: true,
+    this.dustMat = new THREE.ShaderMaterial({
       transparent: true,
-      opacity: 0.26,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
+      uniforms: {
+        uMap: { value: textures.glowMap },
+        uColor: { value: new THREE.Color('#a6947c') },
+        uOpacity: { value: 0.26 },
+        uTime: { value: 0 },
+        uFallAccum: { value: 0 },
+        uDesolation: { value: 0 },
+        uCameraPos: { value: new THREE.Vector3() },
+        uPointScale: { value: 0.058 * window.innerHeight * renderer.getPixelRatio() * 0.5 },
+      },
+      vertexShader: `
+        attribute vec2 aDustSeed;
+        uniform float uTime;
+        uniform float uFallAccum;
+        uniform float uDesolation;
+        uniform vec3 uCameraPos;
+        uniform float uPointScale;
+
+        void main() {
+          float idx = aDustSeed.x;
+          float speedMul = aDustSeed.y;
+          float sway = 0.24 + uDesolation * 0.32;
+          vec3 p = position;
+          p.x += sin(uTime * 0.45 + idx * 1.1) * sway;
+          p.y -= uFallAccum * speedMul;
+          p.z += cos(uTime * 0.40 + idx * 0.7) * sway;
+
+          // Wrap seamlessly in a 40 x 28 x 40 m box centered on the camera
+          vec3 boxSize = vec3(40.0, 28.0, 40.0);
+          vec3 halfBox = vec3(20.0, 14.0, 20.0);
+          p = mod(p - uCameraPos + halfBox, boxSize) - halfBox + uCameraPos;
+
+          vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
+          gl_Position = projectionMatrix * mvPosition;
+          gl_PointSize = clamp(uPointScale / max(-mvPosition.z, 0.25), 1.0, 18.0);
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D uMap;
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        void main() {
+          vec4 tex = texture2D(uMap, gl_PointCoord);
+          float alpha = tex.a * uOpacity;
+          if (alpha < 0.004) discard;
+          gl_FragColor = vec4(tex.rgb * uColor, alpha);
+        }
+      `,
     });
     this.dustPoints = new THREE.Points(dustGeo, this.dustMat);
     this.dustPoints.frustumCulled = false;
     scene.add(this.dustPoints);
 
-    // 4. HDR EffectComposer + Heat-Haze Spatial Distortion Shader around Peripheral Entity
+    // 4. HDR EffectComposer + Half-Res Volumetric Fog + Heat-Haze Spatial Distortion
     const size = renderer.getDrawingBufferSize(new THREE.Vector2());
     const rt = new THREE.WebGLRenderTarget(size.x, size.y, {
       type: THREE.HalfFloatType,
@@ -149,7 +196,7 @@ export class AtmosphereAndPost {
     rt.depthTexture = new THREE.DepthTexture(size.x, size.y, THREE.UnsignedIntType);
     this.composer = new EffectComposer(renderer, rt);
     this.composer.addPass(new RenderPass(scene, camera));
-    this.fogPass = createVolumetricFogPass();
+    this.fogPass = createVolumetricFogPass(size.x, size.y);
     this.composer.addPass(this.fogPass);
 
     this.bloomPass = new UnrealBloomPass(
@@ -287,12 +334,16 @@ export class AtmosphereAndPost {
     this.reflections.setEnabled(!enabled);
   }
 
-  public setPixelRatio(ratio: number): void { this.composer.setPixelRatio(ratio); }
+  public setPixelRatio(ratio: number): void {
+    this.composer.setPixelRatio(ratio);
+    this.dustMat.uniforms.uPointScale.value = 0.058 * window.innerHeight * ratio * 0.5;
+  }
 
   public setSize(width: number, height: number): void {
     this.composer.setSize(width, height);
     this.bloomPass.setSize(width, height);
     this.dreamPass.uniforms.uAspect.value = width / Math.max(1, height);
+    this.dustMat.uniforms.uPointScale.value = 0.058 * height * this.renderer.getPixelRatio() * 0.5;
   }
 
   public updateAndRender(
@@ -333,33 +384,19 @@ export class AtmosphereAndPost {
       THREE.MathUtils.lerp(0.38, 0.40, db),
       THREE.MathUtils.lerp(0.31, 0.38, db)
     );
-    this.dustMat.color.setRGB(
+    (this.dustMat.uniforms.uColor.value as THREE.Color).setRGB(
       THREE.MathUtils.lerp(0.56, 0.66, db),
       THREE.MathUtils.lerp(0.50, 0.63, db),
       THREE.MathUtils.lerp(0.42, 0.55, db)
     );
-    this.dustMat.opacity = THREE.MathUtils.lerp(0.18, 0.28, db);
+    this.dustMat.uniforms.uOpacity.value = THREE.MathUtils.lerp(0.18, 0.28, db);
 
     const fallSpeed = THREE.MathUtils.lerp(0.11, 0.85, db);
-    const halfXZ = 20;
-    const halfY = 14;
-    for (let i = 0; i < this.dustCount; i++) {
-      let x = this.dustPositions[i * 3 + 0] + Math.sin(time * 0.45 + i * 1.1) * (0.002 + db * 0.004);
-      let y = this.dustPositions[i * 3 + 1] - dt * fallSpeed * (0.7 + (i % 5) * 0.16);
-      let z = this.dustPositions[i * 3 + 2] + Math.cos(time * 0.4 + i * 0.7) * (0.003 + db * 0.004);
-
-      if (x - cameraPos.x > halfXZ) x -= halfXZ * 2;
-      if (x - cameraPos.x < -halfXZ) x += halfXZ * 2;
-      if (y - cameraPos.y > halfY) y -= halfY * 2;
-      if (y - cameraPos.y < -halfY) y += halfY * 2;
-      if (z - cameraPos.z > halfXZ) z -= halfXZ * 2;
-      if (z - cameraPos.z < -halfXZ) z += halfXZ * 2;
-
-      this.dustPositions[i * 3 + 0] = x;
-      this.dustPositions[i * 3 + 1] = y;
-      this.dustPositions[i * 3 + 2] = z;
-    }
-    this.dustPoints.geometry.attributes.position.needsUpdate = true;
+    this.dustFallAccum = (this.dustFallAccum + dt * fallSpeed) % 2800.0;
+    this.dustMat.uniforms.uTime.value = time;
+    this.dustMat.uniforms.uFallAccum.value = this.dustFallAccum;
+    this.dustMat.uniforms.uDesolation.value = db;
+    (this.dustMat.uniforms.uCameraPos.value as THREE.Vector3).copy(cameraPos);
 
     const freefallFactor = Math.min(1, Math.max(0, (downwardSpeed - 8.0) / 20.0));
     this.dreamPass.uniforms.uTime.value = time;

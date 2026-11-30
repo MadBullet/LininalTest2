@@ -24,3 +24,4 @@ import './springboard-audio.test';
 import './world-landmarks.test';
 import './parkour-and-streaming.test';
 import './multithreading.test';
+import './performance-optimizations.test';

@@ -58,13 +58,22 @@ test('streamed meshes and physics agree and stay within instancing capacities',(
     const w=world(seed);
     for(const [x,y,z] of [[0,0,0],[95,30,-60],[-140,-30,140],[250,75,200]]){
       w.updateAroundPlayer(x*GRID_PITCH,y,z*GRID_PITCH,true);const chunks=[...w.chunks.values()] as any[];
-      for(const [list,pool] of [['bridgeParts','bridgePartsInst'],['bridgeSupports','bridgeSupportsInst'],['lamps','lampBaseInst'],['bookStacks','folioInst'],['pages','pageInst']]){
-        const n=chunks.reduce((v,c)=>v+c[list].length,0);assert.ok(n<=w[pool].instanceMatrix.count,`${pool}: ${n}`);assert.equal(w[pool].count,n);
+      const totals=w.getRenderTotals();
+      const regionMeshes=w.getRegionMeshes();
+      assert.ok(w.getRegionCount()>0,'expected active 2x2 regions');
+      for(const mesh of regionMeshes){
+        assert.equal(mesh.frustumCulled,true,'every regional InstancedMesh must enable frustum culling');
+        assert.ok(mesh.boundingSphere&&Number.isFinite(mesh.boundingSphere.radius)&&mesh.boundingSphere.radius>0);
+        assert.ok(mesh.count<=mesh.instanceMatrix.count&&mesh.count>0);
+      }
+      for(const [list,key] of [['bridgeParts','bridgeParts'],['bridgeSupports','bridgeSupports'],['lamps','lampBase'],['bookStacks','folio'],['pages','page']] as const){
+        const n=chunks.reduce((v,c)=>v+c[list].length,0);
+        assert.equal(totals[key],n,`${key}: expected ${n}, got ${totals[key]}`);
       }
       for(const concrete of [false,true])for(const slab of [false,true]){
-        const pool=slab?(concrete?'concreteSlabInst':'woodSlabInst'):(concrete?'desolShelfBodyInst':'shelfBodyInst');
+        const key=slab?(concrete?'concreteSlab':'woodSlab'):(concrete?'desolShelfBody':'shelfBody');
         const n=chunks.reduce((v,c)=>v+c.shelfBoxes.filter((b:any)=>!!b.slab===slab&&!!b.isConcrete===concrete).length,0);
-        assert.ok(n<=w[pool].instanceMatrix.count,`${pool}: ${n}`);assert.equal(w[pool].count,n);
+        assert.equal(totals[key],n,`${key}: expected ${n}, got ${totals[key]}`);
       }
     }
   }

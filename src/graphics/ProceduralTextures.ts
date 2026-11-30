@@ -53,9 +53,17 @@ export interface TextureLoadProgress {
 }
 
 function rawBufferToTexture(raw: RawTextureBuffer, anisotropy: number): THREE.DataTexture {
-  const tex = new THREE.DataTexture(raw.data, raw.width, raw.height, THREE.RGBAFormat);
+  const channels = raw.channels ?? 4;
+  const format =
+    channels === 1
+      ? THREE.RedFormat
+      : channels === 2
+        ? THREE.RGFormat
+        : THREE.RGBAFormat;
+  const tex = new THREE.DataTexture(raw.data, raw.width, raw.height, format);
   // Matches CanvasTexture top-down canvas coordinates identically across all WebGL2 drivers
   tex.flipY = true;
+  tex.unpackAlignment = channels === 4 ? 4 : 1;
   tex.wrapS = raw.repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
   tex.wrapT = raw.repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
   tex.colorSpace = raw.srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
@@ -63,6 +71,15 @@ function rawBufferToTexture(raw: RawTextureBuffer, anisotropy: number): THREE.Da
   tex.generateMipmaps = true;
   tex.minFilter = raw.parallaxHeight ? THREE.LinearMipmapNearestFilter : THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
+  // Release the CPU-side pixel buffer right after WebGL upload & mipmap generation
+  // so ~120+ MB of redundant JS heap RAM is freed once textures live in VRAM.
+  tex.onUpdate = () => {
+    const img = tex.image as { data?: Uint8Array | null } | undefined;
+    if (img && img.data) {
+      img.data = null;
+    }
+    (tex as unknown as { onUpdate: (() => void) | null }).onUpdate = null;
+  };
   tex.needsUpdate = true;
   return tex;
 }

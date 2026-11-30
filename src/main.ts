@@ -172,6 +172,10 @@ class LiminalLibraryGame {
   private hasStartedSolo = false;
   private listenerFwdScratch = new THREE.Vector3();
   private listenerUpScratch = new THREE.Vector3();
+  private scratchCamDir = new THREE.Vector3();
+  private scratchFieldPoint = new THREE.Vector3();
+  private scratchFieldDir = new THREE.Vector3();
+  private scratchYellowDummy = new THREE.Object3D();
 
   constructor() {
     const container = document.getElementById('canvas-container')!;
@@ -180,7 +184,7 @@ class LiminalLibraryGame {
       antialias: false,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.8));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.92;
@@ -381,7 +385,7 @@ class LiminalLibraryGame {
 
   private applyPerformanceSetting(enabled: boolean): void {
     this.performanceMode = enabled;
-    const ratio = Math.min(window.devicePixelRatio, enabled ? 1 : 1.8);
+    const ratio = Math.min(window.devicePixelRatio, enabled ? 1 : 1.5);
     this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     if (this.archiveReady) {
@@ -1074,7 +1078,7 @@ class LiminalLibraryGame {
     if (!this.player.isPlaying || this.player.phase === 'dead_blackout' || this.eyeTrial.isActive()) { this.yellowMesh.count = 0; return; }
     const p = this.player.position;
     this.world.queryNearbyColliders(p.x, p.z, this.yellowColliders, 22);
-    const dummy = new THREE.Object3D();
+    const dummy = this.scratchYellowDummy;
     let count = 0;
     for (const shelf of this.yellowColliders) {
       const key = shelf.cellKey;
@@ -1094,7 +1098,11 @@ class LiminalLibraryGame {
       }
     }
     this.yellowMesh.count = count;
-    this.yellowMesh.instanceMatrix.needsUpdate = true;
+    if (count > 0) {
+      this.yellowMesh.instanceMatrix.clearUpdateRanges();
+      this.yellowMesh.instanceMatrix.addUpdateRange(0, count * 16);
+      this.yellowMesh.instanceMatrix.needsUpdate = true;
+    }
   }
 
   private syncRecordAudio(event: Readonly<RecordEvent> | null): void {
@@ -1204,7 +1212,11 @@ class LiminalLibraryGame {
     const allPositions = this.coop.getSharedPlayerLocations(false);
     const running = positions.length > 0;
     const anchor = positions[0];
-    const collapseTarget = authoritative && anchor ? this.world.findCollapseSiteAhead(anchor.x, anchor.y, anchor.z, anchor.yaw) : null;
+    // Resolve collapse target lazily ONLY when the collapse timer is actually due!
+    const collapseTarget =
+      authoritative && anchor
+        ? () => this.world.findCollapseSiteAhead(anchor.x, anchor.y, anchor.z, anchor.yaw)
+        : null;
     const collapseChanged = running ? this.collapse.advance(dt, authoritative, collapseTarget, allPositions) : false;
     this.world.setCollapseState(this.collapse.getAreas(), this.collapse.getEvent());
     this.collapseVisuals.update(this.collapse.getEvent(), this.collapse.getAreas());
@@ -1344,8 +1356,8 @@ class LiminalLibraryGame {
 
     if (this.player.isPlaying && !this.hudHidden) {
       const canMantle = this.player.canMantleAhead();
-      const camDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
-      const plaque = this.world.findFocusedPlaque(this.camera.position, camDir);
+      this.scratchCamDir.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
+      const plaque = this.world.findFocusedPlaque(this.camera.position, this.scratchCamDir);
 
       this.reticle.classList.toggle('interactive', canMantle || plaque !== null);
       this.mantleHint.classList.toggle('hidden', !canMantle);
@@ -1365,17 +1377,20 @@ class LiminalLibraryGame {
     const chamberAnomaly = this.eyeTrial.isActive() ? { strength: 0, ndcX: 0.5, ndcY: 0.5 } : this.world.getAnomalyChamberDistortion(this.camera);
     let anomaly = { active: chamberAnomaly.strength > 0, strength: chamberAnomaly.strength, uvX: chamberAnomaly.ndcX, uvY: chamberAnomaly.ndcY, radius: 0.25 };
     const visibleFields = this.eyeTrial.isActive() ? [] : nearbySpatialFields(this.player.position.x, this.player.position.y, this.player.position.z, this.world.getSeed(), true);
-    for (const field of visibleFields) {
-      const point = new THREE.Vector3(field.x, field.y + 1.5, field.z);
-      const distance = point.distanceTo(this.camera.position);
-      const direction = point.clone().sub(this.camera.position).normalize();
-      if (direction.dot(this.camera.getWorldDirection(new THREE.Vector3())) <= 0.15 ||
-          this.world.computeAcousticOcclusion(this.camera.position.x, this.camera.position.y, this.camera.position.z,
-            point.x, point.y, point.z) > 0) continue;
-      point.project(this.camera);
-      const strength = Math.max(0, 1 - distance / 18) * 0.9;
-      if (strength > anomaly.strength && Math.abs(point.x) < 1.5 && Math.abs(point.y) < 1.5) {
-        anomaly = { active: true, strength, uvX: point.x * 0.5 + 0.5, uvY: point.y * 0.5 + 0.5, radius: THREE.MathUtils.clamp(4 / Math.max(distance, 1), 0.08, 0.4) };
+    if (visibleFields.length > 0) {
+      this.camera.getWorldDirection(this.scratchCamDir);
+      for (const field of visibleFields) {
+        this.scratchFieldPoint.set(field.x, field.y + 1.5, field.z);
+        const distance = this.scratchFieldPoint.distanceTo(this.camera.position);
+        this.scratchFieldDir.copy(this.scratchFieldPoint).sub(this.camera.position).normalize();
+        if (this.scratchFieldDir.dot(this.scratchCamDir) <= 0.15 ||
+            this.world.computeAcousticOcclusion(this.camera.position.x, this.camera.position.y, this.camera.position.z,
+              this.scratchFieldPoint.x, this.scratchFieldPoint.y, this.scratchFieldPoint.z) > 0) continue;
+        this.scratchFieldPoint.project(this.camera);
+        const strength = Math.max(0, 1 - distance / 18) * 0.9;
+        if (strength > anomaly.strength && Math.abs(this.scratchFieldPoint.x) < 1.5 && Math.abs(this.scratchFieldPoint.y) < 1.5) {
+          anomaly = { active: true, strength, uvX: this.scratchFieldPoint.x * 0.5 + 0.5, uvY: this.scratchFieldPoint.y * 0.5 + 0.5, radius: THREE.MathUtils.clamp(4 / Math.max(distance, 1), 0.08, 0.4) };
+        }
       }
     }
 

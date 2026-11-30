@@ -27,6 +27,11 @@ import {
   type PlaqueInstance,
 } from './ChunkBuilder';
 import { ChunkWorkerPool } from './ChunkWorkerPool';
+import {
+  RegionMeshBatcher,
+  type RegionRenderTotals,
+  type RegionSharedAssets,
+} from './RegionMeshBatcher';
 
 export {
   GRID_PITCH,
@@ -36,6 +41,7 @@ export {
   type AnomalyChamberInstance,
   type LampInstance,
   type PlaqueInstance,
+  type RegionRenderTotals,
 };
 
 export const SHELF_WIDTH = 1.10;      // Walkable width of bookshelf roof
@@ -132,41 +138,14 @@ export class WorldGenerator {
   private entranceGroup = new THREE.Group();
   private entranceColliders: AABBCollider[] = [];
 
-  // 3 dynamic tier ceiling planes (centerTier - 1, centerTier, centerTier + 1)
-
-  // Wooden Archive GPU InstancedMeshes
-  private shelfBodyInst!: THREE.InstancedMesh;
-  private shelfTopCapInst!: THREE.InstancedMesh;
-  private shelfCorniceInst!: THREE.InstancedMesh;
-  private shelfPilasterInst!: THREE.InstancedMesh;
-  private shelfInstanceMetaAttr!: THREE.InstancedBufferAttribute;
-  private bridgePartsInst!: THREE.InstancedMesh;
-  private bridgeSupportsInst!: THREE.InstancedMesh;
-  private woodSlabInst!: THREE.InstancedMesh;
-  private concreteSlabInst!: THREE.InstancedMesh;
-
-  // Concrete Desolation GPU InstancedMeshes (cracked concrete + rotting sand-books!)
-  private desolShelfBodyInst!: THREE.InstancedMesh;
-  private desolTopCapInst!: THREE.InstancedMesh;
-  private desolCorniceInst!: THREE.InstancedMesh;
-  private desolPilasterInst!: THREE.InstancedMesh;
-  private desolInstanceMetaAttr!: THREE.InstancedBufferAttribute;
-
-  // Intertwined Transition Root-Tendrils & Sand Drifts / Falling Sand Streams!
-  private rootTendrilInst!: THREE.InstancedMesh;
-  private sandDriftInst!: THREE.InstancedMesh;
-  private sandStreamInst!: THREE.InstancedMesh;
+  // 2×2-chunk × 1-tier frustum-culled regional InstancedMesh batcher + shared assets
+  private regionBatcher!: RegionMeshBatcher;
+  private sharedAssets!: RegionSharedAssets;
   private sandStreamTimeUniform = { value: 0 };
 
-  private lampBaseInst!: THREE.InstancedMesh;
-  private lampShadeInst!: THREE.InstancedMesh;
-  private lampBulbInst!: THREE.InstancedMesh;
+  // Compact billboarded halo pool for nearby visible lamps (updated with addUpdateRange)
   private lampHaloInst!: THREE.InstancedMesh;
-
-  private folioInst!: THREE.InstancedMesh;
-  private pageInst!: THREE.InstancedMesh;
-  private plaqueStandInst!: THREE.InstancedMesh;
-  private plaquePlateMeshes: THREE.InstancedMesh[] = [];
+  private readonly MAX_VISIBLE_LAMP_HALOS = 256;
 
   private lampLights: THREE.PointLight[] = [];
   private activeLamps: LampInstance[] = [];
@@ -176,6 +155,15 @@ export class WorldGenerator {
   private anomalyCoreMeshes: THREE.Mesh[] = [];
   private anomalyLights: THREE.PointLight[] = [];
   private anomalyOrbitBooks!: THREE.InstancedMesh;
+
+  // Allocation-free per-frame scratch buffers
+  private readonly frameDummy = new THREE.Object3D();
+  private readonly scratchVecA = new THREE.Vector3();
+  private readonly scratchVecB = new THREE.Vector3();
+  private readonly scratchVecC = new THREE.Vector3();
+  private readonly nearestLampSlots: Array<{ lp: LampInstance | null; idx: number; d2: number }> = [];
+  private readonly nearestAnomalySlots: Array<{ ac: AnomalyChamberInstance | null; d2: number }> = [];
+  private readonly collapseDestroyedCache = new Map<string, boolean>();
 
   // Collectible Notes state
   private collectedWorldNoteIds = new Set<string>();
@@ -248,8 +236,15 @@ export class WorldGenerator {
 
     this.buildEntranceBalcony();
     this.buildInstancedPools();
-    this.buildLampLightPool(14);
+    this.buildLampLightPool(8);
     this.buildAnomalyVisualPool();
+
+    for (let i = 0; i < this.lampLights.length; i++) {
+      this.nearestLampSlots.push({ lp: null, idx: -1, d2: Infinity });
+    }
+    for (let i = 0; i < this.anomalyCoreMeshes.length; i++) {
+      this.nearestAnomalySlots.push({ ac: null, d2: Infinity });
+    }
 
     this.updateAroundPlayer(0, 0, 2.35, true);
     this.worldObjects = scene.children.filter(object => !existingSceneObjects.has(object));
@@ -285,8 +280,28 @@ export class WorldGenerator {
     return this.chunkPool.getWorkerCount();
   }
 
+  public getRegionCount(): number {
+    return this.regionBatcher.getRegionCount();
+  }
+
+  public getRegionMeshes(): THREE.InstancedMesh[] {
+    return this.regionBatcher.getRegionMeshes();
+  }
+
+  public getRenderTotals(): RegionRenderTotals {
+    return this.regionBatcher.getRenderTotals();
+  }
+
+  public getShelfMaterials(): { wood: THREE.MeshStandardMaterial; concrete: THREE.MeshStandardMaterial } {
+    return {
+      wood: this.sharedAssets.shelfMat,
+      concrete: this.sharedAssets.desolShelfMat,
+    };
+  }
+
   public dispose(): void {
     this.chunkPool.dispose();
+    this.regionBatcher.dispose();
   }
 
   private getChunkBuildParams(): ChunkBuildParams {
@@ -545,8 +560,10 @@ export class WorldGenerator {
     this.collapseAreas = [];
     this.collapseBlocker = null;
     this.collapseGeometryKey = '';
+    this.collapseDestroyedCache.clear();
     this.markedEchoShelf = null;
     this.chunks.clear();
+    this.regionBatcher.clearAll();
     this.pendingChunkQueue.length = 0;
     this.pendingChunkSet.clear();
     this.chunkPool.resetGeneration();
@@ -805,22 +822,10 @@ export class WorldGenerator {
   }
 
   private buildInstancedPools(): void {
-    const MAX_SHELVES = 82000;
-    const MAX_PILASTERS = 98000;
-    const MAX_DESOL_SHELVES = 50000;
-    const MAX_DESOL_PILASTERS = 66000;
-    const MAX_TENDRILS = 9600;
-    const MAX_SAND_DRIFTS = 13500;
-    const MAX_SAND_STREAMS = 2600;
-    const MAX_LAMPS = 7600;
-    const MAX_FOLIOS = 52000;
-    const MAX_PAGES = 14000;
-    const MAX_PLAQUES = 2000;
-
     const unitBox = new THREE.BoxGeometry(1, 1, 1);
 
     // -------------------------------------------------------------------------
-    // 1. Wooden Archive Shelves
+    // 1. Wooden Archive Shared Materials
     // -------------------------------------------------------------------------
     const shelfMat = new THREE.MeshStandardMaterial({
       map: this.textures.shelfMap,
@@ -832,18 +837,6 @@ export class WorldGenerator {
     });
     this.configureShelfMaterialShader(shelfMat, '0.085, 0.058, 0.038', this.textures.shelfHeight);
 
-    this.shelfBodyInst = new THREE.InstancedMesh(unitBox, shelfMat, MAX_SHELVES);
-    this.shelfBodyInst.castShadow = true;
-    this.shelfBodyInst.receiveShadow = true;
-    this.shelfBodyInst.frustumCulled = false;
-    this.shelfBodyInst.count = 0;
-    this.shelfInstanceMetaAttr = new THREE.InstancedBufferAttribute(
-      new Float32Array(MAX_SHELVES * 4),
-      4
-    );
-    this.shelfBodyInst.geometry.setAttribute('aInstanceMeta', this.shelfInstanceMetaAttr);
-    this.scene.add(this.shelfBodyInst);
-
     const topWoodMat = new THREE.MeshStandardMaterial({
       map: this.textures.woodMap,
       normalMap: this.textures.woodNormal,
@@ -854,35 +847,9 @@ export class WorldGenerator {
       color: new THREE.Color('#a68767'),
     });
     this.applyWorldPlanarShader(topWoodMat, 0.55);
-    this.woodSlabInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), topWoodMat, 90000);
-    this.woodSlabInst.castShadow = true;
-    this.woodSlabInst.receiveShadow = true;
-    this.woodSlabInst.frustumCulled = false;
-    this.woodSlabInst.count = 0;
-    this.scene.add(this.woodSlabInst);
 
-    // Thin planks and support stringers are separate from the blocky shelf
-    // atlas, but share the same inexpensive world-space wood material.
-    this.bridgePartsInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), topWoodMat, 40000);
-    this.bridgePartsInst.castShadow = true;
-    this.bridgePartsInst.receiveShadow = true;
-    this.bridgePartsInst.frustumCulled = false;
-    this.bridgePartsInst.count = 0;
-    this.scene.add(this.bridgePartsInst);
     const ironMat = new THREE.MeshStandardMaterial({ color: '#514b43', metalness: 0.72, roughness: 0.7 });
     this.applyAtmosphericFogShader(ironMat);
-    this.bridgeSupportsInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), ironMat, 110000);
-    this.bridgeSupportsInst.castShadow = true;
-    this.bridgeSupportsInst.receiveShadow = true;
-    this.bridgeSupportsInst.frustumCulled = false;
-    this.bridgeSupportsInst.count = 0;
-    this.scene.add(this.bridgeSupportsInst);
-
-    this.shelfTopCapInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), topWoodMat, MAX_SHELVES);
-    this.shelfTopCapInst.receiveShadow = true;
-    this.shelfTopCapInst.frustumCulled = false;
-    this.shelfTopCapInst.count = 0;
-    this.scene.add(this.shelfTopCapInst);
 
     const corniceMat = new THREE.MeshStandardMaterial({
       map: this.textures.woodMap,
@@ -894,20 +861,9 @@ export class WorldGenerator {
     });
     this.applyWorldPlanarShader(corniceMat, 0.55);
 
-    this.shelfCorniceInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), corniceMat, MAX_SHELVES);
-    this.shelfCorniceInst.frustumCulled = false;
-    this.shelfCorniceInst.count = 0;
-    this.scene.add(this.shelfCorniceInst);
-
-    this.shelfPilasterInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), corniceMat, MAX_PILASTERS);
-    this.shelfPilasterInst.frustumCulled = false;
-    this.shelfPilasterInst.count = 0;
-    this.scene.add(this.shelfPilasterInst);
-
     // -------------------------------------------------------------------------
-    // 2. Concrete Desolation Shelves (Cracked Brutalist Concrete + Rotting Sand-Books!)
+    // 2. Concrete Desolation Shared Materials (Cracked Brutalist Concrete + Rotting Sand-Books!)
     // -------------------------------------------------------------------------
-    const desolBodyGeo = new THREE.BoxGeometry(1, 1, 1);
     const desolShelfMat = new THREE.MeshStandardMaterial({
       map: this.textures.desolationShelfMap,
       normalMap: this.textures.desolationShelfNormal,
@@ -917,18 +873,6 @@ export class WorldGenerator {
       metalness: 0.02,
     });
     this.configureShelfMaterialShader(desolShelfMat, '0.16, 0.16, 0.15', this.textures.desolationShelfHeight);
-
-    this.desolShelfBodyInst = new THREE.InstancedMesh(desolBodyGeo, desolShelfMat, MAX_DESOL_SHELVES);
-    this.desolShelfBodyInst.castShadow = true;
-    this.desolShelfBodyInst.receiveShadow = true;
-    this.desolShelfBodyInst.frustumCulled = false;
-    this.desolShelfBodyInst.count = 0;
-    this.desolInstanceMetaAttr = new THREE.InstancedBufferAttribute(
-      new Float32Array(MAX_DESOL_SHELVES * 4),
-      4
-    );
-    desolBodyGeo.setAttribute('aInstanceMeta', this.desolInstanceMetaAttr);
-    this.scene.add(this.desolShelfBodyInst);
 
     const concreteTopMat = new THREE.MeshStandardMaterial({
       map: this.textures.concreteMap,
@@ -940,22 +884,6 @@ export class WorldGenerator {
       color: new THREE.Color('#9e9c96'),
     });
     this.applyWorldPlanarShader(concreteTopMat, 0.36);
-    this.concreteSlabInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), concreteTopMat, 90000);
-    this.concreteSlabInst.castShadow = true;
-    this.concreteSlabInst.receiveShadow = true;
-    this.concreteSlabInst.frustumCulled = false;
-    this.concreteSlabInst.count = 0;
-    this.scene.add(this.concreteSlabInst);
-
-    this.desolTopCapInst = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(1, 1, 1),
-      concreteTopMat,
-      MAX_DESOL_SHELVES
-    );
-    this.desolTopCapInst.receiveShadow = true;
-    this.desolTopCapInst.frustumCulled = false;
-    this.desolTopCapInst.count = 0;
-    this.scene.add(this.desolTopCapInst);
 
     const concreteTrimMat = new THREE.MeshStandardMaterial({
       map: this.textures.concreteMap,
@@ -966,24 +894,6 @@ export class WorldGenerator {
       color: new THREE.Color('#7f7e78'),
     });
     this.applyWorldPlanarShader(concreteTrimMat, 0.34);
-
-    this.desolCorniceInst = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(1, 1, 1),
-      concreteTrimMat,
-      MAX_DESOL_SHELVES
-    );
-    this.desolCorniceInst.frustumCulled = false;
-    this.desolCorniceInst.count = 0;
-    this.scene.add(this.desolCorniceInst);
-
-    this.desolPilasterInst = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(1, 1, 1),
-      concreteTrimMat,
-      MAX_DESOL_PILASTERS
-    );
-    this.desolPilasterInst.frustumCulled = false;
-    this.desolPilasterInst.count = 0;
-    this.scene.add(this.desolPilasterInst);
 
     // -------------------------------------------------------------------------
     // 3. Intertwined Petrified Root-Tendrils & Sand Drifts + Cascading Sand Streams!
@@ -997,11 +907,7 @@ export class WorldGenerator {
     });
     this.applyAtmosphericFogShader(tendrilMat);
     const tendrilGeo = new THREE.CylinderGeometry(0.42, 0.58, 1.0, 7);
-    tendrilGeo.rotateZ(Math.PI / 2); // Aligned along X before rotation
-    this.rootTendrilInst = new THREE.InstancedMesh(tendrilGeo, tendrilMat, MAX_TENDRILS);
-    this.rootTendrilInst.frustumCulled = false;
-    this.rootTendrilInst.count = 0;
-    this.scene.add(this.rootTendrilInst);
+    tendrilGeo.rotateZ(Math.PI / 2);
 
     const sandDriftMat = new THREE.MeshStandardMaterial({
       map: this.textures.sandMap,
@@ -1012,15 +918,9 @@ export class WorldGenerator {
       color: new THREE.Color('#a89d88'),
     });
     this.applyWorldPlanarShader(sandDriftMat, 0.65);
-    // Low organic dune cone/mound geometry
     const driftGeo = new THREE.ConeGeometry(0.68, 1.0, 9);
     driftGeo.translate(0, 0.5, 0);
-    this.sandDriftInst = new THREE.InstancedMesh(driftGeo, sandDriftMat, MAX_SAND_DRIFTS);
-    this.sandDriftInst.frustumCulled = false;
-    this.sandDriftInst.count = 0;
-    this.scene.add(this.sandDriftInst);
 
-    // Animated vertical cascading sand curtains pouring from ceiling/shelf cracks!
     const sandStreamMat = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
@@ -1086,10 +986,6 @@ export class WorldGenerator {
       `,
     });
     const streamGeo = new THREE.PlaneGeometry(1, 1);
-    this.sandStreamInst = new THREE.InstancedMesh(streamGeo, sandStreamMat, MAX_SAND_STREAMS);
-    this.sandStreamInst.frustumCulled = false;
-    this.sandStreamInst.count = 0;
-    this.scene.add(this.sandStreamInst);
 
     // -------------------------------------------------------------------------
     // 4. Lamps, Folios, Scattered Pages & Plaques
@@ -1101,12 +997,7 @@ export class WorldGenerator {
     });
     this.applyAtmosphericFogShader(brassMat);
 
-    const baseGeo = new THREE.CylinderGeometry(0.08, 0.11, 0.24, 10);
-    this.lampBaseInst = new THREE.InstancedMesh(baseGeo, brassMat, MAX_LAMPS);
-    this.lampBaseInst.frustumCulled = false;
-    this.lampBaseInst.count = 0;
-    this.scene.add(this.lampBaseInst);
-
+    const lampBaseGeo = new THREE.CylinderGeometry(0.08, 0.11, 0.24, 10);
     const emeraldShadeMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color('#ffffff'),
       emissive: new THREE.Color('#224532'),
@@ -1114,20 +1005,11 @@ export class WorldGenerator {
       roughness: 0.28,
       metalness: 0.1,
     });
-    const shadeGeo = new THREE.CylinderGeometry(0.09, 0.17, 0.12, 12, 1, false);
-    this.lampShadeInst = new THREE.InstancedMesh(shadeGeo, emeraldShadeMat, MAX_LAMPS);
-    this.lampShadeInst.frustumCulled = false;
-    this.lampShadeInst.count = 0;
-    this.scene.add(this.lampShadeInst);
+    const lampShadeGeo = new THREE.CylinderGeometry(0.09, 0.17, 0.12, 12, 1, false);
+    const bulbMat = new THREE.MeshBasicMaterial({ color: new THREE.Color('#ffe0a6') });
+    const lampBulbGeo = new THREE.SphereGeometry(0.048, 8, 8);
 
-    const bulbMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color('#ffe0a6'),
-    });
-    this.lampBulbInst = new THREE.InstancedMesh(new THREE.SphereGeometry(0.048, 8, 8), bulbMat, MAX_LAMPS);
-    this.lampBulbInst.frustumCulled = false;
-    this.lampBulbInst.count = 0;
-    this.scene.add(this.lampBulbInst);
-
+    // Compact billboarded halo pool for nearby lamps (only nearby visible lamps updated via addUpdateRange)
     const haloMat = new THREE.MeshBasicMaterial({
       map: this.textures.glowMap,
       color: new THREE.Color('#e8b872'),
@@ -1136,7 +1018,11 @@ export class WorldGenerator {
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
-    this.lampHaloInst = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.95, 0.95), haloMat, MAX_LAMPS);
+    this.lampHaloInst = new THREE.InstancedMesh(
+      new THREE.PlaneGeometry(0.95, 0.95),
+      haloMat,
+      this.MAX_VISIBLE_LAMP_HALOS
+    );
     this.lampHaloInst.frustumCulled = false;
     this.lampHaloInst.count = 0;
     this.scene.add(this.lampHaloInst);
@@ -1146,10 +1032,7 @@ export class WorldGenerator {
       metalness: 0.04,
     });
     this.applyAtmosphericFogShader(folioMat);
-    this.folioInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.28, 0.072, 0.21), folioMat, MAX_FOLIOS);
-    this.folioInst.frustumCulled = false;
-    this.folioInst.count = 0;
-    this.scene.add(this.folioInst);
+    const folioGeo = new THREE.BoxGeometry(0.28, 0.072, 0.21);
 
     const pageMat = new THREE.MeshStandardMaterial({
       map: this.textures.pageMap,
@@ -1160,16 +1043,6 @@ export class WorldGenerator {
     this.applyAtmosphericFogShader(pageMat);
     const pageGeo = new THREE.PlaneGeometry(0.22, 0.29);
     pageGeo.rotateX(-Math.PI / 2);
-    this.pageInst = new THREE.InstancedMesh(pageGeo, pageMat, MAX_PAGES);
-    this.pageInst.frustumCulled = false;
-    this.pageInst.count = 0;
-    this.scene.add(this.pageInst);
-
-    const standGeo = new THREE.CylinderGeometry(0.02, 0.07, 0.42, 8);
-    this.plaqueStandInst = new THREE.InstancedMesh(standGeo, brassMat, MAX_PLAQUES);
-    this.plaqueStandInst.frustumCulled = false;
-    this.plaqueStandInst.count = 0; // Stands disabled — replaced by weathered paper notes!
-    this.scene.add(this.plaqueStandInst);
 
     // Slightly arched/curled paper note geometry lying naturally on shelves & balcony!
     const noteGeo = new THREE.PlaneGeometry(0.32, 0.40, 4, 4);
@@ -1178,13 +1051,12 @@ export class WorldGenerator {
     for (let i = 0; i < nPos.count; i++) {
       const lx = nPos.getX(i);
       const lz = nPos.getZ(i);
-      // Subtle lifted paper corner curl
       const curl = Math.max(0, lx + 0.08) * Math.max(0, -lz + 0.06) * 0.65 + (0.04 - lx * lx * 0.8) * 0.12;
       nPos.setY(i, nPos.getY(i) + curl);
     }
     noteGeo.computeVertexNormals();
 
-    this.plaquePlateMeshes = this.textures.plaqueMaps.map((pTex) => {
+    const plaqueMats = this.textures.plaqueMaps.map((pTex) => {
       const pm = new THREE.MeshStandardMaterial({
         map: pTex,
         roughness: 0.88,
@@ -1194,12 +1066,40 @@ export class WorldGenerator {
         side: THREE.DoubleSide,
       });
       this.applyAtmosphericFogShader(pm);
-      const im = new THREE.InstancedMesh(noteGeo, pm, MAX_PLAQUES);
-      im.frustumCulled = false;
-      im.count = 0;
-      this.scene.add(im);
-      return im;
+      return pm;
     });
+
+    this.sharedAssets = {
+      unitBox,
+      tendrilGeo,
+      driftGeo,
+      streamGeo,
+      lampBaseGeo,
+      lampShadeGeo,
+      lampBulbGeo,
+      folioGeo,
+      pageGeo,
+      noteGeo,
+      shelfMat,
+      desolShelfMat,
+      topWoodMat,
+      corniceMat,
+      concreteTopMat,
+      concreteTrimMat,
+      ironMat,
+      tendrilMat,
+      sandDriftMat,
+      sandStreamMat,
+      brassMat,
+      emeraldShadeMat,
+      bulbMat,
+      folioMat,
+      pageMat,
+      plaqueMats,
+    };
+
+    this.regionBatcher = new RegionMeshBatcher(this.sharedAssets);
+    this.scene.add(this.regionBatcher.rootGroup);
   }
 
   private buildAnomalyVisualPool(): void {
@@ -1212,7 +1112,7 @@ export class WorldGenerator {
     });
     const coreGeo = new THREE.OctahedronGeometry(0.42, 1);
 
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 3; i++) {
       const mesh = new THREE.Mesh(coreGeo, coreMat.clone());
       mesh.visible = false;
       this.anomalyGroup.add(mesh);
@@ -1440,6 +1340,7 @@ export class WorldGenerator {
               (Math.abs(dt) === 1 && horizDistSq <= 1);
             if (force || isImmediateCore) {
               this.chunks.set(key, this.generateChunk(ncx, ncz, t));
+              this.regionBatcher.markChunkRegionDirty(ncx, ncz, t);
               coreChanged = true;
             } else {
               const priority = horizDistSq + dt * dt * 3.5;
@@ -1468,6 +1369,7 @@ export class WorldGenerator {
         const dt = ch.tier - centerTier;
         if (Math.abs(dt) > 1 || dx * dx + dz * dz > unloadRadiusSq) {
           this.chunks.delete(k);
+          this.regionBatcher.markChunkRegionDirty(ch.cx, ch.cz, ch.tier);
           unloadedAny = true;
         }
       }
@@ -1507,6 +1409,7 @@ export class WorldGenerator {
         const dt = ch.tier - this.lastCenterTier;
         if (Math.abs(dt) <= 1 && dx * dx + dz * dz <= unloadRadiusSq) {
           this.chunks.set(ch.key, ch);
+          this.regionBatcher.markChunkRegionDirty(ch.cx, ch.cz, ch.tier);
           streamedAny = true;
         }
       }
@@ -1523,6 +1426,7 @@ export class WorldGenerator {
         this.pendingChunkSet.delete(next.key);
         if (!this.chunks.has(next.key)) {
           this.chunks.set(next.key, this.generateChunk(next.cx, next.cz, next.tier));
+          this.regionBatcher.markChunkRegionDirty(next.cx, next.cz, next.tier);
           streamedAny = true;
           built++;
         }
@@ -1539,371 +1443,76 @@ export class WorldGenerator {
       const queueDone = this.getPendingChunkCount() === 0;
       const throttleElapsed = nowMs - this.lastInstanceRebuildMs >= REBUILD_THROTTLE_MS;
       if (force || coreChanged || queueDone || throttleElapsed) {
-        this.rebuildInstanceBuffers();
+        this.rebuildDirtyRegions();
         this.instanceBuffersDirty = false;
         this.lastInstanceRebuildMs = nowMs;
       }
     }
   }
 
-  private rebuildInstanceBuffers(): void {
-    const dummy = new THREE.Object3D();
-    const folioPalette = [
-      new THREE.Color('#3b1815'),
-      new THREE.Color('#1c2633'),
-      new THREE.Color('#42301b'),
-      new THREE.Color('#232e20'),
-      new THREE.Color('#4f3e29'),
-      new THREE.Color('#291f24'),
-      new THREE.Color('#6b665b'), // Rotting ash-grey Desolation tome
-      new THREE.Color('#807868'), // Sand-crusted decayed volume
-      new THREE.Color('#5a1e18'), // Ancient imperial crimson leather tome
-      new THREE.Color('#6e5529'), // Ancient gilded parchment-leather folio
-    ];
-    const emeraldShadeColor = new THREE.Color('#194d30');
-    const concreteShadeColor = new THREE.Color('#5a625e');
+  private markCellRegionDirty(cellKey: string): void {
+    const parts = cellKey.split(':');
+    if (parts.length !== 3) return;
+    const tier = Number(parts[0]);
+    const gx = Number(parts[1]);
+    const gz = Number(parts[2]);
+    if (!Number.isFinite(tier) || !Number.isFinite(gx) || !Number.isFinite(gz)) return;
+    this.regionBatcher.markChunkRegionDirty(
+      Math.floor(gx / CHUNK_CELLS),
+      Math.floor(gz / CHUNK_CELLS),
+      tier
+    );
+  }
 
-    let shelfIdx = 0;
-    let capIdx = 0;
-    let corniceIdx = 0;
-    let pilasterIdx = 0;
-
-    let dShelfIdx = 0;
-    let dCapIdx = 0;
-    let dCorniceIdx = 0;
-    let dPilasterIdx = 0;
-
-    let tendrilIdx = 0;
-    let driftIdx = 0;
-    let streamIdx = 0;
-    let lampIdx = 0;
-    let folioIdx = 0;
-    let pageIdx = 0;
-    let bridgeIdx = 0;
-    let supportIdx = 0;
-    let woodSlabIdx = 0, concreteSlabIdx = 0;
-    const standIdx = 0;
-    const plateCounts = this.plaquePlateMeshes.map(() => 0);
-
-    const maxShelves = this.shelfBodyInst.instanceMatrix.count;
-    const maxPilasters = this.shelfPilasterInst.instanceMatrix.count;
-    const maxDesolShelves = this.desolShelfBodyInst.instanceMatrix.count;
-    const maxDesolPilasters = this.desolPilasterInst.instanceMatrix.count;
-    const maxTendrils = this.rootTendrilInst.instanceMatrix.count;
-    const maxDrifts = this.sandDriftInst.instanceMatrix.count;
-    const maxStreams = this.sandStreamInst.instanceMatrix.count;
-    const maxLamps = this.lampBaseInst.instanceMatrix.count;
-    const maxFolios = this.folioInst.instanceMatrix.count;
-    const maxPages = this.pageInst.instanceMatrix.count;
-    const maxPlaques = this.plaqueStandInst.instanceMatrix.count;
-
-    const metaArray = this.shelfInstanceMetaAttr.array as Float32Array;
-    const dMetaArray = this.desolInstanceMetaAttr.array as Float32Array;
-
-    this.activeLamps = [];
-    this.activePlaques = [];
-    this.activeAnomalyChambers = [];
-
-    for (const chunk of this.chunks.values()) {
-      for (const ac of chunk.anomalyChambers) {
-        this.activeAnomalyChambers.push(ac);
+  private markWorldPosRegionDirty(x: number, y: number, z: number): void {
+    const span = CHUNK_CELLS * GRID_PITCH;
+    const minCX = Math.floor((x - 2.0) / span);
+    const maxCX = Math.floor((x + 2.0) / span);
+    const minCZ = Math.floor((z - 2.0) / span);
+    const maxCZ = Math.floor((z + 2.0) / span);
+    const band = getArchitectureBandAtY(y);
+    const tier = getTierIndexAtY(y);
+    for (let cx = minCX; cx <= maxCX; cx++) {
+      for (let cz = minCZ; cz <= maxCZ; cz++) {
+        this.regionBatcher.markChunkRegionDirty(cx, cz, band);
+        if (tier !== band) this.regionBatcher.markChunkRegionDirty(cx, cz, tier);
       }
+    }
+  }
 
-      for (const part of chunk.bridgeSupports) {
-        if (supportIdx >= this.bridgeSupportsInst.instanceMatrix.count) break;
-        dummy.position.set(part.x, part.y, part.z);
-        dummy.rotation.set(part.rotX ?? 0, 0, part.rotZ ?? 0);
-        dummy.scale.set(part.sx, part.sy, part.sz);
-        dummy.updateMatrix();
-        this.bridgeSupportsInst.setMatrixAt(supportIdx++, dummy.matrix);
-      }
-      for (const part of chunk.bridgeParts) {
-        if (bridgeIdx >= this.bridgePartsInst.instanceMatrix.count) break;
-        dummy.position.set(part.x, part.y, part.z);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(part.sx, part.sy, part.sz);
-        dummy.updateMatrix();
-        this.bridgePartsInst.setMatrixAt(bridgeIdx++, dummy.matrix);
-      }
-      for (const sb of chunk.shelfBoxes) {
-        // Hide static shelf instances for any single shelf that has dynamically tipped sideways!
-        if (sb.cellKey && (this.tippedShelves.has(sb.cellKey) || this.spentShelfKeys.has(sb.cellKey) || this.isCollapseDestroyedShelf(sb.cellKey))) {
-          continue;
-        }
-        if (sb.slab) {
-          const mesh = sb.isConcrete ? this.concreteSlabInst : this.woodSlabInst;
-          const index = sb.isConcrete ? concreteSlabIdx : woodSlabIdx;
-          if (index < mesh.instanceMatrix.count) {
-            dummy.position.set(sb.x, sb.y, sb.z);
-            dummy.rotation.set(sb.tiltX, 0, sb.tiltZ);
-            dummy.scale.set(sb.sx, sb.sy, sb.sz);
-            dummy.updateMatrix();
-            mesh.setMatrixAt(index, dummy.matrix);
-            if (sb.isConcrete) concreteSlabIdx++; else woodSlabIdx++;
+  private markCollapseAreasDirty(areas: readonly CollapseArea[]): void {
+    const span = CHUNK_CELLS * GRID_PITCH;
+    for (let i = 0; i < areas.length; i++) {
+      const area = areas[i];
+      const minCX = Math.floor((area.x - COLLAPSE_AREA_RADIUS - GRID_PITCH) / span);
+      const maxCX = Math.floor((area.x + COLLAPSE_AREA_RADIUS + GRID_PITCH) / span);
+      const minCZ = Math.floor((area.z - COLLAPSE_AREA_RADIUS - GRID_PITCH) / span);
+      const maxCZ = Math.floor((area.z + COLLAPSE_AREA_RADIUS + GRID_PITCH) / span);
+      for (let tier = area.tier - 2; tier <= area.tier; tier++) {
+        for (let cx = minCX; cx <= maxCX; cx++) {
+          for (let cz = minCZ; cz <= maxCZ; cz++) {
+            this.regionBatcher.markChunkRegionDirty(cx, cz, tier);
           }
-          continue;
-        }
-        const bodyHalfDrop = sb.sy * 0.5 + 0.04;
-        const bodyPivotX = sb.x + Math.sin(sb.tiltZ) * bodyHalfDrop;
-        const bodyPivotZ = sb.z - Math.sin(sb.tiltX) * bodyHalfDrop;
-
-        if (sb.isConcrete) {
-          if (dShelfIdx >= maxDesolShelves) continue;
-
-          dummy.position.set(bodyPivotX, sb.topY - bodyHalfDrop, bodyPivotZ);
-          dummy.rotation.set(sb.tiltX, 0, sb.tiltZ);
-          dummy.scale.set(sb.sx - 0.04, sb.sy, sb.sz - 0.04);
-          dummy.updateMatrix();
-          this.desolShelfBodyInst.setMatrixAt(dShelfIdx, dummy.matrix);
-
-          dMetaArray[dShelfIdx * 4 + 0] = sb.topY;
-          dMetaArray[dShelfIdx * 4 + 1] = sb.seedU;
-          dMetaArray[dShelfIdx * 4 + 2] = sb.tint;
-          dMetaArray[dShelfIdx * 4 + 3] = 1;
-          dShelfIdx++;
-
-          if (dCapIdx < maxDesolShelves) {
-            dummy.position.set(sb.x, sb.topY - 0.045, sb.z);
-            dummy.rotation.set(sb.tiltX, 0, sb.tiltZ);
-            dummy.scale.set(sb.sx + 0.04, 0.09, sb.sz + 0.04);
-            dummy.updateMatrix();
-            this.desolTopCapInst.setMatrixAt(dCapIdx++, dummy.matrix);
-          }
-
-          if (sb.hasCornice && dCorniceIdx < maxDesolShelves) {
-            dummy.position.set(sb.x, sb.topY - 0.14, sb.z);
-            dummy.rotation.set(sb.tiltX, 0, sb.tiltZ);
-            dummy.scale.set(sb.sx + 0.13, 0.16, sb.sz + 0.13);
-            dummy.updateMatrix();
-            this.desolCorniceInst.setMatrixAt(dCorniceIdx++, dummy.matrix);
-          }
-
-          if (dPilasterIdx + 2 <= maxDesolPilasters && sb.sx >= 1.05 && sb.sz >= 1.05) {
-            const pilH = Math.min(sb.sy - 0.2, 28.0);
-            const pilHalfDrop = pilH * 0.5 + 0.15;
-            const pilPivotX = sb.x + Math.sin(sb.tiltZ) * pilHalfDrop;
-            const pilPivotZ = sb.z - Math.sin(sb.tiltX) * pilHalfDrop;
-
-            dummy.rotation.set(sb.tiltX, 0, sb.tiltZ);
-            // Corner posts, not a full-width opaque slab across the books.
-            dummy.position.set(pilPivotX - sb.sx * 0.5 + 0.09, sb.topY - pilHalfDrop, pilPivotZ - sb.sz * 0.5 + 0.09);
-            dummy.scale.set(0.18, pilH, 0.18);
-            dummy.updateMatrix();
-            this.desolPilasterInst.setMatrixAt(dPilasterIdx++, dummy.matrix);
-
-            dummy.position.set(pilPivotX + sb.sx * 0.5 - 0.09, sb.topY - pilHalfDrop, pilPivotZ + sb.sz * 0.5 - 0.09);
-            dummy.scale.set(0.18, pilH, 0.18);
-            dummy.updateMatrix();
-            this.desolPilasterInst.setMatrixAt(dPilasterIdx++, dummy.matrix);
-          }
-        } else {
-          if (shelfIdx >= maxShelves) continue;
-
-          dummy.position.set(bodyPivotX, sb.topY - bodyHalfDrop, bodyPivotZ);
-          dummy.rotation.set(sb.tiltX, 0, sb.tiltZ);
-          dummy.scale.set(sb.sx - 0.05, sb.sy, sb.sz - 0.05);
-          dummy.updateMatrix();
-          this.shelfBodyInst.setMatrixAt(shelfIdx, dummy.matrix);
-
-          metaArray[shelfIdx * 4 + 0] = sb.topY;
-          metaArray[shelfIdx * 4 + 1] = sb.seedU;
-          metaArray[shelfIdx * 4 + 2] = sb.tint;
-          metaArray[shelfIdx * 4 + 3] = 0;
-          shelfIdx++;
-
-          if (capIdx < maxShelves) {
-            dummy.position.set(sb.x, sb.topY - 0.035, sb.z);
-            dummy.rotation.set(sb.tiltX, 0, sb.tiltZ);
-            dummy.scale.set(sb.sx + 0.02, 0.07, sb.sz + 0.02);
-            dummy.updateMatrix();
-            this.shelfTopCapInst.setMatrixAt(capIdx++, dummy.matrix);
-          }
-
-          if (sb.hasCornice && corniceIdx < maxShelves) {
-            dummy.position.set(sb.x, sb.topY - 0.12, sb.z);
-            dummy.rotation.set(sb.tiltX, 0, sb.tiltZ);
-            dummy.scale.set(sb.sx + 0.11, 0.14, sb.sz + 0.11);
-            dummy.updateMatrix();
-            this.shelfCorniceInst.setMatrixAt(corniceIdx++, dummy.matrix);
-          }
-
-          if (pilasterIdx + 2 <= maxPilasters && sb.sx >= 1.05 && sb.sz >= 1.05) {
-            const pilH = Math.min(sb.sy - 0.2, 28.0);
-            const pilHalfDrop = pilH * 0.5 + 0.15;
-            const pilPivotX = sb.x + Math.sin(sb.tiltZ) * pilHalfDrop;
-            const pilPivotZ = sb.z - Math.sin(sb.tiltX) * pilHalfDrop;
-
-            dummy.rotation.set(sb.tiltX, 0, sb.tiltZ);
-            // Full-width trim used to cover the book textures on two faces.
-            // Keep thin corner posts so the shelving is actually visible.
-            dummy.position.set(pilPivotX - sb.sx * 0.5 + 0.09, sb.topY - pilHalfDrop, pilPivotZ - sb.sz * 0.5 + 0.09);
-            dummy.scale.set(0.18, pilH, 0.18);
-            dummy.updateMatrix();
-            this.shelfPilasterInst.setMatrixAt(pilasterIdx++, dummy.matrix);
-
-            dummy.position.set(pilPivotX + sb.sx * 0.5 - 0.09, sb.topY - pilHalfDrop, pilPivotZ + sb.sz * 0.5 - 0.09);
-            dummy.scale.set(0.18, pilH, 0.18);
-            dummy.updateMatrix();
-            this.shelfPilasterInst.setMatrixAt(pilasterIdx++, dummy.matrix);
-          }
-        }
-      }
-
-      for (const td of chunk.rootTendrils) {
-        if (tendrilIdx >= maxTendrils) break;
-        dummy.position.set(td.x, td.y, td.z);
-        dummy.rotation.set(td.rotX, td.rotY, td.rotZ);
-        dummy.scale.set(td.len, td.thick, td.thick);
-        dummy.updateMatrix();
-        this.rootTendrilInst.setMatrixAt(tendrilIdx++, dummy.matrix);
-      }
-
-      for (const sd of chunk.sandDrifts) {
-        if (driftIdx >= maxDrifts) break;
-        dummy.position.set(sd.x, sd.y, sd.z);
-        dummy.rotation.set(0, sd.rotY, 0);
-        dummy.scale.set(sd.sx, sd.sy, sd.sz);
-        dummy.updateMatrix();
-        this.sandDriftInst.setMatrixAt(driftIdx++, dummy.matrix);
-      }
-
-      for (const ss of chunk.sandStreams) {
-        if (streamIdx >= maxStreams) break;
-        dummy.position.set(ss.x, ss.y, ss.z);
-        dummy.rotation.set(0, ss.rotY, 0);
-        dummy.scale.set(ss.width, ss.height, 1);
-        dummy.updateMatrix();
-        this.sandStreamInst.setMatrixAt(streamIdx++, dummy.matrix);
-      }
-
-      for (const lp of chunk.lamps) {
-        if (lampIdx >= maxLamps) break;
-        this.activeLamps.push(lp);
-
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(1, 1, 1);
-
-        dummy.position.set(lp.x, lp.y + 0.12, lp.z);
-        dummy.updateMatrix();
-        this.lampBaseInst.setMatrixAt(lampIdx, dummy.matrix);
-
-        dummy.position.set(lp.x, lp.y + 0.25, lp.z);
-        dummy.updateMatrix();
-        this.lampShadeInst.setMatrixAt(lampIdx, dummy.matrix);
-        this.lampShadeInst.setColorAt(
-          lampIdx,
-          lp.coldConcrete ? concreteShadeColor : emeraldShadeColor
-        );
-
-        dummy.position.set(lp.x, lp.y + 0.21, lp.z);
-        dummy.updateMatrix();
-        this.lampBulbInst.setMatrixAt(lampIdx, dummy.matrix);
-        this.lampHaloInst.setMatrixAt(lampIdx, dummy.matrix);
-
-        lampIdx++;
-      }
-
-      for (const fl of chunk.bookStacks) {
-        if (folioIdx >= maxFolios) break;
-        dummy.position.set(fl.x, fl.y, fl.z);
-        dummy.rotation.set(0, fl.rotY, fl.rotZ);
-        dummy.scale.set(fl.scale, 1.0, fl.scale);
-        dummy.updateMatrix();
-        this.folioInst.setMatrixAt(folioIdx, dummy.matrix);
-        this.folioInst.setColorAt(folioIdx, folioPalette[fl.colorIdx % folioPalette.length]);
-        folioIdx++;
-      }
-
-      for (const pg of chunk.pages) {
-        if (pageIdx >= maxPages) break;
-        dummy.position.set(pg.x, pg.y, pg.z);
-        dummy.rotation.set(0, pg.rotY, 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        this.pageInst.setMatrixAt(pageIdx++, dummy.matrix);
-      }
-
-      for (const pq of chunk.plaques) {
-        if (this.collectedWorldNoteIds.has(pq.noteId)) continue;
-        this.activePlaques.push(pq);
-
-        const v = pq.variant % this.plaquePlateMeshes.length;
-        const pCount = plateCounts[v];
-        if (pCount < maxPlaques) {
-          dummy.position.set(pq.x, pq.y + 0.015, pq.z);
-          dummy.rotation.set(0, pq.rotY, 0);
-          dummy.scale.set(1, 1, 1);
-          dummy.updateMatrix();
-          this.plaquePlateMeshes[v].setMatrixAt(pCount, dummy.matrix);
-          plateCounts[v] = pCount + 1;
         }
       }
     }
-
-    this.bridgePartsInst.count = bridgeIdx;
-    this.bridgePartsInst.instanceMatrix.needsUpdate = true;
-    this.bridgeSupportsInst.count = supportIdx;
-    this.bridgeSupportsInst.instanceMatrix.needsUpdate = true;
-    this.woodSlabInst.count = woodSlabIdx;
-    this.woodSlabInst.instanceMatrix.needsUpdate = true;
-    this.concreteSlabInst.count = concreteSlabIdx;
-    this.concreteSlabInst.instanceMatrix.needsUpdate = true;
-    this.shelfBodyInst.count = shelfIdx;
-    this.shelfBodyInst.instanceMatrix.needsUpdate = true;
-    this.shelfInstanceMetaAttr.needsUpdate = true;
-
-    this.shelfTopCapInst.count = capIdx;
-    this.shelfTopCapInst.instanceMatrix.needsUpdate = true;
-    this.shelfCorniceInst.count = corniceIdx;
-    this.shelfCorniceInst.instanceMatrix.needsUpdate = true;
-    this.shelfPilasterInst.count = pilasterIdx;
-    this.shelfPilasterInst.instanceMatrix.needsUpdate = true;
-
-    this.desolShelfBodyInst.count = dShelfIdx;
-    this.desolShelfBodyInst.instanceMatrix.needsUpdate = true;
-    this.desolInstanceMetaAttr.needsUpdate = true;
-
-    this.desolTopCapInst.count = dCapIdx;
-    this.desolTopCapInst.instanceMatrix.needsUpdate = true;
-    this.desolCorniceInst.count = dCorniceIdx;
-    this.desolCorniceInst.instanceMatrix.needsUpdate = true;
-    this.desolPilasterInst.count = dPilasterIdx;
-    this.desolPilasterInst.instanceMatrix.needsUpdate = true;
-
-    this.rootTendrilInst.count = tendrilIdx;
-    this.rootTendrilInst.instanceMatrix.needsUpdate = true;
-
-    this.sandDriftInst.count = driftIdx;
-    this.sandDriftInst.instanceMatrix.needsUpdate = true;
-
-    this.sandStreamInst.count = streamIdx;
-    this.sandStreamInst.instanceMatrix.needsUpdate = true;
-
-    this.lampBaseInst.count = lampIdx;
-    this.lampShadeInst.count = lampIdx;
-    this.lampBulbInst.count = lampIdx;
-    this.lampHaloInst.count = lampIdx;
-    this.lampBaseInst.instanceMatrix.needsUpdate = true;
-    this.lampShadeInst.instanceMatrix.needsUpdate = true;
-    if (this.lampShadeInst.instanceColor) this.lampShadeInst.instanceColor.needsUpdate = true;
-    this.lampBulbInst.instanceMatrix.needsUpdate = true;
-    this.lampHaloInst.instanceMatrix.needsUpdate = true;
-
-    this.folioInst.count = folioIdx;
-    this.folioInst.instanceMatrix.needsUpdate = true;
-    if (this.folioInst.instanceColor) this.folioInst.instanceColor.needsUpdate = true;
-
-    this.pageInst.count = pageIdx;
-    this.pageInst.instanceMatrix.needsUpdate = true;
-
-    this.plaqueStandInst.count = standIdx;
-    this.plaqueStandInst.instanceMatrix.needsUpdate = true;
-    this.plaquePlateMeshes.forEach((pm, v) => {
-      pm.count = plateCounts[v];
-      pm.instanceMatrix.needsUpdate = true;
-    });
   }
 
+  private rebuildDirtyRegions(): void {
+    this.regionBatcher.rebuildDirtyRegions(
+      this.chunks,
+      {
+        isShelfHidden: (cellKey) =>
+          this.tippedShelves.has(cellKey) ||
+          this.spentShelfKeys.has(cellKey) ||
+          this.isCollapseDestroyedShelf(cellKey),
+        isNoteCollected: (noteId) => this.collectedWorldNoteIds.has(noteId),
+      },
+      this.activeLamps,
+      this.activePlaques,
+      this.activeAnomalyChambers
+    );
+  }
   public updatePerFrame(camera: THREE.Camera, time: number, dt = 0.016): number {
     const camPos = camera.position;
     this.fogUniforms.uCameraPos.value.copy(camPos);
@@ -1922,45 +1531,79 @@ export class WorldGenerator {
       }
     }
 
-    const dummy = new THREE.Object3D();
+    // Allocation-free single pass: select top-K nearest lamp PointLights (8) AND
+    // update billboard halos ONLY for nearby visible lamps (< 46m) with addUpdateRange.
+    const slots = this.nearestLampSlots;
+    const slotCount = slots.length;
+    for (let s = 0; s < slotCount; s++) {
+      slots[s].lp = null;
+      slots[s].idx = -1;
+      slots[s].d2 = Infinity;
+    }
+
+    const dummy = this.frameDummy;
+    const HALO_RANGE_SQ = 46 * 46;
+    const MAX_HALOS = this.MAX_VISIBLE_LAMP_HALOS;
+    let haloCount = 0;
+    let nearestDistSq = Infinity;
+
     for (let i = 0; i < this.activeLamps.length; i++) {
       const lp = this.activeLamps[i];
-      dummy.position.set(lp.x, lp.y + 0.22, lp.z);
-      dummy.quaternion.copy(camera.quaternion);
-
-      let flicker = 0.95 + Math.sin(time * 3.2 + lp.phase) * 0.05;
-      if (i === this.disturbedLampIndex && this.disturbedLampTimer > 0) {
-        const sputter = Math.sin(time * 47.0) * Math.cos(time * 19.0);
-        flicker = sputter > 0.35 ? 0.35 : 0.06;
-      } else if (lp.unstable) {
-        const glitch = Math.sin(time * 23.0 + lp.phase * 3.1) * Math.sin(time * 7.3 + lp.phase);
-        if (glitch > 0.72) flicker = 0.22;
-      }
-      dummy.scale.setScalar(flicker);
-      dummy.updateMatrix();
-      this.lampHaloInst.setMatrixAt(i, dummy.matrix);
-    }
-    if (this.activeLamps.length > 0) {
-      this.lampHaloInst.instanceMatrix.needsUpdate = true;
-    }
-
-    const scored = this.activeLamps.map((lp, idx) => {
       const dx = lp.x - camPos.x;
       const dy = lp.y - camPos.y;
       const dz = lp.z - camPos.z;
-      return { lp, idx, d2: dx * dx + dy * dy + dz * dz };
-    });
-    scored.sort((a, b) => a.d2 - b.d2);
+      const d2 = dx * dx + dy * dy + dz * dz;
+
+      if (d2 < nearestDistSq) nearestDistSq = d2;
+
+      if (d2 < HALO_RANGE_SQ && haloCount < MAX_HALOS) {
+        dummy.position.set(lp.x, lp.y + 0.22, lp.z);
+        dummy.quaternion.copy(camera.quaternion);
+
+        let flicker = 0.95 + Math.sin(time * 3.2 + lp.phase) * 0.05;
+        if (i === this.disturbedLampIndex && this.disturbedLampTimer > 0) {
+          const sputter = Math.sin(time * 47.0) * Math.cos(time * 19.0);
+          flicker = sputter > 0.35 ? 0.35 : 0.06;
+        } else if (lp.unstable) {
+          const glitch = Math.sin(time * 23.0 + lp.phase * 3.1) * Math.sin(time * 7.3 + lp.phase);
+          if (glitch > 0.72) flicker = 0.22;
+        }
+        dummy.scale.setScalar(flicker);
+        dummy.updateMatrix();
+        this.lampHaloInst.setMatrixAt(haloCount++, dummy.matrix);
+      }
+
+      if (slotCount > 0 && d2 < slots[slotCount - 1].d2) {
+        let pos = slotCount - 1;
+        while (pos > 0 && d2 < slots[pos - 1].d2) {
+          slots[pos].lp = slots[pos - 1].lp;
+          slots[pos].idx = slots[pos - 1].idx;
+          slots[pos].d2 = slots[pos - 1].d2;
+          pos--;
+        }
+        slots[pos].lp = lp;
+        slots[pos].idx = i;
+        slots[pos].d2 = d2;
+      }
+    }
+
+    this.lampHaloInst.count = haloCount;
+    if (haloCount > 0) {
+      this.lampHaloInst.instanceMatrix.clearUpdateRanges();
+      this.lampHaloInst.instanceMatrix.addUpdateRange(0, haloCount * 16);
+      this.lampHaloInst.instanceMatrix.needsUpdate = true;
+    }
 
     for (let i = 0; i < this.lampLights.length; i++) {
       const light = this.lampLights[i];
-      if (i < scored.length && scored[i].d2 < 34 * 34) {
-        const { lp, idx, d2 } = scored[i];
+      const slot = slots[i];
+      if (slot && slot.lp && slot.d2 < 34 * 34) {
+        const lp = slot.lp;
         light.position.set(lp.x, lp.y + 0.34, lp.z);
         light.color.setHex(lp.coldConcrete ? 0xd2d8d2 : 0xe8b878);
-        const fade = 1.0 - Math.min(1.0, Math.sqrt(d2) / 34.0);
+        const fade = 1.0 - Math.min(1.0, Math.sqrt(slot.d2) / 34.0);
         let flicker = 0.96 + 0.04 * Math.sin(time * 5.1 + lp.phase);
-        if (idx === this.disturbedLampIndex && this.disturbedLampTimer > 0) {
+        if (slot.idx === this.disturbedLampIndex && this.disturbedLampTimer > 0) {
           const sputter = Math.sin(time * 47.0) * Math.cos(time * 19.0);
           flicker = sputter > 0.35 ? 0.3 : 0.04;
         } else if (lp.unstable) {
@@ -1979,29 +1622,46 @@ export class WorldGenerator {
     this.updateTippingShelves(dt);
     this.updateAnomalyChambers(camPos, time);
 
-    return scored.length > 0 ? Math.sqrt(scored[0].d2) : 999;
+    return Number.isFinite(nearestDistSq) ? Math.sqrt(nearestDistSq) : 999;
   }
 
   private updateAnomalyChambers(camPos: THREE.Vector3, time: number): void {
-    const sorted = this.activeAnomalyChambers
-      .map((ac) => {
-        const dx = ac.cx - camPos.x;
-        const dy = ac.cy + 2.2 - camPos.y;
-        const dz = ac.cz - camPos.z;
-        return { ac, d2: dx * dx + dy * dy + dz * dz };
-      })
-      .sort((a, b) => a.d2 - b.d2);
+    const slots = this.nearestAnomalySlots;
+    const slotCount = slots.length;
+    for (let s = 0; s < slotCount; s++) {
+      slots[s].ac = null;
+      slots[s].d2 = Infinity;
+    }
 
-    const dummy = new THREE.Object3D();
+    for (let i = 0; i < this.activeAnomalyChambers.length; i++) {
+      const ac = this.activeAnomalyChambers[i];
+      const dx = ac.cx - camPos.x;
+      const dy = ac.cy + 2.2 - camPos.y;
+      const dz = ac.cz - camPos.z;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (slotCount > 0 && d2 < slots[slotCount - 1].d2) {
+        let pos = slotCount - 1;
+        while (pos > 0 && d2 < slots[pos - 1].d2) {
+          slots[pos].ac = slots[pos - 1].ac;
+          slots[pos].d2 = slots[pos - 1].d2;
+          pos--;
+        }
+        slots[pos].ac = ac;
+        slots[pos].d2 = d2;
+      }
+    }
+
+    const dummy = this.frameDummy;
     let bookIdx = 0;
 
     for (let i = 0; i < this.anomalyCoreMeshes.length; i++) {
       const core = this.anomalyCoreMeshes[i];
       const light = this.anomalyLights[i];
+      const slot = slots[i];
 
-      if (i < sorted.length && sorted[i].d2 < 44 * 44) {
-        const { ac, d2 } = sorted[i];
-        const fade = 1.0 - Math.min(1.0, Math.sqrt(d2) / 44.0);
+      if (slot && slot.ac && slot.d2 < 44 * 44) {
+        const ac = slot.ac;
+        const fade = 1.0 - Math.min(1.0, Math.sqrt(slot.d2) / 44.0);
         const coreY = ac.cy + 2.35 + Math.sin(time * 1.45 + ac.phase) * 0.24;
 
         // Keep geometric core markers invisible — convey anomaly rooms purely
@@ -2031,14 +1691,12 @@ export class WorldGenerator {
             dummy.position.set(ac.cx + Math.cos(ang) * rad, by, ac.cz + Math.sin(ang) * rad);
             dummy.rotation.set(Math.sin(time + b) * 0.45, -ang, Math.cos(time * 0.8 + b) * 0.35);
           } else if (ac.kind === 'upward_ash') {
-            // Slow upward-rising ash slabs / pages spiraling into the ceiling
             const rise = ((time * 0.52 + frac * 4.2 + ac.phase) % 4.4);
             const ang = time * 0.4 + b * 1.15;
             const rad = 0.65 + (b % 3) * 0.42;
             dummy.position.set(ac.cx + Math.cos(ang) * rad, ac.cy + 0.45 + rise, ac.cz + Math.sin(ang) * rad);
             dummy.rotation.set(time * 0.7 + b, ang, 0.4);
           } else {
-            // Breathing sanctum ring
             const ang = frac * Math.PI * 2 + time * 0.28 + ac.phase;
             const rad = 1.65 + Math.sin(time * 1.3 + ac.phase) * 0.22;
             dummy.position.set(
@@ -2060,6 +1718,8 @@ export class WorldGenerator {
 
     this.anomalyOrbitBooks.count = bookIdx;
     if (bookIdx > 0) {
+      this.anomalyOrbitBooks.instanceMatrix.clearUpdateRanges();
+      this.anomalyOrbitBooks.instanceMatrix.addUpdateRange(0, bookIdx * 16);
       this.anomalyOrbitBooks.instanceMatrix.needsUpdate = true;
     }
   }
@@ -2087,10 +1747,10 @@ export class WorldGenerator {
     }
     if (!bestAC) return { strength: 0, ndcX: 0.5, ndcY: 0.5 };
 
-    const worldPt = new THREE.Vector3(bestAC.cx, bestAC.cy + 2.2, bestAC.cz);
-    const toPt = worldPt.clone().sub(camera.position);
+    const worldPt = this.scratchVecA.set(bestAC.cx, bestAC.cy + 2.2, bestAC.cz);
+    const toPt = this.scratchVecB.copy(worldPt).sub(camera.position);
     const dist = Math.max(0.001, toPt.length());
-    const fwd = new THREE.Vector3();
+    const fwd = this.scratchVecC;
     camera.getWorldDirection(fwd);
     const dot = toPt.divideScalar(dist).dot(fwd);
     if (dot <= 0.15) return { strength: 0, ndcX: 0.5, ndcY: 0.5 };
@@ -2123,23 +1783,46 @@ export class WorldGenerator {
     const key = JSON.stringify([areas, blocking ? event?.id : null]);
     if (key === this.collapseGeometryKey) return;
     this.collapseGeometryKey = key;
+
+    // Mark regions affected by BOTH previous and new collapse areas dirty before replacing state
+    this.markCollapseAreasDirty(this.collapseAreas);
     this.collapseAreas = areas.map(area => ({ ...area }));
+    this.collapseDestroyedCache.clear();
+    this.markCollapseAreasDirty(this.collapseAreas);
+
     this.collapseBlocker = blocking && event ? {
       minX: event.x - 5.0, maxX: event.x + 5.0,
       minZ: event.z - 1.8, maxZ: event.z + 1.8,
       minY: event.y - 0.5, topY: event.y + 2.3, surface: 'concrete',
     } : null;
-    this.rebuildInstanceBuffers();
+    this.rebuildDirtyRegions();
   }
 
   private isCollapseDestroyedShelf(key: string | undefined): boolean {
     if (!key || this.collapseAreas.length === 0) return false;
+    const cached = this.collapseDestroyedCache.get(key);
+    if (cached !== undefined) return cached;
+
     const [tier, gx, gz] = key.split(':').map(Number);
-    // Only generated shelf bodies are removed; their supporting decks stay.
-    if (!architectureCell(gx,gz,tier,this.worldSeed).shelves.some(s=>s.keyed)) return false;
-    return this.collapseAreas.some(area => tier <= area.tier && tier >= area.tier - 2 &&
-      Math.abs(gx * GRID_PITCH - area.x) < COLLAPSE_AREA_RADIUS &&
-      Math.abs(gz * GRID_PITCH - area.z) < COLLAPSE_AREA_RADIUS);
+    // Cheap spatial check FIRST so architectureCell() is never called for shelves outside collapse radius!
+    let inAnyArea = false;
+    const wx = gx * GRID_PITCH;
+    const wz = gz * GRID_PITCH;
+    for (let i = 0; i < this.collapseAreas.length; i++) {
+      const area = this.collapseAreas[i];
+      if (
+        tier <= area.tier &&
+        tier >= area.tier - 2 &&
+        Math.abs(wx - area.x) < COLLAPSE_AREA_RADIUS &&
+        Math.abs(wz - area.z) < COLLAPSE_AREA_RADIUS
+      ) {
+        inAnyArea = true;
+        break;
+      }
+    }
+    const destroyed = inAnyArea && architectureCell(gx, gz, tier, this.worldSeed).shelves.some(s => s.keyed);
+    this.collapseDestroyedCache.set(key, destroyed);
+    return destroyed;
   }
 
   /** Check a deterministic shelf without resurrecting a fallen or destroyed one. */
@@ -2321,7 +2004,8 @@ export class WorldGenerator {
     this.tippedShelves.set(key, moving);
     this.refreshFallingShelfTerrain(moving);
     this.updateFallingShelfBoxes(moving);
-    this.rebuildInstanceBuffers();
+    this.markCellRegionDirty(key);
+    this.rebuildDirtyRegions();
     if (!silent) this.onShelfTipStarted?.(spec.isConcrete, spec.x, spec.topY, spec.z);
     return true;
   }
@@ -2411,7 +2095,8 @@ export class WorldGenerator {
       this.tippedShelves.delete(key);
     }
     this.spentShelfKeys.add(key);
-    this.rebuildInstanceBuffers();
+    this.markCellRegionDirty(key);
+    this.rebuildDirtyRegions();
     return true;
   }
 
@@ -2482,11 +2167,12 @@ export class WorldGenerator {
         this.disposeFallingShelf(shelf.group);
         this.tippedShelves.delete(key);
         this.spentShelfKeys.add(key);
+        this.markCellRegionDirty(key);
         this.onShelfExpired?.(key);
         rebuild = true;
       }
     }
-    if (rebuild) this.rebuildInstanceBuffers();
+    if (rebuild) this.rebuildDirtyRegions();
   }
 
   private disposeFallingShelf(group: THREE.Group): void {
@@ -2611,7 +2297,8 @@ export class WorldGenerator {
       this.discoveredLoreIndices.unshift(pq.loreIdx);
     }
     this.saveNotes();
-    this.rebuildInstanceBuffers();
+    this.markWorldPosRegionDirty(pq.x, pq.y, pq.z);
+    this.rebuildDirtyRegions();
     return true;
   }
 

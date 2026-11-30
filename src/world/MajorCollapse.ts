@@ -81,8 +81,12 @@ export class MajorCollapse {
     return true;
   }
 
-  public advance(dt: number, authoritative: boolean, anchor: Omit<CollapseArea, 'id'> | null,
-    players: readonly { x: number; y: number; z: number }[]): boolean {
+  public advance(
+    dt: number,
+    authoritative: boolean,
+    anchor: Omit<CollapseArea, 'id'> | null | (() => Omit<CollapseArea, 'id'> | null),
+    players: readonly { x: number; y: number; z: number }[]
+  ): boolean {
     if (!Number.isFinite(dt) || dt <= 0) return false;
     let changed = false;
     if (this.event) {
@@ -102,7 +106,19 @@ export class MajorCollapse {
       this.areas = this.areas.filter(area => players.some(p =>
         Math.abs(p.x - area.x) <= 125 && Math.abs(p.z - area.z) <= 125 && Math.abs(p.y - area.y) <= 100));
       if (this.areas.length !== count) changed = true;
-      if (anchor && this.clock.advance(dt) && !this.event) {
+      if (typeof anchor === 'function') {
+        if (!this.event && this.clock.willTrigger(dt)) {
+          const resolved = anchor();
+          if (resolved && this.clock.advance(dt)) {
+            this.sequence++;
+            this.event = { ...resolved, id: this.sequence, age: 0 };
+            this.onWarning?.({ ...this.event });
+            changed = true;
+          }
+        } else {
+          this.clock.advance(dt);
+        }
+      } else if (anchor && this.clock.advance(dt) && !this.event) {
         this.sequence++;
         this.event = { ...anchor, id: this.sequence, age: 0 };
         this.onWarning?.({ ...this.event });

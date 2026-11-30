@@ -34,6 +34,8 @@ export interface RawTextureBuffer {
   srgb: boolean;
   repeat: boolean;
   parallaxHeight?: boolean;
+  /** Number of channels packed in `data`: 1 = RedFormat (height), 2 = RGFormat (roughness .g), 4 = RGBAFormat. */
+  channels?: 1 | 2 | 4;
 }
 
 type AnyCanvas = HTMLCanvasElement | OffscreenCanvas;
@@ -96,23 +98,57 @@ function extractPixels(
 }
 
 /**
- * Downsamples a high-res shelf height atlas to a compact 512×512 non-anisotropic
+ * Downsamples a high-res shelf height atlas to a compact 512×512 single-channel (R8)
  * parallax relief buffer so dependent fragment fetches stay GPU L1-cache-friendly
- * without sacrificing 2048×2048 albedo/normal sharpness.
+ * and use 75% less VRAM without sacrificing 2048×2048 albedo/normal sharpness.
  */
 function downsampleHeightToBuffer(sourceCanvas: AnyCanvas, targetSize = 512): RawTextureBuffer {
   const [, ctx] = makeCanvas(targetSize, targetSize);
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(sourceCanvas, 0, 0, targetSize, targetSize);
-  const data = extractPixels(ctx, targetSize, targetSize);
+  const rgba = extractPixels(ctx, targetSize, targetSize);
+  const pixelCount = targetSize * targetSize;
+  const red = new Uint8Array(new ArrayBuffer(pixelCount));
+  for (let i = 0; i < pixelCount; i++) {
+    red[i] = rgba[i * 4];
+  }
   return {
     width: targetSize,
     height: targetSize,
-    data,
+    data: red,
     srgb: false,
     repeat: true,
     parallaxHeight: true,
+    channels: 1,
+  };
+}
+
+/**
+ * Downsamples a grayscale roughness map and packs it as 2-channel RG8 (R = G = value)
+ * so Three.js `roughnessmap_fragment` (`texelRoughness.g`) samples exact values while
+ * cutting roughness RAM/VRAM footprint by up to 87.5%.
+ */
+function downsampleRoughnessToBuffer(sourceCanvas: AnyCanvas, targetSize: number): RawTextureBuffer {
+  const [, ctx] = makeCanvas(targetSize, targetSize);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(sourceCanvas, 0, 0, targetSize, targetSize);
+  const rgba = extractPixels(ctx, targetSize, targetSize);
+  const pixelCount = targetSize * targetSize;
+  const rg = new Uint8Array(new ArrayBuffer(pixelCount * 2));
+  for (let i = 0; i < pixelCount; i++) {
+    const v = rgba[i * 4];
+    rg[i * 2] = v;
+    rg[i * 2 + 1] = v;
+  }
+  return {
+    width: targetSize,
+    height: targetSize,
+    data: rg,
+    srgb: false,
+    repeat: true,
+    channels: 2,
   };
 }
 
@@ -217,7 +253,7 @@ function buildShelfJob(): Record<string, RawTextureBuffer> {
   const H = 2048;
   const [, sCtx] = makeCanvas(W, H);
   const [shelfHeightC, shCtx] = makeCanvas(W, H);
-  const [, srCtx] = makeCanvas(W, H);
+  const [shelfRoughC, srCtx] = makeCanvas(W, H);
 
   const rand = mulberry32(90215);
 
@@ -420,7 +456,7 @@ function buildShelfJob(): Record<string, RawTextureBuffer> {
     shelfMap: { width: W, height: H, data: extractPixels(sCtx, W, H, 10, 42), srgb: true, repeat: true },
     shelfHeight: downsampleHeightToBuffer(shelfHeightC, 512),
     shelfNormal: heightPixelsToNormalBuffer(shelfHeightPixels, W, H, 2.6),
-    shelfRoughness: { width: W, height: H, data: extractPixels(srCtx, W, H), srgb: false, repeat: true },
+    shelfRoughness: downsampleRoughnessToBuffer(shelfRoughC, 1024),
   };
 }
 
@@ -429,7 +465,7 @@ function buildDesolationShelfJob(): Record<string, RawTextureBuffer> {
   const H = 2048;
   const [, dsCtx] = makeCanvas(W, H);
   const [dShelfHeightC, dshCtx] = makeCanvas(W, H);
-  const [, dsrCtx] = makeCanvas(W, H);
+  const [dShelfRoughC, dsrCtx] = makeCanvas(W, H);
   const dRand = mulberry32(44197);
 
   dsCtx.fillStyle = '#181816';
@@ -633,7 +669,7 @@ function buildDesolationShelfJob(): Record<string, RawTextureBuffer> {
     desolationShelfMap: { width: W, height: H, data: extractPixels(dsCtx, W, H, 13, 719), srgb: true, repeat: true },
     desolationShelfHeight: downsampleHeightToBuffer(dShelfHeightC, 512),
     desolationShelfNormal: heightPixelsToNormalBuffer(dShelfHeightPixels, W, H, 2.9),
-    desolationShelfRoughness: { width: W, height: H, data: extractPixels(dsrCtx, W, H), srgb: false, repeat: true },
+    desolationShelfRoughness: downsampleRoughnessToBuffer(dShelfRoughC, 1024),
   };
 }
 
@@ -803,7 +839,7 @@ function buildWoodJob(): Record<string, RawTextureBuffer> {
   const WW = 1024;
   const [, wCtx] = makeCanvas(WW, WW);
   const [, whCtx] = makeCanvas(WW, WW);
-  const [, wrCtx] = makeCanvas(WW, WW);
+  const [woodRoughC, wrCtx] = makeCanvas(WW, WW);
   const wRand = mulberry32(33449);
 
   wCtx.fillStyle = '#4a3625';
@@ -863,7 +899,7 @@ function buildWoodJob(): Record<string, RawTextureBuffer> {
   return {
     woodMap: { width: WW, height: WW, data: extractPixels(wCtx, WW, WW, 9, 551), srgb: true, repeat: true },
     woodNormal: heightPixelsToNormalBuffer(woodHeightPixels, WW, WW, 2.1),
-    woodRoughness: { width: WW, height: WW, data: extractPixels(wrCtx, WW, WW), srgb: false, repeat: true },
+    woodRoughness: downsampleRoughnessToBuffer(woodRoughC, 512),
   };
 }
 
@@ -871,7 +907,7 @@ function buildConcreteJob(): Record<string, RawTextureBuffer> {
   const WW = 1024;
   const [, cnCtx] = makeCanvas(WW, WW);
   const [, cnhCtx] = makeCanvas(WW, WW);
-  const [, cnrCtx] = makeCanvas(WW, WW);
+  const [concRoughC, cnrCtx] = makeCanvas(WW, WW);
   const cnRand = mulberry32(61205);
 
   cnCtx.fillStyle = '#605f5b';
@@ -942,7 +978,7 @@ function buildConcreteJob(): Record<string, RawTextureBuffer> {
   return {
     concreteMap: { width: WW, height: WW, data: extractPixels(cnCtx, WW, WW, 12, 405), srgb: true, repeat: true },
     concreteNormal: heightPixelsToNormalBuffer(concHeightPixels, WW, WW, 2.35),
-    concreteRoughness: { width: WW, height: WW, data: extractPixels(cnrCtx, WW, WW), srgb: false, repeat: true },
+    concreteRoughness: downsampleRoughnessToBuffer(concRoughC, 512),
   };
 }
 
@@ -950,7 +986,7 @@ function buildMarbleJob(): Record<string, RawTextureBuffer> {
   const CW = 1024;
   const [, mCtx] = makeCanvas(CW, CW);
   const [, mhCtx] = makeCanvas(CW, CW);
-  const [, mrCtx] = makeCanvas(CW, CW);
+  const [marbRoughC, mrCtx] = makeCanvas(CW, CW);
   const mRand = mulberry32(99887);
 
   mCtx.fillStyle = '#5c5349';
@@ -1027,7 +1063,7 @@ function buildMarbleJob(): Record<string, RawTextureBuffer> {
   return {
     marbleMap: { width: CW, height: CW, data: extractPixels(mCtx, CW, CW, 8, 812), srgb: true, repeat: true },
     marbleNormal: heightPixelsToNormalBuffer(marbHeightPixels, CW, CW, 1.15),
-    marbleRoughness: { width: CW, height: CW, data: extractPixels(mrCtx, CW, CW), srgb: false, repeat: true },
+    marbleRoughness: downsampleRoughnessToBuffer(marbRoughC, 512),
   };
 }
 

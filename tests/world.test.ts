@@ -211,14 +211,21 @@ test('wood and concrete shelves are opaque and use their own bounded relief maps
   const textures = new Proxy({ plaqueMaps: [texture, texture, texture, texture], shelfHeight: woodHeight, desolationShelfHeight: concreteHeight }, {
     get(target, key) { return Reflect.get(target, key) ?? texture; },
   });
-  const world = new WorldGenerator(new THREE.Scene(), textures as never, 1337) as any;
-  for (const [shelf, height] of [[world.shelfBodyInst, woodHeight], [world.desolShelfBodyInst, concreteHeight]] as const) {
-    const material = shelf.material as THREE.MeshStandardMaterial;
+  const world = new WorldGenerator(new THREE.Scene(), textures as never, 1337);
+  const mats = world.getShelfMaterials();
+  const regionMeshes = world.getRegionMeshes();
+  assert.ok(regionMeshes.length > 0, 'world must populate regional InstancedMeshes');
+  for (const [material, height] of [[mats.wood, woodHeight], [mats.concrete, concreteHeight]] as const) {
     assert.equal(material.alphaMap, null);
     assert.equal(material.alphaTest, 0);
     assert.equal(material.transparent, false);
-    assert.equal(shelf.castShadow, true);
-    assert.equal(shelf.customDepthMaterial, undefined); // solid shadow, no cutout
+    const matchingMeshes = regionMeshes.filter((m) => m.material === material);
+    for (const shelf of matchingMeshes) {
+      assert.equal(shelf.castShadow, true);
+      assert.equal(shelf.frustumCulled, true);
+      assert.ok(shelf.boundingSphere && shelf.boundingSphere.radius > 0);
+      assert.equal(shelf.customDepthMaterial, undefined); // solid shadow, no cutout
+    }
     const shader = { uniforms: {} as Record<string, {value: unknown}>, vertexShader: THREE.ShaderLib.standard.vertexShader, fragmentShader: THREE.ShaderLib.standard.fragmentShader };
     material.onBeforeCompile(shader as never, {} as never);
     assert.equal(shader.uniforms.uShelfHeight.value, height);
