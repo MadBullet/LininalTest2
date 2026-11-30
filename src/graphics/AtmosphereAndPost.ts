@@ -4,7 +4,11 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { LibraryTextureSet } from './ProceduralTextures';
 import { createVolumetricFogPass, VolumetricFogPass } from './VolumetricFog';
 import { RealtimeReflections } from './RealtimeReflections';
-import { getWorldThemePalette, type WorldBiomeTheme } from '../world/WorldThemes';
+import {
+  getEffectiveWorldThemePalette,
+  type StairwellVariant,
+  type WorldBiomeTheme,
+} from '../world/WorldThemes';
 
 export interface SpatialAnomalyScreenInfo {
   active: boolean;
@@ -62,6 +66,13 @@ export class AtmosphereAndPost {
   private ceilingBounce: THREE.DirectionalLight;
   private zenithLight: THREE.DirectionalLight;
   private worldTheme: WorldBiomeTheme = 'archive';
+  private stairwellVariant: StairwellVariant = 'ruined_overgrown';
+  private targetSkyTop = new THREE.Color('#0c141d');
+  private targetHorizon = new THREE.Color('#182532');
+  private targetAbyss = new THREE.Color('#070c12');
+  private targetHemiSky = new THREE.Color('#384c5c');
+  private targetHemiGround = new THREE.Color('#3d332b');
+  private targetZenith = new THREE.Color('#eef4f8');
   private underwaterBlend = 0;
   private dustPoints: THREE.Points;
   private dustMat: THREE.ShaderMaterial;
@@ -528,8 +539,11 @@ export class AtmosphereAndPost {
     this.resizeTargets();
   }
 
-  public setWorldTheme(theme: WorldBiomeTheme): void {
+  public setWorldTheme(theme: WorldBiomeTheme, stairwellVariant?: StairwellVariant): void {
     this.worldTheme = theme;
+    if (stairwellVariant) {
+      this.stairwellVariant = stairwellVariant;
+    }
   }
 
   public updateAndRender(
@@ -552,33 +566,53 @@ export class AtmosphereAndPost {
 
     // Smoothly shift sky dome, lighting & volumetric fog to match WorldGenerator fog 1:1 (zero grey horizon holes!)
     const db = THREE.MathUtils.clamp(desolationBlend, 0, 1);
-    const pal = getWorldThemePalette(this.worldTheme);
+    const pal = getEffectiveWorldThemePalette(this.worldTheme, this.stairwellVariant);
+    const blendAlpha = Math.min(1, dt * 2.6);
     if (this.worldTheme === 'archive') {
-      this.domeUniforms.uTopColor.value.lerpColors(this.archiveTop, this.desolTop, db);
-      this.domeUniforms.uHorizonColor.value.lerpColors(this.archiveHoriz, this.desolHoriz, db);
-      this.domeUniforms.uAbyssColor.value.lerpColors(this.archiveAbyss, this.desolAbyss, db);
-      this.hemiLight.color.setRGB(
+      this.targetSkyTop.lerpColors(this.archiveTop, this.desolTop, db);
+      this.targetHorizon.lerpColors(this.archiveHoriz, this.desolHoriz, db);
+      this.targetAbyss.lerpColors(this.archiveAbyss, this.desolAbyss, db);
+      this.domeUniforms.uTopColor.value.lerp(this.targetSkyTop, blendAlpha);
+      this.domeUniforms.uHorizonColor.value.lerp(this.targetHorizon, blendAlpha);
+      this.domeUniforms.uAbyssColor.value.lerp(this.targetAbyss, blendAlpha);
+      this.targetHemiSky.setRGB(
         THREE.MathUtils.lerp(0.22, 0.26, db),
         THREE.MathUtils.lerp(0.30, 0.29, db),
         THREE.MathUtils.lerp(0.36, 0.29, db)
       );
-      this.hemiLight.groundColor.setRGB(0.24, 0.20, 0.17);
-      this.hemiLight.intensity = 0.16;
-      this.zenithLight.intensity = 0.0;
-      this.fogPass.uniforms.uUseThemeFog.value = 0.0;
+      this.targetHemiGround.setRGB(0.24, 0.20, 0.17);
+      this.hemiLight.color.lerp(this.targetHemiSky, blendAlpha);
+      this.hemiLight.groundColor.lerp(this.targetHemiGround, blendAlpha);
+      this.hemiLight.intensity = THREE.MathUtils.lerp(this.hemiLight.intensity, 0.16, blendAlpha);
+      this.zenithLight.intensity = THREE.MathUtils.lerp(this.zenithLight.intensity, 0.0, blendAlpha);
+      this.fogPass.uniforms.uUseThemeFog.value = THREE.MathUtils.lerp(
+        this.fogPass.uniforms.uUseThemeFog.value,
+        0.0,
+        blendAlpha
+      );
     } else {
-      this.domeUniforms.uTopColor.value.set(pal.skyTopHex);
-      this.domeUniforms.uHorizonColor.value.set(pal.fogHorizonHex);
-      this.domeUniforms.uAbyssColor.value.set(pal.fogAbyssHex);
-      this.hemiLight.color.set(pal.hemiSkyHex);
-      this.hemiLight.groundColor.set(pal.hemiGroundHex);
-      this.hemiLight.intensity = pal.hemiIntensity;
-      this.zenithLight.color.set(pal.zenithHex);
-      this.zenithLight.intensity = pal.zenithIntensity;
+      this.targetSkyTop.set(pal.skyTopHex);
+      this.targetHorizon.set(pal.fogHorizonHex);
+      this.targetAbyss.set(pal.fogAbyssHex);
+      this.domeUniforms.uTopColor.value.lerp(this.targetSkyTop, blendAlpha);
+      this.domeUniforms.uHorizonColor.value.lerp(this.targetHorizon, blendAlpha);
+      this.domeUniforms.uAbyssColor.value.lerp(this.targetAbyss, blendAlpha);
+      this.targetHemiSky.set(pal.hemiSkyHex);
+      this.targetHemiGround.set(pal.hemiGroundHex);
+      this.targetZenith.set(pal.zenithHex);
+      this.hemiLight.color.lerp(this.targetHemiSky, blendAlpha);
+      this.hemiLight.groundColor.lerp(this.targetHemiGround, blendAlpha);
+      this.hemiLight.intensity = THREE.MathUtils.lerp(this.hemiLight.intensity, pal.hemiIntensity, blendAlpha);
+      this.zenithLight.color.lerp(this.targetZenith, blendAlpha);
+      this.zenithLight.intensity = THREE.MathUtils.lerp(this.zenithLight.intensity, pal.zenithIntensity, blendAlpha);
       this.fogPass.uniforms.uThemeHorizon.value.copy(this.domeUniforms.uHorizonColor.value);
       this.fogPass.uniforms.uThemeAbyss.value.copy(this.domeUniforms.uAbyssColor.value);
       this.fogPass.uniforms.uThemeVault.value.copy(this.domeUniforms.uTopColor.value);
-      this.fogPass.uniforms.uUseThemeFog.value = 1.0;
+      this.fogPass.uniforms.uUseThemeFog.value = THREE.MathUtils.lerp(
+        this.fogPass.uniforms.uUseThemeFog.value,
+        1.0,
+        blendAlpha
+      );
     }
     this.renderer.setClearColor(this.domeUniforms.uHorizonColor.value, 1);
     this.renderer.toneMappingExposure = THREE.MathUtils.lerp(

@@ -33,11 +33,27 @@ import {
   type RegionSharedAssets,
 } from './RegionMeshBatcher';
 import {
-  getWorldThemePalette,
+  BIOME_SUBZONE_NAMES_RU,
+  getEffectiveWorldThemePalette,
+  pickStairwellVariantForSeed,
   pickThemeForSeed,
+  type StairwellVariant,
   type WorldBiomeTheme,
 } from './WorldThemes';
-import type { LandmarkAnchor, WaterKind, WaterVolume } from './GigastructureLandmarks';
+import type {
+  BiomeTransitionAnchor,
+  ElevatorAnchor,
+  LandmarkAnchor,
+  PortalDoorAnchor,
+  WaterKind,
+  WaterVolume,
+} from './GigastructureLandmarks';
+import {
+  getBiomeSubzoneAtWorldPos,
+  WAKEUP_DOOR_H,
+  WAKEUP_DOOR_HALF_W,
+  WAKEUP_DOOR_PLANE_Z,
+} from './BiomeGenerators';
 
 export {
   GRID_PITCH,
@@ -122,6 +138,7 @@ export class WorldGenerator {
   private textures: LibraryTextureSet;
   private worldSeed = 1337;
   private worldTheme: WorldBiomeTheme = 'archive';
+  private stairwellVariant: StairwellVariant = 'ruined_overgrown';
   private sectorOffsetX = 0;
   private sectorOffsetZ = 0;
   private isAlternateAbyssRealm = false;
@@ -136,6 +153,10 @@ export class WorldGenerator {
   private externalRoomActive = false;
   private externalRoomColliders: AABBCollider[] = [];
   private externalRoomVisibility = new Map<THREE.Object3D, boolean>();
+  private attachedDynamicColliders: AABBCollider[] = [];
+  private wakeupRoomAttached = false;
+  private archiveClosedDoorMesh: THREE.Mesh | null = null;
+  private archiveClosedDoorCollider: AABBCollider | null = null;
   private trialStage: EyeTrialStage | null = null;
   private worldObjects: THREE.Object3D[] = [];
   private trialVisibility = new Map<THREE.Object3D, boolean>();
@@ -280,7 +301,7 @@ export class WorldGenerator {
   private applyRenderDistanceFog(): void {
     const chunkSpan = CHUNK_CELLS * GRID_PITCH;
     const maxVisibleMeters = (this.renderDistanceChunks - 0.15) * chunkSpan;
-    const pal = getWorldThemePalette(this.worldTheme);
+    const pal = getEffectiveWorldThemePalette(this.worldTheme, this.stairwellVariant);
     this.fogUniforms.uFogFadeStart.value = Math.max(16.0, maxVisibleMeters * 0.44);
     this.fogUniforms.uFogFadeEnd.value = Math.max(24.0, maxVisibleMeters * 0.78);
     this.fogUniforms.uFogDensity.value = THREE.MathUtils.clamp(
@@ -334,8 +355,86 @@ export class WorldGenerator {
     return this.worldTheme;
   }
 
+  public getStairwellVariant(): StairwellVariant {
+    return this.stairwellVariant;
+  }
+
+  public getPortalDoors(): PortalDoorAnchor[] {
+    return this.regionBatcher.getAllPortalDoors();
+  }
+
+  public getElevators(): ElevatorAnchor[] {
+    return this.regionBatcher.getAllElevators();
+  }
+
+  public getBiomeTransitions(): BiomeTransitionAnchor[] {
+    return this.regionBatcher.getAllBiomeTransitions();
+  }
+
+  /**
+   * Returns clean, biome-native subzone display info so non-archive realms NEVER show archive names.
+   */
+  public getSubzoneDisplayAtWorldPos(
+    wx: number,
+    wy: number,
+    wz: number
+  ): { biomeTitleRu: string; subzoneRu: string; subzoneKey: string } {
+    const pal = getEffectiveWorldThemePalette(this.worldTheme, this.stairwellVariant);
+    if (this.worldTheme === 'archive') {
+      const sec = this.getSectorAtWorldPos(wx, wz, wy);
+      return {
+        biomeTitleRu: pal.titleRu,
+        subzoneRu: SECTOR_NAMES_RU[sec],
+        subzoneKey: `archive:${sec}`,
+      };
+    }
+    const sub = getBiomeSubzoneAtWorldPos(this.worldTheme, wx, wy, wz, this.worldSeed);
+    return {
+      biomeTitleRu: pal.titleRu,
+      subzoneRu: BIOME_SUBZONE_NAMES_RU[sub],
+      subzoneKey: `${this.worldTheme}:${this.stairwellVariant}:${sub}`,
+    };
+  }
+
+  /**
+   * Seamlessly morphs Stairwell #37 into another of its 4 visual/structural variants
+   * while keeping the current elevator coordinates intact (triggered behind closed elevator doors!).
+   */
+  public setStairwellVariant(
+    variant: StairwellVariant,
+    playerX: number,
+    playerY: number,
+    playerZ: number
+  ): void {
+    this.stairwellVariant = variant;
+    if (this.worldTheme !== 'stairwell') return;
+    this.applyThemeVisualPalette();
+    this.chunks.clear();
+    this.regionBatcher.clearAll();
+    this.pendingChunkQueue.length = 0;
+    this.pendingChunkSet.clear();
+    this.chunkPool.resetGeneration();
+    this.instanceBuffersDirty = false;
+    this.lastCenterChunkX = 999999;
+    this.lastCenterChunkZ = 999999;
+    this.lastCenterTier = 999999;
+    this.updateAroundPlayer(playerX, playerY, playerZ, true);
+  }
+
+  /**
+   * Supplies live colliders from physically attached rooms (SovietWakeupRoom behind z=5.20)
+   * and dynamic world interactables (closed elevator doors) WITHOUT hiding the outside world!
+   */
+  public setAttachedDynamicColliders(colliders: AABBCollider[], wakeupAttached = false): void {
+    this.attachedDynamicColliders = colliders;
+    this.wakeupRoomAttached = wakeupAttached;
+    if (this.archiveClosedDoorMesh) {
+      this.archiveClosedDoorMesh.visible = !wakeupAttached;
+    }
+  }
+
   private applyThemeVisualPalette(): void {
-    const pal = getWorldThemePalette(this.worldTheme);
+    const pal = getEffectiveWorldThemePalette(this.worldTheme, this.stairwellVariant);
     this.fogUniforms.uFogNearColor.value.set(pal.fogNearHex);
     this.fogUniforms.uFogHorizonColor.value.set(pal.fogHorizonHex);
     this.fogUniforms.uFogAbyssColor.value.set(pal.fogAbyssHex);
@@ -397,6 +496,7 @@ export class WorldGenerator {
       isAlternateAbyssRealm: this.isAlternateAbyssRealm,
       plaqueVariantCount: Math.max(1, this.textures.plaqueMaps.length),
       worldTheme: this.worldTheme,
+      stairwellVariant: this.stairwellVariant,
     };
   }
 
@@ -676,11 +776,13 @@ export class WorldGenerator {
     newSeed: number,
     playerX: number,
     playerZ: number,
-    forcedTheme?: WorldBiomeTheme
+    forcedTheme?: WorldBiomeTheme,
+    forcedStairwellVariant?: StairwellVariant
   ): void {
     this.isAlternateAbyssRealm = alternateAbyssRealm;
     this.worldSeed = newSeed;
     this.worldTheme = forcedTheme ?? pickThemeForSeed(newSeed);
+    this.stairwellVariant = forcedStairwellVariant ?? pickStairwellVariantForSeed(newSeed);
     this.applyThemeVisualPalette();
     const showArchiveBalcony = this.worldTheme === 'archive' && !alternateAbyssRealm && !this.externalRoomActive;
     if (alternateAbyssRealm) {
@@ -901,9 +1003,18 @@ export class WorldGenerator {
     });
     this.applyAtmosphericFogShader(woodTrimMat);
 
-    const portalFrame = new THREE.Mesh(new THREE.BoxGeometry(3.4, 4.8, 0.48), woodTrimMat);
-    portalFrame.position.set(0, 2.4, 5.52);
-    this.entranceGroup.add(portalFrame);
+    // Split wooden archive entrance portal framing a REAL pass-through doorway at z = 5.20
+    // so SovietWakeupRoom attaches flush directly behind it!
+    const jambW = 1.08;
+    const jambX = WAKEUP_DOOR_HALF_W + jambW * 0.5;
+    const leftPillar = new THREE.Mesh(new THREE.BoxGeometry(jambW, 4.8, 0.44), woodTrimMat);
+    leftPillar.position.set(-jambX, 2.4, WAKEUP_DOOR_PLANE_Z + 0.16);
+    const rightPillar = new THREE.Mesh(new THREE.BoxGeometry(jambW, 4.8, 0.44), woodTrimMat);
+    rightPillar.position.set(jambX, 2.4, WAKEUP_DOOR_PLANE_Z + 0.16);
+    const headerH = 4.8 - WAKEUP_DOOR_H;
+    const topLintel = new THREE.Mesh(new THREE.BoxGeometry(WAKEUP_DOOR_HALF_W * 2 + 0.08, headerH, 0.44), woodTrimMat);
+    topLintel.position.set(0, WAKEUP_DOOR_H + headerH * 0.5, WAKEUP_DOOR_PLANE_Z + 0.16);
+    this.entranceGroup.add(leftPillar, rightPillar, topLintel);
 
     const doorPanelMat = new THREE.MeshStandardMaterial({
       map: this.textures.woodMap,
@@ -913,24 +1024,58 @@ export class WorldGenerator {
     });
     this.applyAtmosphericFogShader(doorPanelMat);
 
-    const doorPanel = new THREE.Mesh(new THREE.BoxGeometry(2.55, 4.2, 0.58), doorPanelMat);
-    doorPanel.position.set(0, 2.1, 5.48);
-    this.entranceGroup.add(doorPanel);
+    // Static closed door filler shown ONLY when SovietWakeupRoom is not attached (e.g. co-op/tests)
+    this.archiveClosedDoorMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(WAKEUP_DOOR_HALF_W * 2, WAKEUP_DOOR_H, 0.16),
+      doorPanelMat
+    );
+    this.archiveClosedDoorMesh.position.set(0, WAKEUP_DOOR_H * 0.5, WAKEUP_DOOR_PLANE_Z + 0.18);
+    this.archiveClosedDoorMesh.visible = !this.wakeupRoomAttached;
+    this.entranceGroup.add(this.archiveClosedDoorMesh);
 
     const entranceSconce = new THREE.PointLight('#ddb27d', 2.1, 18.0, 1.75);
     entranceSconce.position.set(0, 4.2, 4.2);
     this.entranceGroup.add(entranceSconce);
 
-    // Exact physical collider matching the archive portal frame only (zero invisible walls beyond the marble balcony!)
-    this.entranceColliders.push({
-      minX: -1.75,
-      maxX: 1.75,
-      minZ: 5.20,
-      maxZ: 5.82,
+    // Colliders framing the real doorway opening (left/right piers + top header)
+    this.entranceColliders.push(
+      {
+        minX: -1.76,
+        maxX: -WAKEUP_DOOR_HALF_W,
+        minZ: WAKEUP_DOOR_PLANE_Z - 0.06,
+        maxZ: WAKEUP_DOOR_PLANE_Z + 0.40,
+        minY: 0.0,
+        topY: 4.85,
+        surface: 'wood',
+      },
+      {
+        minX: WAKEUP_DOOR_HALF_W,
+        maxX: 1.76,
+        minZ: WAKEUP_DOOR_PLANE_Z - 0.06,
+        maxZ: WAKEUP_DOOR_PLANE_Z + 0.40,
+        minY: 0.0,
+        topY: 4.85,
+        surface: 'wood',
+      },
+      {
+        minX: -WAKEUP_DOOR_HALF_W,
+        maxX: WAKEUP_DOOR_HALF_W,
+        minZ: WAKEUP_DOOR_PLANE_Z - 0.06,
+        maxZ: WAKEUP_DOOR_PLANE_Z + 0.40,
+        minY: WAKEUP_DOOR_H,
+        topY: 4.85,
+        surface: 'wood',
+      }
+    );
+    this.archiveClosedDoorCollider = {
+      minX: -WAKEUP_DOOR_HALF_W,
+      maxX: WAKEUP_DOOR_HALF_W,
+      minZ: WAKEUP_DOOR_PLANE_Z,
+      maxZ: WAKEUP_DOOR_PLANE_Z + 0.36,
       minY: 0.0,
-      topY: 4.85,
+      topY: WAKEUP_DOOR_H,
       surface: 'wood',
-    });
+    };
 
     this.scene.add(this.entranceGroup);
   }
@@ -1406,6 +1551,50 @@ export class WorldGenerator {
     });
     this.applyAtmosphericFogShader(stairwellWallMat, true);
 
+    const stairwellFreshWallMat = new THREE.MeshStandardMaterial({
+      map: this.textures.stairwellFreshWallMap ?? this.textures.concreteMap,
+      roughness: 0.78,
+      metalness: 0.02,
+      color: new THREE.Color('#dfe2de'),
+    });
+    this.applyAtmosphericFogShader(stairwellFreshWallMat, true);
+
+    const stairwellFreshFloorMat = new THREE.MeshStandardMaterial({
+      map: this.textures.stairwellFreshFloorMap ?? this.textures.marbleMap,
+      roughness: 0.52,
+      metalness: 0.06,
+      color: new THREE.Color('#d2d4ce'),
+    });
+    this.applyAtmosphericFogShader(stairwellFreshFloorMat, true);
+
+    const stairwellRawConcreteMat = new THREE.MeshStandardMaterial({
+      map: this.textures.stairwellRawConcreteMap ?? this.textures.concreteMap,
+      normalMap: this.textures.concreteNormal,
+      normalScale: new THREE.Vector2(0.5, 0.5),
+      roughness: 0.94,
+      metalness: 0.0,
+      color: new THREE.Color('#8e9296'),
+    });
+    this.applyAtmosphericFogShader(stairwellRawConcreteMat, true);
+
+    const stairwellBurnedWallMat = new THREE.MeshStandardMaterial({
+      map: this.textures.stairwellBurnedWallMap ?? this.textures.concreteMap,
+      normalMap: this.textures.concreteNormal,
+      normalScale: new THREE.Vector2(0.45, 0.45),
+      roughness: 0.96,
+      metalness: 0.0,
+      color: new THREE.Color('#5c524e'),
+    });
+    this.applyAtmosphericFogShader(stairwellBurnedWallMat, true);
+
+    const vineFoliageMat = new THREE.MeshStandardMaterial({
+      map: this.textures.vineFoliageMap ?? this.textures.woodMap,
+      roughness: 0.95,
+      metalness: 0.0,
+      color: new THREE.Color('#ffffff'),
+    });
+    this.applyAtmosphericFogShader(vineFoliageMat, true);
+
     const door37Mat = new THREE.MeshStandardMaterial({
       map: this.textures.door37Map ?? this.textures.woodMap,
       roughness: 0.86,
@@ -1429,6 +1618,10 @@ export class WorldGenerator {
 
     const emissiveBlueMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color('#5a7da8'),
+    });
+
+    const emissiveRedMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color('#cf382a'),
     });
 
     // Colossal polished Black Monolith Sphere (Screen 2 fix): rich natural obsidian reflections via existing
@@ -1463,6 +1656,21 @@ export class WorldGenerator {
           polygonOffsetFactor: -2,
         })
     );
+
+    const makeParkourHintMat = (tex: THREE.Texture | undefined, opacity: number) =>
+      new THREE.MeshBasicMaterial({
+        map: tex ?? this.textures.plaqueMaps[0],
+        transparent: true,
+        opacity,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -3,
+      });
+
+    const parkourHintAtriumMat = makeParkourHintMat(this.textures.parkourHintAtriumMap, 0.78);
+    const parkourHintSluiceMat = makeParkourHintMat(this.textures.parkourHintSluiceMap, 0.74);
+    const parkourHintStairwellMat = makeParkourHintMat(this.textures.parkourHintStairwellMap, 0.74);
+    const parkourHintArchiveMat = makeParkourHintMat(this.textures.parkourHintArchiveMap, 0.68);
 
     // Realistic, dark, calm, semi-transparent water shader (Screen 2 fix: zero white neon glare!
     // Clearly reveals basin floor/tiles underneath, adds natural Fresnel dark-sky sheen & real flashlight reflection!)
@@ -1669,13 +1877,23 @@ export class WorldGenerator {
       stairwellFloorMat,
       poolTileMat,
       stairwellWallMat,
+      stairwellFreshWallMat,
+      stairwellFreshFloorMat,
+      stairwellRawConcreteMat,
+      stairwellBurnedWallMat,
+      vineFoliageMat,
       door37Mat,
       glassCyanMat,
       emissiveWarmMat,
       emissiveBlueMat,
+      emissiveRedMat,
       monolithSphereMat,
       propAccentMat,
       chalkMats,
+      parkourHintAtriumMat,
+      parkourHintSluiceMat,
+      parkourHintStairwellMat,
+      parkourHintArchiveMat,
       waterSurfaceMat,
       waterfallMat,
     };
@@ -2157,7 +2375,8 @@ export class WorldGenerator {
 
       if (d2 < nearestDistSq) nearestDistSq = d2;
 
-      if (d2 < HALO_RANGE_SQ && haloCount < MAX_HALOS) {
+      // Skip halo sprite for ambient / fixture-less lamps so nothing glows in empty mid-air!
+      if ((lp.fixture ?? 'desk') === 'desk' && d2 < HALO_RANGE_SQ && haloCount < MAX_HALOS) {
         dummy.position.set(lp.x, lp.y + 0.22, lp.z);
         dummy.quaternion.copy(camera.quaternion);
 
@@ -2829,6 +3048,32 @@ export class WorldGenerator {
         ) {
           out.push(c);
         }
+      }
+      if (!this.wakeupRoomAttached && this.archiveClosedDoorCollider) {
+        const c = this.archiveClosedDoorCollider;
+        if (
+          (!filterY || (c.topY >= minY && c.minY <= maxY)) &&
+          x + radius + 0.5 >= c.minX &&
+          x - radius - 0.5 <= c.maxX &&
+          z + radius + 0.5 >= c.minZ &&
+          z - radius - 0.5 <= c.maxZ
+        ) {
+          out.push(c);
+        }
+      }
+    }
+
+    // Include physically attached dynamic colliders (SovietWakeupRoom behind z=5.20 & closed elevator doors)
+    for (let i = 0; i < this.attachedDynamicColliders.length; i++) {
+      const c = this.attachedDynamicColliders[i];
+      if (filterY && (c.topY < minY || c.minY > maxY)) continue;
+      if (
+        x + radius + 0.6 >= c.minX &&
+        x - radius - 0.6 <= c.maxX &&
+        z + radius + 0.6 >= c.minZ &&
+        z - radius - 0.6 <= c.maxZ
+      ) {
+        out.push(c);
       }
     }
 

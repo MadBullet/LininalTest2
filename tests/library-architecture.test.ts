@@ -66,10 +66,12 @@ test('streamed meshes and physics agree and stay within instancing capacities',(
         assert.ok(mesh.boundingSphere&&Number.isFinite(mesh.boundingSphere.radius)&&mesh.boundingSphere.radius>0);
         assert.ok(mesh.count<=mesh.instanceMatrix.count&&mesh.count>0);
       }
-      for(const [list,key] of [['bridgeParts','bridgeParts'],['bridgeSupports','bridgeSupports'],['lamps','lampBase'],['bookStacks','folio'],['pages','page']] as const){
+      for(const [list,key] of [['bridgeParts','bridgeParts'],['bridgeSupports','bridgeSupports'],['bookStacks','folio'],['pages','page']] as const){
         const n=chunks.reduce((v,c)=>v+c[list].length,0);
         assert.equal(totals[key],n,`${key}: expected ${n}, got ${totals[key]}`);
       }
+      const deskLampCount=chunks.reduce((v,c)=>v+c.lamps.filter((lp:any)=>(lp.fixture??'desk')==='desk').length,0);
+      assert.equal(totals.lampBase,deskLampCount,`lampBase: expected ${deskLampCount}, got ${totals.lampBase}`);
       for(const concrete of [false,true])for(const slab of [false,true]){
         const key=slab?(concrete?'concreteSlab':'woodSlab'):(concrete?'desolShelfBody':'shelfBody');
         const n=chunks.reduce((v,c)=>v+c.shelfBoxes.filter((b:any)=>!!b.slab===slab&&!!b.isConcrete===concrete).length,0);

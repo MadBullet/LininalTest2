@@ -5,7 +5,14 @@ import type {
   LampInstance,
   PlaqueInstance,
 } from './ChunkBuilder';
-import type { LandmarkAnchor, LandmarkPartKind, WaterVolume } from './GigastructureLandmarks';
+import type {
+  BiomeTransitionAnchor,
+  ElevatorAnchor,
+  LandmarkAnchor,
+  LandmarkPartKind,
+  PortalDoorAnchor,
+  WaterVolume,
+} from './GigastructureLandmarks';
 
 export const REGION_CHUNKS = 2;
 
@@ -55,13 +62,23 @@ export interface RegionSharedAssets {
   stairwellFloorMat: THREE.MeshStandardMaterial;
   poolTileMat: THREE.MeshStandardMaterial;
   stairwellWallMat: THREE.MeshStandardMaterial;
+  stairwellFreshWallMat: THREE.MeshStandardMaterial;
+  stairwellFreshFloorMat: THREE.MeshStandardMaterial;
+  stairwellRawConcreteMat: THREE.MeshStandardMaterial;
+  stairwellBurnedWallMat: THREE.MeshStandardMaterial;
+  vineFoliageMat: THREE.MeshStandardMaterial;
   door37Mat: THREE.MeshStandardMaterial;
   glassCyanMat: THREE.MeshStandardMaterial;
   emissiveWarmMat: THREE.MeshBasicMaterial;
   emissiveBlueMat: THREE.MeshBasicMaterial;
+  emissiveRedMat: THREE.MeshBasicMaterial;
   monolithSphereMat: THREE.MeshStandardMaterial;
   propAccentMat: THREE.MeshStandardMaterial;
   chalkMats: THREE.MeshBasicMaterial[];
+  parkourHintAtriumMat: THREE.MeshBasicMaterial;
+  parkourHintSluiceMat: THREE.MeshBasicMaterial;
+  parkourHintStairwellMat: THREE.MeshBasicMaterial;
+  parkourHintArchiveMat: THREE.MeshBasicMaterial;
   waterSurfaceMat: THREE.ShaderMaterial;
   waterfallMat: THREE.ShaderMaterial;
 }
@@ -110,6 +127,9 @@ interface RegionBucket {
   anomalyChambers: AnomalyChamberInstance[];
   landmarkAnchors: LandmarkAnchor[];
   waterVolumes: WaterVolume[];
+  portalDoors: PortalDoorAnchor[];
+  elevators: ElevatorAnchor[];
+  biomeTransitions: BiomeTransitionAnchor[];
 }
 
 const FOLIO_PALETTE = [
@@ -281,6 +301,36 @@ export class RegionMeshBatcher {
     return out;
   }
 
+  public getAllPortalDoors(): PortalDoorAnchor[] {
+    const out: PortalDoorAnchor[] = [];
+    for (const bucket of this.regions.values()) {
+      for (let i = 0; i < bucket.portalDoors.length; i++) {
+        out.push(bucket.portalDoors[i]);
+      }
+    }
+    return out;
+  }
+
+  public getAllElevators(): ElevatorAnchor[] {
+    const out: ElevatorAnchor[] = [];
+    for (const bucket of this.regions.values()) {
+      for (let i = 0; i < bucket.elevators.length; i++) {
+        out.push(bucket.elevators[i]);
+      }
+    }
+    return out;
+  }
+
+  public getAllBiomeTransitions(): BiomeTransitionAnchor[] {
+    const out: BiomeTransitionAnchor[] = [];
+    for (const bucket of this.regions.values()) {
+      for (let i = 0; i < bucket.biomeTransitions.length; i++) {
+        out.push(bucket.biomeTransitions[i]);
+      }
+    }
+    return out;
+  }
+
   /**
    * Rebuilds only regions marked dirty since the last call, disposing empty regions
    * cleanly and returning refreshed world-wide interactive lists (lamps, notes, anomalies).
@@ -383,6 +433,9 @@ export class RegionMeshBatcher {
     const anomalyChambers: AnomalyChamberInstance[] = [];
     const landmarkAnchors: LandmarkAnchor[] = [];
     const waterVolumes: WaterVolume[] = [];
+    const portalDoors: PortalDoorAnchor[] = [];
+    const elevators: ElevatorAnchor[] = [];
+    const biomeTransitions: BiomeTransitionAnchor[] = [];
 
     const landmarkCounts: Record<LandmarkPartKind, number> = {
       concrete: 0,
@@ -392,14 +445,24 @@ export class RegionMeshBatcher {
       stairwell_floor: 0,
       pool_tile: 0,
       stairwell_wall: 0,
+      stairwell_fresh_wall: 0,
+      stairwell_fresh_floor: 0,
+      stairwell_raw_concrete: 0,
+      stairwell_burned_wall: 0,
+      vine_foliage: 0,
       door_37: 0,
       glass_cyan: 0,
       emissive_warm: 0,
       emissive_blue: 0,
+      emissive_red: 0,
       monolith_sphere: 0,
       prop_accent: 0,
       chalk_0: 0,
       chalk_1: 0,
+      parkour_hint_atrium: 0,
+      parkour_hint_sluice: 0,
+      parkour_hint_stairwell: 0,
+      parkour_hint_archive: 0,
     };
     let waterSurfaceCount = 0;
     let waterfallCount = 0;
@@ -485,9 +548,11 @@ export class RegionMeshBatcher {
       for (let i = 0; i < ch.lamps.length; i++) {
         const lp = ch.lamps[i];
         lamps.push(lp);
-        expandBox(lp.x, lp.y + 0.25, lp.z, 0.5, 0.5, 0.5);
+        if ((lp.fixture ?? 'desk') === 'desk') {
+          totals.lampBase++;
+          expandBox(lp.x, lp.y + 0.25, lp.z, 0.5, 0.5, 0.5);
+        }
       }
-      totals.lampBase += ch.lamps.length;
 
       totals.folio += ch.bookStacks.length;
       for (let i = 0; i < ch.bookStacks.length; i++) {
@@ -515,6 +580,15 @@ export class RegionMeshBatcher {
         for (let i = 0; i < ch.landmarkAnchors.length; i++) {
           landmarkAnchors.push(ch.landmarkAnchors[i]);
         }
+      }
+      if (ch.portalDoors) {
+        for (let i = 0; i < ch.portalDoors.length; i++) portalDoors.push(ch.portalDoors[i]);
+      }
+      if (ch.elevators) {
+        for (let i = 0; i < ch.elevators.length; i++) elevators.push(ch.elevators[i]);
+      }
+      if (ch.biomeTransitions) {
+        for (let i = 0; i < ch.biomeTransitions.length; i++) biomeTransitions.push(ch.biomeTransitions[i]);
       }
       if (ch.landmarkParts) {
         totals.landmarks += ch.landmarkParts.length;
@@ -639,14 +713,24 @@ export class RegionMeshBatcher {
       stairwell_floor: makeMesh(this.assets.unitBox, this.assets.stairwellFloorMat, landmarkCounts.stairwell_floor, true, true),
       pool_tile: makeMesh(this.assets.unitBox, this.assets.poolTileMat, landmarkCounts.pool_tile, false, true),
       stairwell_wall: makeMesh(this.assets.unitBox, this.assets.stairwellWallMat, landmarkCounts.stairwell_wall, true, true),
+      stairwell_fresh_wall: makeMesh(this.assets.unitBox, this.assets.stairwellFreshWallMat, landmarkCounts.stairwell_fresh_wall, true, true),
+      stairwell_fresh_floor: makeMesh(this.assets.unitBox, this.assets.stairwellFreshFloorMat, landmarkCounts.stairwell_fresh_floor, true, true),
+      stairwell_raw_concrete: makeMesh(this.assets.unitBox, this.assets.stairwellRawConcreteMat, landmarkCounts.stairwell_raw_concrete, true, true),
+      stairwell_burned_wall: makeMesh(this.assets.unitBox, this.assets.stairwellBurnedWallMat, landmarkCounts.stairwell_burned_wall, true, true),
+      vine_foliage: makeMesh(this.assets.unitBox, this.assets.vineFoliageMat, landmarkCounts.vine_foliage, false, true),
       door_37: makeMesh(this.assets.unitBox, this.assets.door37Mat, landmarkCounts.door_37, false, true),
       glass_cyan: makeMesh(this.assets.unitBox, this.assets.glassCyanMat, landmarkCounts.glass_cyan, false, false),
       emissive_warm: makeMesh(this.assets.unitBox, this.assets.emissiveWarmMat, landmarkCounts.emissive_warm, false, false),
       emissive_blue: makeMesh(this.assets.unitBox, this.assets.emissiveBlueMat, landmarkCounts.emissive_blue, false, false),
+      emissive_red: makeMesh(this.assets.unitBox, this.assets.emissiveRedMat, landmarkCounts.emissive_red, false, false),
       monolith_sphere: makeMesh(this.assets.sphereGeo, this.assets.monolithSphereMat, landmarkCounts.monolith_sphere, true, true),
       prop_accent: makeMesh(this.assets.unitBox, this.assets.propAccentMat, landmarkCounts.prop_accent, false, true),
       chalk_0: makeMesh(this.assets.unitBox, this.assets.chalkMats[0], landmarkCounts.chalk_0, false, false),
       chalk_1: makeMesh(this.assets.unitBox, this.assets.chalkMats[1] ?? this.assets.chalkMats[0], landmarkCounts.chalk_1, false, false),
+      parkour_hint_atrium: makeMesh(this.assets.unitBox, this.assets.parkourHintAtriumMat, landmarkCounts.parkour_hint_atrium, false, false),
+      parkour_hint_sluice: makeMesh(this.assets.unitBox, this.assets.parkourHintSluiceMat, landmarkCounts.parkour_hint_sluice, false, false),
+      parkour_hint_stairwell: makeMesh(this.assets.unitBox, this.assets.parkourHintStairwellMat, landmarkCounts.parkour_hint_stairwell, false, false),
+      parkour_hint_archive: makeMesh(this.assets.unitBox, this.assets.parkourHintArchiveMat, landmarkCounts.parkour_hint_archive, false, false),
     };
     const waterSurfaceInst = makeMesh(this.assets.waterPlaneGeo, this.assets.waterSurfaceMat, waterSurfaceCount, false, false);
     const waterfallInst = makeMesh(this.assets.streamGeo, this.assets.waterfallMat, waterfallCount, false, false);
@@ -681,14 +765,24 @@ export class RegionMeshBatcher {
       stairwell_floor: 0,
       pool_tile: 0,
       stairwell_wall: 0,
+      stairwell_fresh_wall: 0,
+      stairwell_fresh_floor: 0,
+      stairwell_raw_concrete: 0,
+      stairwell_burned_wall: 0,
+      vine_foliage: 0,
       door_37: 0,
       glass_cyan: 0,
       emissive_warm: 0,
       emissive_blue: 0,
+      emissive_red: 0,
       monolith_sphere: 0,
       prop_accent: 0,
       chalk_0: 0,
       chalk_1: 0,
+      parkour_hint_atrium: 0,
+      parkour_hint_sluice: 0,
+      parkour_hint_stairwell: 0,
+      parkour_hint_archive: 0,
     };
     let waterSurfIdx = 0;
     let waterfallIdx = 0;
@@ -865,6 +959,8 @@ export class RegionMeshBatcher {
       if (lampBaseInst && lampShadeInst && lampBulbInst) {
         for (let i = 0; i < ch.lamps.length; i++) {
           const lp = ch.lamps[i];
+          // Strictly skip desk-lamp 3D mesh for mounted/ambient lights (zero floating lamps!)
+          if ((lp.fixture ?? 'desk') !== 'desk') continue;
           dummy.rotation.set(0, 0, 0);
           dummy.scale.set(1, 1, 1);
 
@@ -943,7 +1039,9 @@ export class RegionMeshBatcher {
             lp.kind === 'prop_accent' ||
             lp.kind === 'emissive_warm' ||
             lp.kind === 'emissive_blue' ||
-            lp.kind === 'glass_cyan'
+            lp.kind === 'emissive_red' ||
+            lp.kind === 'glass_cyan' ||
+            lp.kind === 'vine_foliage'
           ) {
             scratchCol.setHex(lp.color ?? 0xffffff);
             im.setColorAt(idx, scratchCol);
@@ -1001,6 +1099,9 @@ export class RegionMeshBatcher {
       anomalyChambers,
       landmarkAnchors,
       waterVolumes,
+      portalDoors,
+      elevators,
+      biomeTransitions,
     };
   }
 }

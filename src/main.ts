@@ -21,18 +21,20 @@ import { EyeTrialSession, type CaptureLocation } from './world/EyeTrialSession';
 import { EchoShelfDirector } from './world/EchoShelfDirector';
 import { RecursionAnomalyController } from './world/RecursionAnomaly';
 import { SovietWakeupRoom } from './world/SovietWakeupRoom';
+import { PortalDoorAndElevatorSystem } from './world/PortalDoorAndElevator';
 import {
+  getEffectiveWorldThemePalette,
   getWorldThemePalette,
   isValidWorldTheme,
+  pickStairwellVariantForSeed,
   pickThemeForSeed,
+  type StairwellVariant,
   type WorldBiomeTheme,
 } from './world/WorldThemes';
 import {
   getTierIndexAtY,
   getTierCeilingY,
   AABBCollider,
-  SECTOR_NAMES_RU,
-  SectorKind,
   WorldGenerator,
 } from './world/WorldGenerator';
 
@@ -74,7 +76,12 @@ class LiminalLibraryGame {
   private flashlightBounce!: FlashlightBounce;
   private recursionAnomaly!: RecursionAnomalyController;
   private wakeupRoom!: SovietWakeupRoom;
+  private portalSystem!: PortalDoorAndElevatorSystem;
   private wakeupEyelidBlackout = 0;
+  private attachedCollidersScratch: AABBCollider[] = [];
+  private lastSubzoneKey = '';
+  private lastBannerBiomeKey = '';
+  private pendingElevatorVariantBanner: string | null = null;
   private f4ModalOpen = false;
   private performanceMode = false;
   private player!: PlayerController;
@@ -172,7 +179,6 @@ class LiminalLibraryGame {
   private btnVoiceMute = document.getElementById('btn-voice-mute') as HTMLButtonElement;
   private micMeterFill = document.getElementById('mic-meter-fill')!;
 
-  private currentSector: SectorKind = 'threshold';
   private bannerTimeout: number | null = null;
   private hudHidden = false;
   private hasStartedOnce = false;
@@ -279,10 +285,11 @@ class LiminalLibraryGame {
     this.world = new WorldGenerator(this.scene, textures, initialSeed === 1337 ? 1338 : initialSeed);
     this.presence = new PresenceSystem(this.scene, this.world, this.audio);
     this.atmosphere = new AtmosphereAndPost(this.renderer, this.scene, this.camera, textures);
-    this.atmosphere.setWorldTheme(this.world.getWorldTheme());
+    this.atmosphere.setWorldTheme(this.world.getWorldTheme(), this.world.getStairwellVariant());
     this.audio.setWorldTheme(this.world.getWorldTheme());
     this.recursionAnomaly = new RecursionAnomalyController(this.scene);
     this.wakeupRoom = new SovietWakeupRoom(this.scene, textures);
+    this.portalSystem = new PortalDoorAndElevatorSystem(this.scene, textures);
     this.flashlightBounce = new FlashlightBounce(this.scene, this.world);
     this.player = new PlayerController(this.camera, this.scene, this.world, this.audio);
     this.player.gazeLock = this.eye;
@@ -312,7 +319,7 @@ class LiminalLibraryGame {
         this.player.blackoutProgress = 0;
         this.player.impactFlash = 0;
         this.deathOverlay.classList.add('hidden');
-        this.enterSovietWakeupRoom(true);
+        this.enterSovietWakeupRoom(true, true);
         return true;
       }
       return false;
@@ -357,7 +364,7 @@ class LiminalLibraryGame {
           this.hudLastCycleText = cycleText;
           this.statusCycle.textContent = cycleText;
         }
-        this.showSectorBanner('threshold');
+        this.updateSubzoneStatusQuiet(true);
       }
     };
 
@@ -854,12 +861,13 @@ class LiminalLibraryGame {
       if (!this.hasStartedOnce) {
         this.hasStartedOnce = true;
         if (solo) {
-          // First game start opens with waking up in bed inside the Soviet Bedroom!
-          this.enterSovietWakeupRoom(true);
+          // First game start opens with waking up in bed inside the physically attached Soviet Bedroom!
+          // The world is ALREADY generated behind the closed doorway.
+          this.enterSovietWakeupRoom(true, false);
         } else {
           this.player.isPlaying = true;
           this.audio.setWorldTheme(this.world.getWorldTheme());
-          this.showSectorBanner('threshold');
+          this.updateSubzoneStatusQuiet(true);
         }
       } else {
         this.player.isPlaying = !this.wakeupRoom.isWakeupAnimationPlaying();
@@ -921,17 +929,31 @@ class LiminalLibraryGame {
         if (this.wakeupRoom?.isActive()) {
           const hint = this.wakeupRoom.queryInteractionHint(this.player.position, this.camera);
           if (hint.kind === 'door') {
-            if (this.wakeupRoom.beginOpenExitDoor()) {
-              this.audio.playDoorCreak();
+            const action = this.wakeupRoom.toggleExitDoor();
+            if (action.changed) {
+              if (action.opening) this.audio.playDoorCreak();
+              else this.audio.playDoorClose();
               this.plaqueCaption.classList.add('hidden');
             }
             return;
           }
           if (hint.kind === 'window') {
-            if (this.wakeupRoom.triggerWindowSecret()) {
+            const secret = this.wakeupRoom.triggerWindowSecret();
+            if (secret.triggered && secret.spec) {
               this.audio.playPencilWindowSecret();
-              this.showBannerText('ЭТО НЕ ОКНО');
+              this.showBannerText(secret.spec.captionRu.toUpperCase());
             }
+            return;
+          }
+        }
+        // Portal Doors #37 & Rideable Stairwell Elevators
+        if (this.portalSystem) {
+          const interact = this.portalSystem.interact(this.player.position, this.camera);
+          if (interact.handled) {
+            if (interact.sound === 'door_open') this.audio.playDoorCreak();
+            else if (interact.sound === 'door_close') this.audio.playDoorClose();
+            else if (interact.sound === 'elevator_bell') this.audio.playElevatorBell();
+            this.plaqueCaption.classList.add('hidden');
             return;
           }
         }
@@ -1048,14 +1070,56 @@ class LiminalLibraryGame {
     }
   }
 
-  private showSectorBanner(sector: SectorKind): void {
-    const theme = this.world?.getWorldTheme() ?? 'archive';
-    const label =
-      theme === 'archive'
-        ? SECTOR_NAMES_RU[sector]
-        : `${getWorldThemePalette(theme).titleRu} · ${SECTOR_NAMES_RU[sector]}`;
-    this.statusSector.textContent = label;
-    this.showBannerText(label);
+  /**
+   * Unobtrusive zone/sublocation updater:
+   * - ALWAYS keeps the quiet corner `#status-sector` synchronized with biome-native sublocation names.
+   * - NEVER flashes the center `#sector-banner` on sublocation changes; only on main biome/variant shifts
+   *   when explicitly requested via `allowMainBanner`.
+   */
+  private updateSubzoneStatusQuiet(allowMainBanner = false): void {
+    if (!this.world || !this.player) return;
+    const insideBedroom = this.wakeupRoom?.isActive() && this.wakeupRoom.isPlayerInsideRoom(this.player.position);
+    if (insideBedroom) {
+      if (this.lastSubzoneKey !== 'wakeup_room') {
+        this.lastSubzoneKey = 'wakeup_room';
+        this.statusSector.textContent = 'Комната пробуждения';
+      }
+      return;
+    }
+
+    const info = this.world.getSubzoneDisplayAtWorldPos(
+      this.player.position.x,
+      this.player.position.y,
+      this.player.position.z
+    );
+    if (info.subzoneKey !== this.lastSubzoneKey) {
+      this.lastSubzoneKey = info.subzoneKey;
+      this.statusSector.textContent = `${info.biomeTitleRu} · ${info.subzoneRu}`;
+    }
+
+    if (allowMainBanner) {
+      const biomeKey = `${this.world.getWorldTheme()}:${this.world.getStairwellVariant()}`;
+      if (biomeKey !== this.lastBannerBiomeKey) {
+        this.lastBannerBiomeKey = biomeKey;
+        this.showBannerText(info.biomeTitleRu);
+      }
+    }
+  }
+
+  private syncAttachedDynamicColliders(): void {
+    if (!this.world) return;
+    const out = this.attachedCollidersScratch;
+    out.length = 0;
+    const wakeActive = this.wakeupRoom?.isActive() ?? false;
+    if (wakeActive) {
+      const wc = this.wakeupRoom.getActiveColliders();
+      for (let i = 0; i < wc.length; i++) out.push(wc[i]);
+    }
+    if (this.portalSystem) {
+      const pc = this.portalSystem.getDynamicColliders();
+      for (let i = 0; i < pc.length; i++) out.push(pc[i]);
+    }
+    this.world.setAttachedDynamicColliders(out, wakeActive);
   }
 
   private showBannerText(text: string): void {
@@ -1091,45 +1155,89 @@ class LiminalLibraryGame {
       this.recursionAnomaly?.resetForNewRealm();
       if (this.atmosphere && this.world) {
         const theme = this.world.getWorldTheme();
-        this.atmosphere.setWorldTheme(theme);
+        this.atmosphere.setWorldTheme(theme, this.world.getStairwellVariant());
         this.audio.setWorldTheme(theme);
       }
+      this.portalSystem?.resetForNewRealm();
       this.syncF4ThemeLabel();
     }
   }
 
-  private enterSovietWakeupRoom(playBedAnimation = true): void {
+  /**
+   * Places the player inside the physically attached Soviet Wakeup Room docked right behind
+   * the current biome's rear entrance doorway (`z = 5.20`).
+   * The real world is ALREADY generated and standing directly beyond the closed door — ZERO fake loading!
+   */
+  private enterSovietWakeupRoom(playBedAnimation = true, rerollRealm = false, doorStartsOpen = false): void {
     if (!this.wakeupRoom) return;
     if (this.eyeTrial.isActive()) this.eyeTrial.cancel();
-    this.wakeupRoom.enter(playBedAnimation);
-    this.world.setExternalRoomMode(true, this.wakeupRoom.colliders);
-    this.audio.setWakeupRoomAudio(true);
+
+    if (rerollRealm) {
+      const nextSeed = Math.floor(Math.random() * 880000) + 2000;
+      const nextTheme = pickThemeForSeed(nextSeed);
+      const nextVariant = pickStairwellVariantForSeed(nextSeed);
+      this.world.switchRealm(false, nextSeed, 0, 2.35, nextTheme, nextVariant);
+      this.atmosphere.setWorldTheme(nextTheme, nextVariant);
+      this.audio.setWorldTheme(nextTheme);
+      this.recursionAnomaly.resetForNewRealm();
+      this.portalSystem?.resetForNewRealm();
+      this.resetHazardsForWorldChange();
+      this.syncF4ThemeLabel();
+      this.lastBannerBiomeKey = '';
+    } else {
+      // Ensure spawn chunks directly outside z=5.20 are immediately generated and ready behind the door!
+      this.world.updateAroundPlayer(0, 0, 2.35, true);
+    }
+
+    this.world.setExternalRoomMode(false);
+    this.wakeupRoom.enter(playBedAnimation, doorStartsOpen);
+    this.syncAttachedDynamicColliders();
+    this.audio.setWakeupAudioMix(1.0, doorStartsOpen ? 0.55 : 0.0);
     this.player.toggleFlashlight(false);
     this.player.recursionScale = 1.0;
-    this.player.teleportTo(this.wakeupRoom.standFeetPos.clone(), -1.18, -0.04);
+    const spawnPos = doorStartsOpen
+      ? new THREE.Vector3(0, 0.04, 6.25)
+      : this.wakeupRoom.standFeetPos.clone();
+    this.player.teleportTo(spawnPos, doorStartsOpen ? Math.PI : -1.18, -0.04);
     this.player.isPlaying = !playBedAnimation;
     this.wakeupEyelidBlackout = playBedAnimation ? 1.0 : 0.0;
-    this.showBannerText('КОМНАТА ПРОБУЖДЕНИЯ');
+    this.lastSubzoneKey = '';
+    this.updateSubzoneStatusQuiet(false);
+    if (playBedAnimation) {
+      this.showBannerText('КОМНАТА ПРОБУЖДЕНИЯ');
+    }
   }
 
-  private exitSovietWakeupRoomToRandomRealm(): void {
-    if (!this.wakeupRoom) return;
-    this.wakeupRoom.exit();
-    this.world.setExternalRoomMode(false);
-    this.audio.setWakeupRoomAudio(false);
+  /**
+   * Real-time seamless cross-biome transition triggered when walking through hidden passages
+   * or cross-biome Portal Doors #37 during exploration — ZERO loading screen!
+   */
+  private executeSeamlessBiomeTransition(
+    targetTheme: WorldBiomeTheme,
+    forcedStairwellVariant?: StairwellVariant
+  ): void {
+    const newSeed = Math.floor(Math.random() * 840000) + 3000;
+    const variant = forcedStairwellVariant ?? pickStairwellVariantForSeed(newSeed);
 
-    const nextSeed = Math.floor(Math.random() * 880000) + 2000;
-    const nextTheme = pickThemeForSeed(nextSeed);
-    this.world.switchRealm(false, nextSeed, 0, 2.35, nextTheme);
-    this.atmosphere.setWorldTheme(nextTheme);
-    this.audio.setWorldTheme(nextTheme);
+    // Keep Wakeup Room quietly closed & docked at the new realm's origin rear doorway
+    if (this.wakeupRoom?.isActive()) {
+      this.wakeupRoom.closeDoorImmediate();
+    }
+
+    this.world.switchRealm(false, newSeed, 0, 2.35, targetTheme, variant);
+    this.atmosphere.setWorldTheme(targetTheme, variant);
+    this.audio.setWorldTheme(targetTheme);
     this.recursionAnomaly.resetForNewRealm();
-    this.player.teleportTo(new THREE.Vector3(0, 0.05, 2.35), 0, -0.04);
-    this.player.isPlaying = true;
+    this.portalSystem?.resetForNewRealm();
+    this.player.teleportTo(new THREE.Vector3(0, 0.08, 2.1), 0, -0.03);
+    this.player.veilMistPulse = Math.max(this.player.veilMistPulse, 0.55);
+    this.audio.playPortalStepWhoosh();
     this.resetHazardsForWorldChange();
+    this.syncAttachedDynamicColliders();
     this.syncF4ThemeLabel();
-    const pal = getWorldThemePalette(nextTheme);
-    this.showBannerText(pal.titleRu);
+    this.lastSubzoneKey = '';
+    this.lastBannerBiomeKey = '';
+    this.updateSubzoneStatusQuiet(true);
   }
 
   private setupF4DebugMenu(): void {
@@ -1145,8 +1253,8 @@ class LiminalLibraryGame {
 
     wakeupBtn?.addEventListener('click', () => {
       if (!this.archiveReady) return;
-      this.enterSovietWakeupRoom(true);
-      if (statusEl) statusEl.textContent = 'Пробуждение в Советской комнате...';
+      this.enterSovietWakeupRoom(true, true);
+      if (statusEl) statusEl.textContent = 'Пробуждение в Советской комнате (мир уже загружен за дверью)...';
       this.setF4DebugMenuOpen(false);
     });
 
@@ -1158,6 +1266,34 @@ class LiminalLibraryGame {
         this.teleportToBiomeTheme(raw);
         const pal = getWorldThemePalette(raw);
         if (statusEl) statusEl.textContent = `Телепортация в слой: ${pal.titleRu}`;
+        this.setF4DebugMenuOpen(false);
+      });
+    });
+
+    modal.querySelectorAll<HTMLButtonElement>('[data-f4-stairwell]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!this.archiveReady) return;
+        const raw = btn.dataset.f4Stairwell as StairwellVariant | undefined;
+        if (
+          raw !== 'ruined_overgrown' &&
+          raw !== 'fresh_renovated' &&
+          raw !== 'unfinished_concrete' &&
+          raw !== 'burned_emergency'
+        ) {
+          return;
+        }
+        if (this.world.getWorldTheme() === 'stairwell') {
+          this.world.setStairwellVariant(raw, this.player.position.x, this.player.position.y, this.player.position.z);
+          this.atmosphere.setWorldTheme('stairwell', raw);
+          this.portalSystem?.resetForNewRealm();
+          this.syncF4ThemeLabel();
+          this.lastBannerBiomeKey = '';
+          this.updateSubzoneStatusQuiet(true);
+        } else {
+          this.teleportToBiomeTheme('stairwell', raw);
+        }
+        const pal = getEffectiveWorldThemePalette('stairwell', raw);
+        if (statusEl) statusEl.textContent = `Состояние Подъезда №37: ${pal.titleRu}`;
         this.setF4DebugMenuOpen(false);
       });
     });
@@ -1198,11 +1334,15 @@ class LiminalLibraryGame {
   private syncF4ThemeLabel(): void {
     if (!this.world) return;
     const theme = this.world.getWorldTheme();
-    const pal = getWorldThemePalette(theme);
+    const variant = this.world.getStairwellVariant();
+    const pal = getEffectiveWorldThemePalette(theme, variant);
     const label = document.getElementById('f4-current-theme');
     if (label) label.textContent = pal.titleRu;
     document.querySelectorAll<HTMLButtonElement>('[data-f4-theme]').forEach((btn) => {
       btn.classList.toggle('active-theme', btn.dataset.f4Theme === theme);
+    });
+    document.querySelectorAll<HTMLButtonElement>('[data-f4-stairwell]').forEach((btn) => {
+      btn.classList.toggle('active-theme', theme === 'stairwell' && btn.dataset.f4Stairwell === variant);
     });
   }
 
@@ -1229,23 +1369,25 @@ class LiminalLibraryGame {
     }
   }
 
-  private teleportToBiomeTheme(theme: WorldBiomeTheme): void {
+  private teleportToBiomeTheme(theme: WorldBiomeTheme, forcedVariant?: StairwellVariant): void {
     if (this.wakeupRoom?.isActive()) {
-      this.wakeupRoom.exit();
-      this.world.setExternalRoomMode(false);
-      this.audio.setWakeupRoomAudio(false);
+      this.wakeupRoom.closeDoorImmediate();
       this.player.isPlaying = true;
     }
     const newSeed = Math.floor(Math.random() * 800000) + 2000;
-    this.world.switchRealm(false, newSeed, 0, 2.35, theme);
-    this.atmosphere.setWorldTheme(theme);
+    const variant = forcedVariant ?? pickStairwellVariantForSeed(newSeed);
+    this.world.switchRealm(false, newSeed, 0, 2.35, theme, variant);
+    this.atmosphere.setWorldTheme(theme, variant);
     this.audio.setWorldTheme(theme);
     this.recursionAnomaly.resetForNewRealm();
+    this.portalSystem?.resetForNewRealm();
     this.player.teleportTo(new THREE.Vector3(0, 0.05, 2.35), 0, -0.04);
     this.resetHazardsForWorldChange();
+    this.syncAttachedDynamicColliders();
     this.syncF4ThemeLabel();
-    const pal = getWorldThemePalette(theme);
-    this.showBannerText(pal.titleRu);
+    this.lastSubzoneKey = '';
+    this.lastBannerBiomeKey = '';
+    this.updateSubzoneStatusQuiet(true);
   }
 
   private resetYellowForWorldChange(): void {
@@ -1446,7 +1588,7 @@ class LiminalLibraryGame {
   }
 
   private updateHazards(dt: number): void {
-    if (this.wakeupRoom?.isActive()) {
+    if (this.wakeupRoom?.isActive() && this.wakeupRoom.isPlayerInsideRoom(this.player.position)) {
       this.spatialWarnings.reset();
       this.player.setHazardEffects({ windX: 0, windZ: 0, speedScale: 1, gravityScale: 1, mist: 0 });
       return;
@@ -1495,14 +1637,21 @@ class LiminalLibraryGame {
     this.updateYellow(dt);
     this.updateHazards(dt);
 
-    // Soviet Wakeup Room animation & door exit transition
-    const inWakeupRoom = this.wakeupRoom?.isActive() ?? false;
-    let wakeupDoorFade = 0;
-    if (inWakeupRoom) {
-      const wakeStep = this.wakeupRoom.update(dt, this.elapsed);
-      if (wakeStep.exitTransitionReady) {
-        this.exitSovietWakeupRoomToRandomRealm();
-      } else if (wakeStep.pose.active) {
+    // Physically attached Soviet Wakeup Room (docked behind z = 5.20 of the pre-generated biome!)
+    const wakeupAttached = this.wakeupRoom?.isActive() ?? false;
+    const playerInsideBedroom = wakeupAttached && this.wakeupRoom.isPlayerInsideRoom(this.player.position);
+    let closedInsideBedroom = playerInsideBedroom && !this.wakeupRoom.isDoorOpen() && !this.wakeupRoom.isDoorOpening();
+
+    if (wakeupAttached) {
+      const wakeStep = this.wakeupRoom.update(dt, this.elapsed, this.player.position);
+      closedInsideBedroom = wakeStep.audioMix.playerInside && wakeStep.audioMix.worldGain < 0.04;
+      if (wakeStep.justAutoClosedDoor) {
+        this.audio.playDoorClose();
+      }
+      if (wakeStep.justSteppedOutIntoWorld) {
+        this.updateSubzoneStatusQuiet(true);
+      }
+      if (wakeStep.pose.active) {
         this.wakeupEyelidBlackout = Math.max(0, 1 - wakeStep.pose.eyelidOpen);
         this.camera.position.copy(wakeStep.pose.eyePos);
         this.camera.rotation.set(wakeStep.pose.pitch, wakeStep.pose.yaw, wakeStep.pose.roll, 'YXZ');
@@ -1516,39 +1665,29 @@ class LiminalLibraryGame {
           );
           this.player.isPlaying = true;
         }
-        if (this.wakeupRoom.isDoorOpening()) {
-          wakeupDoorFade = 0.65;
-        }
       }
+      this.audio.setWakeupAudioMix(wakeStep.audioMix.roomGain, wakeStep.audioMix.worldGain);
     } else {
       this.wakeupEyelidBlackout = 0;
+      this.audio.setWakeupAudioMix(0.0, 1.0);
     }
+
+    // Keep live colliders from SovietWakeupRoom (door leaf open/closed) + PortalSystem (elevator doors) synced
+    this.syncAttachedDynamicColliders();
 
     if (this.player.isPlaying) {
       this.player.update(dt);
-      if (!inWakeupRoom) {
-        this.world.updateAroundPlayer(
-          this.player.position.x,
-          this.player.position.y,
-          this.player.position.z
-        );
-      }
+      this.world.updateAroundPlayer(
+        this.player.position.x,
+        this.player.position.y,
+        this.player.position.z
+      );
 
-      if (!inWakeupRoom && this.player.phase !== 'dead_blackout' && !this.eyeTrial.isActive()) {
-        const sec = this.world.getSectorAtWorldPos(
-          this.player.position.x,
-          this.player.position.z,
-          this.player.position.y
-        );
-
-        // Streaming bands are internal and not shown as reliable floor numbers.
-        if (sec !== this.currentSector) {
-          this.currentSector = sec;
-          this.showSectorBanner(sec);
-        }
+      if (this.player.phase !== 'dead_blackout' && !this.eyeTrial.isActive()) {
+        this.updateSubzoneStatusQuiet(false);
       }
-    } else if (!inWakeupRoom || !this.wakeupRoom.isWakeupAnimationPlaying()) {
-      if (!inWakeupRoom && this.world.getPendingChunkCount() > 0) {
+    } else if (!wakeupAttached || !this.wakeupRoom.isWakeupAnimationPlaying()) {
+      if (this.world.getPendingChunkCount() > 0) {
         this.world.updateAroundPlayer(
           this.player.position.x,
           this.player.position.y,
@@ -1567,6 +1706,87 @@ class LiminalLibraryGame {
         0,
         'YXZ'
       );
+    }
+
+    // Portal Doors #37 (live 512x512 RTT), Working Elevators (4 Stairwell variants), & Hidden Cross-Biome Transitions
+    const avatarState = {
+      skinId: this.coop.getLocalModelId(),
+      animState: this.player.getAnimState(),
+      flashlightOn: this.player.flashlightOn,
+      pitch: this.player.pitch,
+      vx: this.player.velocity.x,
+      vy: this.player.velocity.y,
+      vz: this.player.velocity.z,
+    };
+    if (this.portalSystem && !closedInsideBedroom) {
+      this.portalSystem.syncWithWorldAnchors(
+        this.player.position,
+        this.world.getPortalDoors(),
+        this.world.getElevators()
+      );
+    }
+    const portalStep =
+      this.portalSystem && this.player.isPlaying && !playerInsideBedroom && !this.eyeTrial.isActive()
+        ? this.portalSystem.update(
+            dt,
+            this.elapsed,
+            this.player.position,
+            this.player.yaw,
+            this.camera,
+            this.world.getStairwellVariant(),
+            this.world.getBiomeTransitions(),
+            this.renderer,
+            avatarState,
+            this.wakeupRoom?.group
+          )
+        : null;
+
+    if (portalStep) {
+      if (portalStep.elevatorRideShake > 0.0005) {
+        const amp = portalStep.elevatorRideShake;
+        this.camera.position.x += Math.sin(this.elapsed * 43.0) * amp;
+        this.camera.position.y += Math.cos(this.elapsed * 61.0) * amp * 1.4;
+      }
+      if (portalStep.playSound === 'door_open') this.audio.playDoorCreak();
+      else if (portalStep.playSound === 'door_close') this.audio.playDoorClose();
+      else if (portalStep.playSound === 'elevator_bell') {
+        this.audio.playElevatorBell();
+        if (this.pendingElevatorVariantBanner) {
+          this.showBannerText(this.pendingElevatorVariantBanner);
+          this.pendingElevatorVariantBanner = null;
+        }
+      } else if (portalStep.playSound === 'elevator_hum') this.audio.playElevatorRideHum(2.8);
+      else if (portalStep.playSound === 'portal_whoosh') this.audio.playPortalStepWhoosh();
+
+      if (portalStep.elevatorShiftVariant) {
+        const nextVar = portalStep.elevatorShiftVariant;
+        this.world.setStairwellVariant(
+          nextVar,
+          this.player.position.x,
+          this.player.position.y,
+          this.player.position.z
+        );
+        this.atmosphere.setWorldTheme('stairwell', nextVar);
+        this.syncF4ThemeLabel();
+        const pal = getEffectiveWorldThemePalette('stairwell', nextVar);
+        this.pendingElevatorVariantBanner = pal.titleRu;
+        this.lastSubzoneKey = '';
+      }
+      if (portalStep.enterWakeupRoom) {
+        this.audio.playPortalStepWhoosh();
+        this.enterSovietWakeupRoom(false, false, true);
+      } else if (portalStep.transitionToBiome) {
+        this.executeSeamlessBiomeTransition(portalStep.transitionToBiome.theme);
+      } else if (portalStep.teleportTo) {
+        this.player.teleportTo(portalStep.teleportTo.pos, portalStep.teleportTo.yaw, portalStep.teleportTo.pitch);
+        this.world.updateAroundPlayer(
+          portalStep.teleportTo.pos.x,
+          portalStep.teleportTo.pos.y,
+          portalStep.teleportTo.pos.z,
+          true
+        );
+        this.player.veilMistPulse = Math.max(this.player.veilMistPulse, 0.28);
+      }
     }
 
     // Update 3D spatial listener orientation every frame for true HRTF head-tracking!
@@ -1596,7 +1816,7 @@ class LiminalLibraryGame {
       this.camera,
       horizSpeed,
       this.player.flashlightOn,
-      !inWakeupRoom && this.player.isPlaying && this.player.phase !== 'dead_blackout',
+      !playerInsideBedroom && this.player.isPlaying && this.player.phase !== 'dead_blackout',
       this.player.yaw
     );
     this.player.setPresenceLightMultiplier(this.presence.getFlashlightMultiplier());
@@ -1609,10 +1829,10 @@ class LiminalLibraryGame {
     );
 
     // A host pausing its own controls must not freeze shared world physics for guests.
-    const worldDt = !inWakeupRoom && (this.player.isPlaying || this.coop.getStatusSnapshot().inRoom) ? dt : 0;
-    const nearestLampDist = inWakeupRoom ? 2.5 : this.world.updatePerFrame(this.camera, this.elapsed, worldDt);
+    const worldDt = this.player.isPlaying || this.coop.getStatusSnapshot().inRoom ? dt : 0;
+    const nearestLampDist = closedInsideBedroom ? 6.0 : this.world.updatePerFrame(this.camera, this.elapsed, worldDt);
     const downwardSpeed = Math.max(0, -this.player.velocity.y);
-    const desolationBlend = inWakeupRoom
+    const desolationBlend = playerInsideBedroom
       ? 0
       : this.world.getDesolationFactorAtWorldPos(
           this.camera.position.x, this.camera.position.y, this.camera.position.z
@@ -1620,14 +1840,21 @@ class LiminalLibraryGame {
     this.audio.update(dt, nearestLampDist, this.player.isPlaying ? downwardSpeed : 0, desolationBlend);
 
     if (this.player.isPlaying && !this.hudHidden) {
-      const canMantle = !inWakeupRoom && this.player.canMantleAhead();
+      const canMantle = !playerInsideBedroom && this.player.canMantleAhead();
       this.scratchCamDir.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
-      const wakeHint = inWakeupRoom
+      const wakeHint = wakeupAttached
         ? this.wakeupRoom.queryInteractionHint(this.player.position, this.camera)
         : { kind: null, text: '' };
-      const plaque = inWakeupRoom ? null : this.world.findFocusedPlaque(this.camera.position, this.scratchCamDir);
+      const portalHint =
+        wakeHint.kind === null && this.portalSystem && !playerInsideBedroom
+          ? this.portalSystem.queryHint(this.player.position, this.camera)
+          : { kind: null, text: '' };
+      const plaque =
+        wakeHint.kind === null && portalHint.kind === null && !playerInsideBedroom
+          ? this.world.findFocusedPlaque(this.camera.position, this.scratchCamDir)
+          : null;
 
-      const reticleInteractive = canMantle || plaque !== null || wakeHint.kind !== null;
+      const reticleInteractive = canMantle || plaque !== null || wakeHint.kind !== null || portalHint.kind !== null;
       if (reticleInteractive !== this.hudLastReticleInteractive) {
         this.hudLastReticleInteractive = reticleInteractive;
         this.reticle.classList.toggle('interactive', reticleInteractive);
@@ -1638,19 +1865,36 @@ class LiminalLibraryGame {
         this.mantleHint.classList.toggle('hidden', mantleHidden);
       }
 
-      const showCaption = (plaque !== null || wakeHint.kind !== null) && this.player.phase === 'normal';
+      const showCaption =
+        (plaque !== null || wakeHint.kind !== null || portalHint.kind !== null) &&
+        this.player.phase === 'normal';
       if (showCaption !== this.hudLastPlaqueVisible) {
         this.hudLastPlaqueVisible = showCaption;
         this.plaqueCaption.classList.toggle('hidden', !showCaption);
       }
       if (showCaption) {
-        const codeTxt = wakeHint.kind !== null ? wakeHint.text : plaque!.codeText;
+        const codeTxt =
+          wakeHint.kind !== null
+            ? wakeHint.text
+            : portalHint.kind !== null
+              ? portalHint.text
+              : plaque!.codeText;
         const subTxt =
           wakeHint.kind === 'door'
-            ? 'Шагнуть в новый слой сна'
+            ? (this.wakeupRoom.isDoorOpen() ? 'Прикрыть дверь комнаты' : 'Открыть дверь в слой сна')
             : wakeHint.kind === 'window'
-              ? (this.wakeupRoom.isWindowSecretRevealed() ? 'Оно смотрит на тебя из-под штрихов' : 'Нарисовано цветными карандашами прямо на обоях')
-              : plaque!.subText;
+              ? (this.wakeupRoom.isWindowSecretRevealed()
+                  ? 'Рисунок меняется каждый раз, когда смотришь слишком долго'
+                  : 'Нарисовано цветными карандашами прямо на обоях')
+              : portalHint.kind === 'portal_door'
+                ? 'Дверь №37 — за порогом видна другая часть пространства'
+                : portalHint.kind === 'elevator_call'
+                  ? 'Вызвать лифт на этот этаж'
+                  : portalHint.kind === 'elevator_ride'
+                    ? 'Створки закроются, а подъезд за ними изменится'
+                    : portalHint.kind === 'biome_transition'
+                      ? 'Скрытый переход в другой слой гигаструктуры'
+                      : plaque!.subText;
         if (codeTxt !== this.hudLastPlaqueCode) {
           this.hudLastPlaqueCode = codeTxt;
           this.plaqueCode.textContent = codeTxt;
@@ -1698,9 +1942,8 @@ class LiminalLibraryGame {
       }
     }
 
-    // v1.3 Distance-driven Recursion anomaly (subtle air shimmer, walk forward/back freely,
-    // external enlarged Layer-2 self-silhouette inside core, point-of-no-return CRT collapse)
-    const recState = inWakeupRoom
+    // Distance-driven Recursion anomaly (512x512 floor-anchored RTT + contact shadow + CRT collapse)
+    const recState = playerInsideBedroom
       ? {
           playerScale: 1.0,
           inRecursion: false,
@@ -1719,15 +1962,7 @@ class LiminalLibraryGame {
           this.camera,
           this.world,
           this.player.isPlaying ? this.renderer : undefined,
-          {
-            skinId: this.coop.getLocalModelId(),
-            animState: this.player.getAnimState(),
-            flashlightOn: this.player.flashlightOn,
-            pitch: this.player.pitch,
-            vx: this.player.velocity.x,
-            vy: this.player.velocity.y,
-            vz: this.player.velocity.z,
-          }
+          avatarState
         );
     this.player.recursionScale = recState.playerScale;
     if (recState.cycleReturnPos) {
@@ -1738,9 +1973,9 @@ class LiminalLibraryGame {
       this.showBannerText('РЕКУРСИЯ · СХЛОПЫВАНИЕ');
     }
 
-    // v1.2 Underwater low-pass filter & ambient waterfall sound
-    this.audio.setUnderwaterState(!inWakeupRoom && this.player.isPlaying && this.player.isUnderwater);
-    const wfDist = inWakeupRoom
+    // Underwater low-pass filter & ambient waterfall sound
+    this.audio.setUnderwaterState(!playerInsideBedroom && this.player.isPlaying && this.player.isUnderwater);
+    const wfDist = closedInsideBedroom
       ? Infinity
       : this.world.getNearestWaterfallDistance(
           this.player.position.x,
@@ -1748,12 +1983,12 @@ class LiminalLibraryGame {
           this.player.position.z
         );
     this.audio.setWaterfallProximity(
-      !inWakeupRoom && this.player.isPlaying && wfDist < 28 ? Math.max(0, 1 - wfDist / 28) : 0
+      !closedInsideBedroom && this.player.isPlaying && wfDist < 28 ? Math.max(0, 1 - wfDist / 28) : 0
     );
 
-    this.atmosphere.setWorldTheme(inWakeupRoom ? 'archive' : this.world.getWorldTheme());
-    this.flashlightBounce.update(dt, this.camera, !inWakeupRoom && this.player.isPlaying && this.player.flashlightOn && !this.performanceMode);
-    const effectiveBlackout = Math.max(this.player.blackoutProgress, this.wakeupEyelidBlackout, wakeupDoorFade);
+    this.atmosphere.setWorldTheme(this.world.getWorldTheme(), this.world.getStairwellVariant());
+    this.flashlightBounce.update(dt, this.camera, !closedInsideBedroom && this.player.isPlaying && this.player.flashlightOn && !this.performanceMode);
+    const effectiveBlackout = Math.max(this.player.blackoutProgress, this.wakeupEyelidBlackout);
     this.atmosphere.updateAndRender(
       dt,
       this.elapsed,
@@ -1762,12 +1997,12 @@ class LiminalLibraryGame {
       this.player.veilMistPulse,
       this.player.impactFlash,
       effectiveBlackout,
-      inWakeupRoom ? 0 : this.presence.getDreadLevel(),
-      inWakeupRoom ? { active: false, strength: 0, uvX: 0.5, uvY: 0.5, radius: 0.25 } : anomaly,
+      playerInsideBedroom ? 0 : this.presence.getDreadLevel(),
+      playerInsideBedroom ? { active: false, strength: 0, uvX: 0.5, uvY: 0.5, radius: 0.25 } : anomaly,
       desolationBlend,
       this.player.isPlaying && this.player.flashlightOn,
       this.player.isPlaying,
-      !inWakeupRoom && this.player.isPlaying && this.player.isUnderwater,
+      !playerInsideBedroom && this.player.isPlaying && this.player.isUnderwater,
       recState.crtCollapse
     );
   }

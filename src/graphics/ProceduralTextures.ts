@@ -58,6 +58,17 @@ export interface LibraryTextureSet {
   sovietFloorMap?: THREE.Texture;
   pencilWindowMap?: THREE.Texture;
   pencilWindowSecretMap?: THREE.Texture;
+
+  // v1.3 Stairwell variant textures & per-biome subtle high-res parkour hints
+  stairwellFreshWallMap?: THREE.Texture;
+  stairwellFreshFloorMap?: THREE.Texture;
+  stairwellRawConcreteMap?: THREE.Texture;
+  stairwellBurnedWallMap?: THREE.Texture;
+  vineFoliageMap?: THREE.Texture;
+  parkourHintAtriumMap?: THREE.Texture;
+  parkourHintSluiceMap?: THREE.Texture;
+  parkourHintStairwellMap?: THREE.Texture;
+  parkourHintArchiveMap?: THREE.Texture;
 }
 
 export interface TextureLoadProgress {
@@ -164,6 +175,16 @@ function assembleTextureSet(
     sovietFloorMap: getOpt('sovietFloorMap', 'woodMap'),
     pencilWindowMap: getOpt('pencilWindowMap', 'pageMap'),
     pencilWindowSecretMap: getOpt('pencilWindowSecretMap', 'pageMap'),
+
+    stairwellFreshWallMap: getOpt('stairwellFreshWallMap', 'concreteMap'),
+    stairwellFreshFloorMap: getOpt('stairwellFreshFloorMap', 'concreteMap'),
+    stairwellRawConcreteMap: getOpt('stairwellRawConcreteMap', 'concreteMap'),
+    stairwellBurnedWallMap: getOpt('stairwellBurnedWallMap', 'concreteMap'),
+    vineFoliageMap: getOpt('vineFoliageMap', 'woodMap'),
+    parkourHintAtriumMap: getOpt('parkourHintAtriumMap', 'plaqueMap_0'),
+    parkourHintSluiceMap: getOpt('parkourHintSluiceMap', 'plaqueMap_0'),
+    parkourHintStairwellMap: getOpt('parkourHintStairwellMap', 'plaqueMap_0'),
+    parkourHintArchiveMap: getOpt('parkourHintArchiveMap', 'plaqueMap_0'),
   };
 }
 

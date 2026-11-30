@@ -1886,6 +1886,254 @@ function buildMiscJob(): Record<string, RawTextureBuffer> {
   result.pencilWindowMap = drawPencilWindow(false);
   result.pencilWindowSecretMap = drawPencilWindow(true);
 
+  // 10. Stairwell #37 Variant Textures (Fresh Renovated / Raw Unfinished Concrete / Burned / Overgrown Vines)
+  {
+    const w = 512, h = 512;
+    // 10a. Fresh renovated wall: sterile light plaster + neat subtle gray dado
+    const [, fwCtx] = makeCanvas(w, h);
+    const fwRand = mulberry32(37101);
+    fwCtx.fillStyle = '#d4d5d0';
+    fwCtx.fillRect(0, 0, w, h);
+    fwCtx.fillStyle = '#bfc4c2';
+    fwCtx.fillRect(0, Math.floor(h * 0.56), w, h - Math.floor(h * 0.56));
+    fwCtx.fillStyle = '#aeb4b2';
+    fwCtx.fillRect(0, Math.floor(h * 0.56) - 3, w, 6);
+    for (let i = 0; i < 420; i++) {
+      const a = 0.03 + fwRand() * 0.04;
+      fwCtx.fillStyle = fwRand() < 0.5 ? `rgba(255,255,255,${a})` : `rgba(110,118,122,${a})`;
+      fwCtx.fillRect(fwRand() * w, fwRand() * h, 4 + fwRand() * 14, 4 + fwRand() * 14);
+    }
+    result.stairwellFreshWallMap = {
+      width: w, height: h, data: extractPixels(fwCtx, w, h, 4, 37102), srgb: true, repeat: true,
+    };
+
+    // 10b. Fresh renovated ceramic tile floor
+    const [, ffCtx] = makeCanvas(w, h);
+    const ffRand = mulberry32(37201);
+    ffCtx.fillStyle = '#c8c8c2';
+    ffCtx.fillRect(0, 0, w, h);
+    const tile = 64;
+    for (let ty = 0; ty < h; ty += tile) {
+      for (let tx = 0; tx < w; tx += tile) {
+        const shade = 192 + Math.floor((ffRand() - 0.5) * 14);
+        ffCtx.fillStyle = `rgb(${shade},${shade},${shade - 4})`;
+        ffCtx.fillRect(tx + 2, ty + 2, tile - 4, tile - 4);
+      }
+    }
+    ffCtx.fillStyle = '#9ea09b';
+    for (let p = 0; p < w; p += tile) {
+      ffCtx.fillRect(p, 0, 2, h);
+      ffCtx.fillRect(0, p, w, 2);
+    }
+    result.stairwellFreshFloorMap = {
+      width: w, height: h, data: extractPixels(ffCtx, w, h, 4, 37202), srgb: true, repeat: true,
+    };
+
+    // 10c. Unfinished raw formwork concrete (panel seams, tie-rod holes, damp cement drips)
+    const [, rcCtx] = makeCanvas(w, h);
+    const rcRand = mulberry32(37301);
+    rcCtx.fillStyle = '#737678';
+    rcCtx.fillRect(0, 0, w, h);
+    for (let i = 0; i < 380; i++) {
+      const cx = rcRand() * w, cy = rcRand() * h, rad = 10 + rcRand() * 44;
+      const g = rcCtx.createRadialGradient(cx, cy, 1, cx, cy, rad);
+      g.addColorStop(0, rcRand() < 0.5 ? 'rgba(54,57,60,0.20)' : 'rgba(138,142,146,0.16)');
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      rcCtx.fillStyle = g;
+      rcCtx.fillRect(cx - rad, cy - rad, rad * 2, rad * 2);
+    }
+    rcCtx.fillStyle = 'rgba(38,40,42,0.72)';
+    for (let p = 0; p < w; p += 128) {
+      rcCtx.fillRect(p, 0, 3, h);
+      rcCtx.fillRect(0, p, w, 3);
+    }
+    for (let y = 64; y < h; y += 128) {
+      for (let x = 64; x < w; x += 128) {
+        rcCtx.fillStyle = 'rgba(28,30,32,0.85)';
+        rcCtx.beginPath(); rcCtx.arc(x, y, 5, 0, Math.PI * 2); rcCtx.fill();
+        rcCtx.fillStyle = 'rgba(46,48,50,0.28)';
+        rcCtx.fillRect(x - 2, y + 5, 4, 24 + rcRand() * 28);
+      }
+    }
+    result.stairwellRawConcreteMap = {
+      width: w, height: h, data: extractPixels(rcCtx, w, h, 10, 37302), srgb: true, repeat: true,
+    };
+
+    // 10d. Burned emergency stairwell wall (heavy charcoal soot rising from bottom, blistered paint)
+    const [, bwCtx] = makeCanvas(w, h);
+    const bwRand = mulberry32(37401);
+    bwCtx.fillStyle = '#363230';
+    bwCtx.fillRect(0, 0, w, h);
+    const sootGrad = bwCtx.createLinearGradient(0, 0, 0, h);
+    sootGrad.addColorStop(0, 'rgba(12,10,10,0.82)');
+    sootGrad.addColorStop(0.42, 'rgba(28,22,20,0.55)');
+    sootGrad.addColorStop(0.75, 'rgba(52,42,36,0.30)');
+    sootGrad.addColorStop(1, 'rgba(20,16,15,0.78)');
+    bwCtx.fillStyle = sootGrad;
+    bwCtx.fillRect(0, 0, w, h);
+    for (let i = 0; i < 240; i++) {
+      const cx = bwRand() * w, cy = bwRand() * h, rad = 12 + bwRand() * 52;
+      const g = bwCtx.createRadialGradient(cx, cy, 1, cx, cy, rad);
+      g.addColorStop(0, bwRand() < 0.72 ? 'rgba(10,8,8,0.44)' : 'rgba(92,58,42,0.22)');
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      bwCtx.fillStyle = g;
+      bwCtx.fillRect(cx - rad, cy - rad, rad * 2, rad * 2);
+    }
+    for (let s = 0; s < 36; s++) {
+      const sx = bwRand() * w, sy = bwRand() * h;
+      bwCtx.fillStyle = 'rgba(8,7,7,0.52)';
+      bwCtx.fillRect(sx, sy, 2 + bwRand() * 6, 40 + bwRand() * 140);
+    }
+    result.stairwellBurnedWallMap = {
+      width: w, height: h, data: extractPixels(bwCtx, w, h, 12, 37402), srgb: true, repeat: true,
+    };
+
+    // 10e. Overgrown ivy & damp moss foliage texture (dense matte greens for ruined_overgrown walls/ceilings/floors)
+    const [, vfCtx] = makeCanvas(w, h);
+    const vfRand = mulberry32(37501);
+    vfCtx.fillStyle = '#253622';
+    vfCtx.fillRect(0, 0, w, h);
+    // Woody tangled stems
+    for (let st = 0; st < 44; st++) {
+      vfCtx.strokeStyle = vfRand() < 0.5 ? '#2b331d' : '#3a4224';
+      vfCtx.lineWidth = 2.5 + vfRand() * 3.5;
+      vfCtx.beginPath();
+      const x0 = vfRand() * w, y0 = vfRand() * h;
+      vfCtx.moveTo(x0, y0);
+      vfCtx.quadraticCurveTo(x0 + (vfRand() - 0.5) * 140, y0 + (vfRand() - 0.5) * 140, x0 + (vfRand() - 0.5) * 200, y0 + (vfRand() - 0.5) * 200);
+      vfCtx.stroke();
+    }
+    // Layered matte ivy leaves & moss patches
+    for (let lf = 0; lf < 520; lf++) {
+      const lx = vfRand() * w, ly = vfRand() * h;
+      const lr = 6 + vfRand() * 15;
+      const gCol = 58 + Math.floor(vfRand() * 52);
+      const rCol = 28 + Math.floor(vfRand() * 32);
+      const bCol = 22 + Math.floor(vfRand() * 24);
+      vfCtx.fillStyle = `rgb(${rCol},${gCol},${bCol})`;
+      vfCtx.beginPath();
+      vfCtx.ellipse(lx, ly, lr, lr * 0.65, vfRand() * Math.PI, 0, Math.PI * 2);
+      vfCtx.fill();
+    }
+    result.vineFoliageMap = {
+      width: w, height: h, data: extractPixels(vfCtx, w, h, 10, 37502), srgb: true, repeat: true,
+    };
+  }
+
+  // 11. High-Res (512x512) Subtle, Faded Per-Biome Parkour Hints (transparent decals, matte & grounded)
+  const buildParkourHint = (
+    seed: number,
+    style: 'atrium' | 'sluice' | 'stairwell' | 'archive'
+  ): RawTextureBuffer => {
+    const w = 512, h = 512;
+    const [, ctx] = makeCanvas(w, h);
+    const rand = mulberry32(seed);
+    ctx.clearRect(0, 0, w, h);
+
+    if (style === 'atrium') {
+      // Muted warm sand-terracotta architectural chevrons + weathered sole scuffs
+      ctx.strokeStyle = 'rgba(176, 134, 104, 0.44)';
+      ctx.lineWidth = 10;
+      for (let i = 0; i < 3; i++) {
+        const bx = 92 + i * 116;
+        ctx.beginPath();
+        ctx.moveTo(bx, 148);
+        ctx.lineTo(bx + 76, 256);
+        ctx.lineTo(bx, 364);
+        ctx.stroke();
+      }
+      // Subtle horizontal architectural datum band
+      ctx.fillStyle = 'rgba(168, 128, 98, 0.24)';
+      ctx.fillRect(28, 246, w - 56, 20);
+      // Faint rubber shoe scuff streaks
+      for (let s = 0; s < 38; s++) {
+        ctx.fillStyle = `rgba(68, 60, 52, ${0.10 + rand() * 0.14})`;
+        ctx.fillRect(36 + rand() * (w - 90), 170 + rand() * 170, 26 + rand() * 58, 3 + rand() * 5);
+      }
+    } else if (style === 'sluice') {
+      // Faded industrial ochre-grey hazard stripes + rust water streaks
+      ctx.save();
+      ctx.fillStyle = 'rgba(162, 136, 86, 0.36)';
+      for (let i = -2; i < 7; i++) {
+        ctx.beginPath();
+        const x0 = i * 86;
+        ctx.moveTo(x0, 178);
+        ctx.lineTo(x0 + 36, 178);
+        ctx.lineTo(x0 + 96, 334);
+        ctx.lineTo(x0 + 60, 334);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+      // Peeling damp rust scuffs breaking up the stripe
+      for (let s = 0; s < 45; s++) {
+        ctx.fillStyle = `rgba(92, 62, 42, ${0.14 + rand() * 0.18})`;
+        ctx.fillRect(rand() * w, 150 + rand() * 210, 6 + rand() * 16, 18 + rand() * 64);
+      }
+    } else if (style === 'stairwell') {
+      // Worn hand-scratched pale chalk directional strokes & scuffs on plaster
+      ctx.strokeStyle = 'rgba(196, 200, 188, 0.42)';
+      ctx.lineWidth = 6;
+      for (let p = 0; p < 3; p++) {
+        ctx.beginPath();
+        ctx.moveTo(64 + rand() * 10, 256 + (rand() - 0.5) * 14);
+        ctx.lineTo(420 + rand() * 10, 252 + (rand() - 0.5) * 14);
+        ctx.stroke();
+      }
+      for (let a = 0; a < 2; a++) {
+        const ax = 280 + a * 92;
+        ctx.beginPath();
+        ctx.moveTo(ax - 44, 188);
+        ctx.lineTo(ax + 24, 256);
+        ctx.lineTo(ax - 44, 324);
+        ctx.stroke();
+      }
+      for (let sc = 0; sc < 52; sc++) {
+        ctx.fillStyle = `rgba(210, 212, 200, ${0.08 + rand() * 0.15})`;
+        ctx.fillRect(42 + rand() * (w - 84), 160 + rand() * 192, 8 + rand() * 34, 3 + rand() * 6);
+      }
+    } else {
+      // Archive: quiet worn chalk dashes + light timber scuff along wood edges
+      ctx.strokeStyle = 'rgba(198, 182, 148, 0.36)';
+      ctx.lineWidth = 5;
+      for (let d = 0; d < 4; d++) {
+        const dx = 68 + d * 94;
+        ctx.beginPath();
+        ctx.moveTo(dx, 256);
+        ctx.lineTo(dx + 58, 256);
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.moveTo(390, 212);
+      ctx.lineTo(448, 256);
+      ctx.lineTo(390, 300);
+      ctx.stroke();
+    }
+
+    // Eroded weathering mask speckles so markings feel genuinely faded into the architecture
+    ctx.globalCompositeOperation = 'destination-out';
+    for (let e = 0; e < 180; e++) {
+      ctx.fillStyle = `rgba(0,0,0,${0.18 + rand() * 0.45})`;
+      ctx.beginPath();
+      ctx.arc(rand() * w, rand() * h, 4 + rand() * 18, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalCompositeOperation = 'source-over';
+
+    return {
+      width: w,
+      height: h,
+      data: extractPixels(ctx, w, h, 0, seed + 1),
+      srgb: true,
+      repeat: false,
+    };
+  };
+
+  result.parkourHintAtriumMap = buildParkourHint(88101, 'atrium');
+  result.parkourHintSluiceMap = buildParkourHint(88201, 'sluice');
+  result.parkourHintStairwellMap = buildParkourHint(88301, 'stairwell');
+  result.parkourHintArchiveMap = buildParkourHint(88401, 'archive');
+
   return result;
 }
 

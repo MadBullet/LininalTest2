@@ -24,14 +24,24 @@ export type LandmarkPartKind =
   | 'stairwell_floor'
   | 'pool_tile'
   | 'stairwell_wall'
+  | 'stairwell_fresh_wall'
+  | 'stairwell_fresh_floor'
+  | 'stairwell_raw_concrete'
+  | 'stairwell_burned_wall'
+  | 'vine_foliage'
   | 'door_37'
   | 'glass_cyan'
   | 'emissive_warm'
   | 'emissive_blue'
+  | 'emissive_red'
   | 'monolith_sphere'
   | 'prop_accent'
   | 'chalk_0'
-  | 'chalk_1';
+  | 'chalk_1'
+  | 'parkour_hint_atrium'
+  | 'parkour_hint_sluice'
+  | 'parkour_hint_stairwell'
+  | 'parkour_hint_archive';
 
 export interface LandmarkPart {
   kind: LandmarkPartKind;
@@ -46,6 +56,54 @@ export interface LandmarkPart {
   rotZ?: number;
   /** Optional RGB hex tint (used by prop_accent / concrete / emissive) */
   color?: number;
+}
+
+export type PortalDoorDestinationKind =
+  | 'stairwell_portal'
+  | 'recursion_self'
+  | 'wakeup_return'
+  | 'biome_transition';
+
+export interface PortalDoorAnchor {
+  id: string;
+  /** Center of door threshold on the floor (y = floor level) */
+  x: number;
+  y: number;
+  z: number;
+  /** Unit normal pointing OUT into the corridor toward the player */
+  normalX: number;
+  normalZ: number;
+  kind: PortalDoorDestinationKind;
+  /** Optional target biome when kind === 'biome_transition' */
+  targetTheme?: WorldBiomeTheme;
+  /** Optional deterministic world coordinates inside the same realm for stairwell_portal */
+  destX?: number;
+  destY?: number;
+  destZ?: number;
+  destYaw?: number;
+  labelRu?: string;
+}
+
+export interface ElevatorAnchor {
+  id: string;
+  /** Center of elevator cabin interior floor */
+  x: number;
+  y: number;
+  z: number;
+  /** Direction the elevator doors face (pointing out into the hall) */
+  facingX: number;
+  facingZ: number;
+}
+
+export interface BiomeTransitionAnchor {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  targetTheme: WorldBiomeTheme;
+  style: 'portal_door' | 'drain_tunnel' | 'skylight_shaft' | 'archive_arch';
+  labelRu: string;
 }
 
 export interface LandmarkAnchor {

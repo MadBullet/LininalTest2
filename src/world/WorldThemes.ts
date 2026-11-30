@@ -159,6 +159,223 @@ export function isValidWorldTheme(value: unknown): value is WorldBiomeTheme {
   return value === 'archive' || value === 'atrium' || value === 'sluice' || value === 'stairwell';
 }
 
+// =============================================================================
+// 4 Distinct States of Stairwell #37 (switched via the working elevator!)
+// =============================================================================
+export type StairwellVariant =
+  | 'ruined_overgrown'
+  | 'fresh_renovated'
+  | 'unfinished_concrete'
+  | 'burned_emergency';
+
+export const STAIRWELL_VARIANTS: readonly StairwellVariant[] = [
+  'ruined_overgrown',
+  'fresh_renovated',
+  'unfinished_concrete',
+  'burned_emergency',
+];
+
+export interface StairwellVariantMeta {
+  id: StairwellVariant;
+  titleRu: string;
+  shortLabelRu: string;
+  fogNearHex: string;
+  fogHorizonHex: string;
+  fogAbyssHex: string;
+  skyTopHex: string;
+  fogDensity: number;
+  hemiSkyHex: string;
+  hemiGroundHex: string;
+  hemiIntensity: number;
+  zenithHex: string;
+  zenithIntensity: number;
+  lampColor: string;
+  lampIntensityScale: number;
+  exposure: number;
+}
+
+export const STAIRWELL_VARIANT_META: Record<StairwellVariant, StairwellVariantMeta> = {
+  ruined_overgrown: {
+    id: 'ruined_overgrown',
+    titleRu: 'ПОДЪЕЗД №37 · ЗАРОСШИЙ',
+    shortLabelRu: 'Старый полуразрушенный и заросший',
+    fogNearHex: '#0d1412',
+    fogHorizonHex: '#09100e',
+    fogAbyssHex: '#030605',
+    skyTopHex: '#091110',
+    fogDensity: 0.0205,
+    hemiSkyHex: '#506b60',
+    hemiGroundHex: '#243025',
+    hemiIntensity: 0.34,
+    zenithHex: '#6b8c7c',
+    zenithIntensity: 0.24,
+    lampColor: '#d9b060',
+    lampIntensityScale: 1.0,
+    exposure: 0.93,
+  },
+  fresh_renovated: {
+    id: 'fresh_renovated',
+    titleRu: 'ПОДЪЕЗД №37 · СВЕЖИЙ РЕМОНТ',
+    shortLabelRu: 'Новый со свежим ремонтом',
+    fogNearHex: '#282c30',
+    fogHorizonHex: '#1f2327',
+    fogAbyssHex: '#0d1013',
+    skyTopHex: '#24292e',
+    fogDensity: 0.017,
+    hemiSkyHex: '#d5dde4',
+    hemiGroundHex: '#63686c',
+    hemiIntensity: 0.58,
+    zenithHex: '#e6eff6',
+    zenithIntensity: 0.48,
+    lampColor: '#dceaf6',
+    lampIntensityScale: 1.12,
+    exposure: 0.99,
+  },
+  unfinished_concrete: {
+    id: 'unfinished_concrete',
+    titleRu: 'ПОДЪЕЗД №37 · НЕДОСТРОЙ',
+    shortLabelRu: 'Сырой бетонный недострой',
+    fogNearHex: '#171c22',
+    fogHorizonHex: '#10151b',
+    fogAbyssHex: '#05080b',
+    skyTopHex: '#131921',
+    fogDensity: 0.0195,
+    hemiSkyHex: '#7e90a2',
+    hemiGroundHex: '#35393d',
+    hemiIntensity: 0.44,
+    zenithHex: '#9ab0c4',
+    zenithIntensity: 0.36,
+    lampColor: '#f0d89e',
+    lampIntensityScale: 1.05,
+    exposure: 0.95,
+  },
+  burned_emergency: {
+    id: 'burned_emergency',
+    titleRu: 'ПОДЪЕЗД №37 · АВАРИЙНЫЙ',
+    shortLabelRu: 'Выгоревший аварийный',
+    fogNearHex: '#140c0b',
+    fogHorizonHex: '#0d0707',
+    fogAbyssHex: '#040202',
+    skyTopHex: '#100808',
+    fogDensity: 0.0235,
+    hemiSkyHex: '#593330',
+    hemiGroundHex: '#1f1414',
+    hemiIntensity: 0.25,
+    zenithHex: '#7d3a34',
+    zenithIntensity: 0.16,
+    lampColor: '#d94c3a',
+    lampIntensityScale: 1.15,
+    exposure: 0.90,
+  },
+};
+
+export function isValidStairwellVariant(value: unknown): value is StairwellVariant {
+  return (
+    value === 'ruined_overgrown' ||
+    value === 'fresh_renovated' ||
+    value === 'unfinished_concrete' ||
+    value === 'burned_emergency'
+  );
+}
+
+export function pickStairwellVariantForSeed(seed: number): StairwellVariant {
+  const s = Math.abs(Math.floor(seed)) >>> 0;
+  const hashed = Math.imul(s ^ 0x517cc1b7, 0x27d4eb2d) >>> 0;
+  return STAIRWELL_VARIANTS[hashed % STAIRWELL_VARIANTS.length];
+}
+
+export function getStairwellVariantMeta(variant: StairwellVariant): StairwellVariantMeta {
+  return STAIRWELL_VARIANT_META[variant] ?? STAIRWELL_VARIANT_META.ruined_overgrown;
+}
+
+/**
+ * Resolves the effective palette taking into account Stairwell #37's active state variant.
+ */
+export function getEffectiveWorldThemePalette(
+  theme: WorldBiomeTheme,
+  stairwellVariant: StairwellVariant = 'ruined_overgrown'
+): WorldThemePalette {
+  const base = getWorldThemePalette(theme);
+  if (theme !== 'stairwell') return base;
+  const v = getStairwellVariantMeta(stairwellVariant);
+  return {
+    ...base,
+    titleRu: v.titleRu,
+    fogNearHex: v.fogNearHex,
+    fogHorizonHex: v.fogHorizonHex,
+    fogAbyssHex: v.fogAbyssHex,
+    skyTopHex: v.skyTopHex,
+    fogDensity: v.fogDensity,
+    hemiSkyHex: v.hemiSkyHex,
+    hemiGroundHex: v.hemiGroundHex,
+    hemiIntensity: v.hemiIntensity,
+    zenithHex: v.zenithHex,
+    zenithIntensity: v.zenithIntensity,
+    lampColor: v.lampColor,
+    lampIntensityScale: v.lampIntensityScale,
+    exposure: v.exposure,
+  };
+}
+
+// =============================================================================
+// Per-Biome Subzone Names (so non-archive biomes never display "УЗКИЕ КАТАЛОГИ"!)
+// =============================================================================
+export type BiomeSubzoneKind =
+  // Atrium subzones
+  | 'atrium_entry'
+  | 'atrium_pools'
+  | 'atrium_skybridges'
+  | 'atrium_waterfall'
+  | 'atrium_amphitheater'
+  | 'atrium_colonnade'
+  | 'atrium_fragments'
+  | 'atrium_parkour_chasm'
+  // Sluice subzones
+  | 'sluice_entry'
+  | 'sluice_canyon'
+  | 'sluice_pumping_hall'
+  | 'sluice_pipe_trestle'
+  | 'sluice_gate_lock'
+  | 'sluice_reservoir'
+  | 'sluice_spillway'
+  | 'sluice_monolith'
+  // Stairwell subzones
+  | 'stairwell_entry'
+  | 'stairwell_shaft'
+  | 'stairwell_corridor'
+  | 'stairwell_elevator_hall'
+  | 'stairwell_collapsed_flight'
+  | 'stairwell_branch_vestibule'
+  | 'stairwell_overpass';
+
+export const BIOME_SUBZONE_NAMES_RU: Record<BiomeSubzoneKind, string> = {
+  atrium_entry: 'Входная галерея',
+  atrium_pools: 'Чаши бассейнов',
+  atrium_skybridges: 'Высотные переходы',
+  atrium_waterfall: 'Каскад водопадов',
+  atrium_amphitheater: 'Бетонный амфитеатр',
+  atrium_colonnade: 'Колоннада света',
+  atrium_fragments: 'Осколки тишины',
+  atrium_parkour_chasm: 'Обрыв перебежек',
+
+  sluice_entry: 'Входной затвор',
+  sluice_canyon: 'Затопленный каньон',
+  sluice_pumping_hall: 'Насосная камера',
+  sluice_pipe_trestle: 'Трубные эстакады',
+  sluice_gate_lock: 'Шлюзовые ворота',
+  sluice_reservoir: 'Глубокий резервуар',
+  sluice_spillway: 'Переливной водослив',
+  sluice_monolith: 'Зал Чёрной Сферы',
+
+  stairwell_entry: 'Лестничная площадка №37',
+  stairwell_shaft: 'Лестничный пролёт',
+  stairwell_corridor: 'Коридор квартир №37',
+  stairwell_elevator_hall: 'Лифтовой холл',
+  stairwell_collapsed_flight: 'Обрушенный марш',
+  stairwell_branch_vestibule: 'Боковой тамбур',
+  stairwell_overpass: 'Межэтажный переход',
+};
+
 /** Deterministic theme selection for a dream seed (Variant B: any layer can be the starting realm).
  * Legacy test seed 1337 keeps 'archive' for deterministic compatibility. */
 export function pickThemeForSeed(seed: number): WorldBiomeTheme {

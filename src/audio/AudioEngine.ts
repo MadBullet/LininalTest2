@@ -75,6 +75,10 @@ export class AudioEngine {
   // Ambient & real-recorded tension/lamp loop nodes (ZERO WebAudio oscillators!)
   private ambientBus: GainNode | null = null;
   private ambientSampleSource: AudioBufferSourceNode | null = null;
+  private wakeupRoomBus: GainNode | null = null;
+  private wakeupRoomSource: AudioBufferSourceNode | null = null;
+  private wakeupRoomMixGain = 0.0;
+  private worldAmbientMixGain = 1.0;
   private desolationAmbientBus: GainNode | null = null;
   private desolationAmbientSource: AudioBufferSourceNode | null = null;
   private dreadLoopGain: GainNode | null = null;
@@ -200,11 +204,113 @@ export class AudioEngine {
   }
 
   public setWakeupRoomAudio(active: boolean): void {
-    if (this.wakeupRoomAudio === active) return;
     this.wakeupRoomAudio = active;
-    if (this.initialized) {
-      this.applyActiveAmbient();
+    this.setWakeupAudioMix(active ? 1.0 : 0.0, active ? 0.0 : 1.0);
+  }
+
+  /**
+   * Continuous physical acoustic isolation between the attached Soviet Wakeup Room
+   * and the live world beyond its doorway!
+   * When the bedroom door is closed, `worldGain = 0` so ZERO outside ambience/waterfalls/lamps bleed in.
+   */
+  public setWakeupAudioMix(roomGain: number, worldGain: number): void {
+    const r = Math.max(0, Math.min(1, roomGain));
+    const w = Math.max(0, Math.min(1, worldGain));
+    this.wakeupRoomMixGain = r;
+    this.worldAmbientMixGain = w;
+    this.wakeupRoomAudio = r > 0.5 && w < 0.08;
+    if (this.ctx && this.wakeupRoomBus) {
+      const now = this.ctx.currentTime;
+      this.wakeupRoomBus.gain.setTargetAtTime(r * 0.44, now, 0.09);
+      if (w < 0.02) {
+        if (this.ambientBus) this.ambientBus.gain.setTargetAtTime(0.0, now, 0.06);
+        if (this.desolationAmbientBus) this.desolationAmbientBus.gain.setTargetAtTime(0.0, now, 0.06);
+        if (this.waterfallBusGain) this.waterfallBusGain.gain.setTargetAtTime(0.0, now, 0.06);
+        if (this.lampHumGain) this.lampHumGain.gain.setTargetAtTime(0.0, now, 0.06);
+      }
     }
+  }
+
+  public playDoorClose(): void {
+    if (!this.ctx || !this.dryBus) return;
+    const now = this.ctx.currentTime;
+    // Short heavy wooden latch thud
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(118, now);
+    osc.frequency.exponentialRampToValueAtTime(42, now + 0.14);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.28, now + 0.014);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.17);
+    osc.connect(g);
+    g.connect(this.dryBus);
+    osc.start(now);
+    osc.stop(now + 0.18);
+  }
+
+  public playElevatorBell(): void {
+    if (!this.ctx || !this.dryBus) return;
+    const now = this.ctx.currentTime;
+    // Classic Soviet panel-block metallic chime (2 soft partials)
+    [880, 1320].forEach((freq, i) => {
+      if (!this.ctx || !this.dryBus) return;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + i * 0.04);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now + i * 0.04);
+      g.gain.linearRampToValueAtTime(i === 0 ? 0.16 : 0.09, now + i * 0.04 + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.95);
+      osc.connect(g);
+      g.connect(this.dryBus);
+      osc.start(now + i * 0.04);
+      osc.stop(now + 1.0);
+    });
+  }
+
+  public playElevatorRideHum(durationSec = 2.75): void {
+    if (!this.ctx || !this.dryBus) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(44, now);
+    osc.frequency.linearRampToValueAtTime(62, now + 0.45);
+    osc.frequency.setValueAtTime(62, now + Math.max(0.6, durationSec - 0.55));
+    osc.frequency.linearRampToValueAtTime(38, now + durationSec);
+
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 180;
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.18, now + 0.35);
+    g.gain.setValueAtTime(0.16, now + Math.max(0.5, durationSec - 0.45));
+    g.gain.exponentialRampToValueAtTime(0.0001, now + durationSec);
+
+    osc.connect(lp);
+    lp.connect(g);
+    g.connect(this.dryBus);
+    osc.start(now);
+    osc.stop(now + durationSec + 0.04);
+  }
+
+  public playPortalStepWhoosh(): void {
+    if (!this.ctx || !this.dryBus) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(160, now);
+    osc.frequency.exponentialRampToValueAtTime(52, now + 0.42);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.22, now + 0.05);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.46);
+    osc.connect(g);
+    g.connect(this.dryBus);
+    osc.start(now);
+    osc.stop(now + 0.48);
   }
 
   public playDoorCreak(): void {
@@ -332,8 +438,12 @@ export class AudioEngine {
     convolver.connect(master);
 
     this.ambientBus = ctx.createGain();
-    this.ambientBus.gain.value = 0.42;
+    this.ambientBus.gain.value = 0.42 * this.worldAmbientMixGain;
     this.ambientBus.connect(master);
+
+    this.wakeupRoomBus = ctx.createGain();
+    this.wakeupRoomBus.gain.value = 0.44 * this.wakeupRoomMixGain;
+    this.wakeupRoomBus.connect(master);
 
     this.desolationAmbientBus = ctx.createGain();
     this.desolationAmbientBus.gain.value = 0.0;
@@ -554,16 +664,24 @@ export class AudioEngine {
       this.ambientSampleSource = null;
     }
 
-    let file: string | undefined;
-    if (this.wakeupRoomAudio) {
-      file = 'audio/amb_house_room.ogg';
-    } else {
-      const activeCatId = this.getAmbientCategoryForTheme(this.activeWorldTheme);
-      const sel = this.selections[activeCatId];
-      const cat = SOUND_CATALOG.find((c) => c.id === activeCatId) ?? SOUND_CATALOG.find((c) => c.id === 'ambient');
-      const variant = cat?.variants.find((v) => v.id === sel) ?? cat?.variants[0];
-      file = variant?.files[0];
+    // Always keep the bedroom ambient loop ready on its own isolated bus (scaled by wakeupRoomMixGain)
+    if (this.wakeupRoomBus && !this.wakeupRoomSource) {
+      const roomBuf = this.buffers.get('audio/amb_house_room.ogg');
+      if (roomBuf) {
+        const rSrc = this.ctx.createBufferSource();
+        rSrc.buffer = roomBuf;
+        rSrc.loop = true;
+        rSrc.connect(this.wakeupRoomBus);
+        rSrc.start(0);
+        this.wakeupRoomSource = rSrc;
+      }
     }
+
+    const activeCatId = this.getAmbientCategoryForTheme(this.activeWorldTheme);
+    const sel = this.selections[activeCatId];
+    const cat = SOUND_CATALOG.find((c) => c.id === activeCatId) ?? SOUND_CATALOG.find((c) => c.id === 'ambient');
+    const variant = cat?.variants.find((v) => v.id === sel) ?? cat?.variants[0];
+    const file = variant?.files[0];
     const buf = file ? this.buffers.get(file) : undefined;
     if (buf) {
       const src = this.ctx.createBufferSource();
@@ -1247,14 +1365,18 @@ export class AudioEngine {
     const now = this.ctx.currentTime;
     const db = Math.max(0, Math.min(1, desolationBlend));
 
+    const worldMix = this.worldAmbientMixGain;
     if (!this.previewLoopId) {
       if (this.ambientBus) {
-        const targetAmb = now < this.duckUntilTime ? 0.03 : 0.42 * (1.0 - db * 0.92);
-        this.ambientBus.gain.setTargetAtTime(targetAmb, now, 0.18);
+        const targetAmb = (now < this.duckUntilTime ? 0.03 : 0.42 * (1.0 - db * 0.92)) * worldMix;
+        this.ambientBus.gain.setTargetAtTime(targetAmb, now, 0.14);
       }
       if (this.desolationAmbientBus) {
-        const targetDesol = now < this.duckUntilTime ? 0.02 : 0.45 * db;
-        this.desolationAmbientBus.gain.setTargetAtTime(targetDesol, now, 0.18);
+        const targetDesol = (now < this.duckUntilTime ? 0.02 : 0.45 * db) * worldMix;
+        this.desolationAmbientBus.gain.setTargetAtTime(targetDesol, now, 0.14);
+      }
+      if (this.wakeupRoomBus) {
+        this.wakeupRoomBus.gain.setTargetAtTime(this.wakeupRoomMixGain * 0.44, now, 0.12);
       }
     }
 
@@ -1297,7 +1419,7 @@ export class AudioEngine {
         this.refreshLampHumSource();
       }
       const proximity = Math.max(0, 1 - nearestLampDist / 6.5);
-      this.lampHumGain.gain.setTargetAtTime(proximity * proximity * 0.045, now, 0.12);
+      this.lampHumGain.gain.setTargetAtTime(proximity * proximity * 0.045 * worldMix, now, 0.12);
     }
 
     if (this.windBusGain) {
@@ -1598,7 +1720,7 @@ export class AudioEngine {
   /** Sets continuous waterfall ambient rumble based on proximity (0 = silent, 1 = right beside falls). */
   public setWaterfallProximity(proximity01: number): void {
     if (!this.ctx || !this.waterfallBusGain) return;
-    const target = Math.max(0, Math.min(1, proximity01)) * 0.28;
+    const target = Math.max(0, Math.min(1, proximity01)) * 0.28 * this.worldAmbientMixGain;
     this.waterfallBusGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.14);
   }
 

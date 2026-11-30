@@ -27,3 +27,4 @@ import './multithreading.test';
 import './performance-optimizations.test';
 import './v12-locations-recursion-water.test';
 import './v13-overhaul.test';
+import './v14-overhaul.test';

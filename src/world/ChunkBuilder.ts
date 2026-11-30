@@ -1,11 +1,14 @@
 import { fbm2D, hash3i } from '../utils/noise';
 import type { SurfaceMaterial } from '../audio/AudioEngine';
 export type { SurfaceMaterial };
-import type { WorldBiomeTheme } from './WorldThemes';
+import type { StairwellVariant, WorldBiomeTheme } from './WorldThemes';
 import {
   generateChunkLandmarks,
+  type BiomeTransitionAnchor,
+  type ElevatorAnchor,
   type LandmarkAnchor,
   type LandmarkPart,
+  type PortalDoorAnchor,
   type WaterVolume,
 } from './GigastructureLandmarks';
 import { buildDedicatedBiomeChunk } from './BiomeGenerators';
@@ -55,6 +58,8 @@ export interface LampInstance {
   unstable: boolean;
   phase: number;
   coldConcrete?: boolean;
+  /** 'desk' renders the 3D brass/emerald desk lamp mesh; 'none' is a pure mounted/architectural light source (never floats!). */
+  fixture?: 'desk' | 'none';
 }
 
 export interface PlaqueInstance {
@@ -163,6 +168,9 @@ export interface ChunkData {
   landmarkParts: LandmarkPart[];
   waterVolumes: WaterVolume[];
   landmarkAnchors: LandmarkAnchor[];
+  portalDoors: PortalDoorAnchor[];
+  elevators: ElevatorAnchor[];
+  biomeTransitions: BiomeTransitionAnchor[];
 }
 
 export interface ChunkBuildParams {
@@ -172,6 +180,7 @@ export interface ChunkBuildParams {
   isAlternateAbyssRealm: boolean;
   plaqueVariantCount: number;
   worldTheme?: WorldBiomeTheme;
+  stairwellVariant?: StairwellVariant;
 }
 
 const PLAQUE_INSCRIPTIONS = PLAQUE_LORE_ENTRIES;
@@ -1058,6 +1067,7 @@ function appendArchitectureCell(
         const ly = base + deck.y + 2.1;
         const lx = wx + dx * (half + 0.18);
         const lz = wz + dz * (half + 0.18);
+        // Wall-mounted sconce light (fixture: 'none' so no green desk lamp floats in mid-air!)
         chunk.lamps.push({
           x: lx,
           y: ly,
@@ -1066,6 +1076,7 @@ function appendArchitectureCell(
           unstable: false,
           phase: rand(5519) * 20,
           coldConcrete: concrete,
+          fixture: 'none',
         });
         chunk.bridgeSupports.push({
           x: wx + dx * (half + 0.08),
@@ -1074,6 +1085,16 @@ function appendArchitectureCell(
           sx: dx ? 0.35 : 0.18,
           sy: 0.14,
           sz: dz ? 0.35 : 0.18,
+        });
+        chunk.landmarkParts.push({
+          kind: 'emissive_warm',
+          x: wx + dx * (half + 0.14),
+          y: ly + 0.04,
+          z: wz + dz * (half + 0.14),
+          sx: 0.16,
+          sy: 0.14,
+          sz: 0.16,
+          color: concrete ? 0xd2e4ef : 0xf0c988,
         });
         break;
       }
@@ -1139,6 +1160,9 @@ export function buildChunkData(cx: number, cz: number, tier: number, params: Chu
     landmarkParts: [],
     waterVolumes: [],
     landmarkAnchors: [],
+    portalDoors: [],
+    elevators: [],
+    biomeTransitions: [],
   };
 
   if (cx === 0 && cz === 0 && tier === 0 && !params.isAlternateAbyssRealm) {
@@ -1163,8 +1187,16 @@ export function buildChunkData(cx: number, cz: number, tier: number, params: Chu
 
   if (theme !== 'archive') {
     // v1.3: Mega-Atrium, Flooded Sluices & Stairwell #37 each use 100% bespoke non-bookshelf
-    // architectural generators with dedicated biome spawns and full collider coverage!
-    buildDedicatedBiomeChunk(chunk, theme, cx, cz, tier, params.worldSeed);
+    // architectural generators with dedicated biome spawns, mandatory parkour, and full colliders!
+    buildDedicatedBiomeChunk(
+      chunk,
+      theme,
+      cx,
+      cz,
+      tier,
+      params.worldSeed,
+      params.stairwellVariant ?? 'ruined_overgrown'
+    );
   } else {
     for (let lx = 0; lx < CHUNK_CELLS; lx++) {
       for (let lz = 0; lz < CHUNK_CELLS; lz++) {
@@ -1172,6 +1204,99 @@ export function buildChunkData(cx: number, cz: number, tier: number, params: Chu
         const gz = startGZ + lz;
         appendArchitectureCell(chunk, gx, gz, tier, params);
       }
+    }
+
+    // Subtle archive parkour wall-markers & hidden cross-biome transitions deep inside Archive
+    if (params.worldSeed !== 1337 && Math.abs(cx) + Math.abs(cz) >= 3) {
+      const hTr = hash3i(cx, tier, cz, params.worldSeed + 9377);
+      const midX = (cx + 0.5) * CHUNK_CELLS * GRID_PITCH;
+      const midZ = (cz + 0.5) * CHUNK_CELLS * GRID_PITCH;
+      const base = tier * TIER_STRIDE;
+
+      // Subtle faded chalk parkour hint on one tall shelf wall when a gap sits nearby
+      if (hTr > 0.72 && chunk.shelfBoxes.length > 0) {
+        const sb = chunk.shelfBoxes[Math.floor(hTr * 1000) % chunk.shelfBoxes.length];
+        if (sb && !sb.slab && sb.sy >= 3.2) {
+          chunk.landmarkParts.push({
+            kind: 'parkour_hint_archive',
+            x: sb.x + sb.sx * 0.5 + 0.025,
+            y: sb.topY - 1.25,
+            z: sb.z,
+            sx: 0.02,
+            sy: 1.15,
+            sz: Math.min(2.2, sb.sz * 0.85),
+          });
+        }
+      }
+
+      // Rare hidden real-time cross-biome gateways tucked away in deeper archive chunks (~6% of chunks)
+      if (hTr > 0.94 && chunk.colliders.length > 0) {
+        const floorCol = chunk.colliders.find(
+          (c) => !c.railing && c.maxX - c.minX >= 1.6 && c.maxZ - c.minZ >= 1.6 && c.topY >= base - 2 && c.topY <= base + 14
+        );
+        if (floorCol) {
+          const tx = (floorCol.minX + floorCol.maxX) * 0.5;
+          const ty = floorCol.topY;
+          const tz = (floorCol.minZ + floorCol.maxZ) * 0.5;
+          const pick = Math.abs(cx * 7 + cz * 13 + tier) % 3;
+          if (pick === 0) {
+            // Strange misplaced Apartment Door #37 embedded in the Archive -> Stairwell #37!
+            chunk.landmarkParts.push(
+              { kind: 'stairwell_wall', x: tx, y: ty + 1.45, z: tz - 0.16, sx: 2.1, sy: 2.9, sz: 0.24 },
+              { kind: 'door_37', x: tx, y: ty + 1.25, z: tz, sx: 1.32, sy: 2.50, sz: 0.14 }
+            );
+            chunk.portalDoors.push({
+              id: `arch_door37_${cx}_${cz}_${tier}`,
+              x: tx,
+              y: ty,
+              z: tz + 0.08,
+              normalX: 0,
+              normalZ: 1,
+              kind: 'biome_transition',
+              targetTheme: 'stairwell',
+              labelRu: 'Дверь №37 (в Подъезд)',
+            });
+          } else if (pick === 1) {
+            // Pale luminous brutalist threshold arch -> Bright Mega-Atrium!
+            chunk.landmarkParts.push(
+              { kind: 'atrium_concrete', x: tx - 1.1, y: ty + 1.5, z: tz, sx: 0.45, sy: 3.0, sz: 0.65 },
+              { kind: 'atrium_concrete', x: tx + 1.1, y: ty + 1.5, z: tz, sx: 0.45, sy: 3.0, sz: 0.65 },
+              { kind: 'atrium_concrete', x: tx, y: ty + 2.95, z: tz, sx: 2.65, sy: 0.42, sz: 0.65 },
+              { kind: 'emissive_warm', x: tx, y: ty + 2.68, z: tz, sx: 1.75, sy: 0.08, sz: 0.20, color: 0xf4e4c2 }
+            );
+            chunk.biomeTransitions.push({
+              id: `arch_to_atrium_${cx}_${cz}_${tier}`,
+              x: tx,
+              y: ty + 1.1,
+              z: tz,
+              radius: 1.35,
+              targetTheme: 'atrium',
+              style: 'skylight_shaft',
+              labelRu: 'Светлая галерея Атриума',
+            });
+          } else {
+            // Damp concrete culvert hatch with dark seepage -> Flooded Sluices!
+            chunk.landmarkParts.push(
+              { kind: 'sluice_concrete', x: tx - 1.15, y: ty + 1.35, z: tz, sx: 0.48, sy: 2.7, sz: 0.72 },
+              { kind: 'sluice_concrete', x: tx + 1.15, y: ty + 1.35, z: tz, sx: 0.48, sy: 2.7, sz: 0.72 },
+              { kind: 'sluice_concrete', x: tx, y: ty + 2.65, z: tz, sx: 2.75, sy: 0.45, sz: 0.72 },
+              { kind: 'emissive_blue', x: tx, y: ty + 2.38, z: tz, sx: 1.80, sy: 0.08, sz: 0.18, color: 0x7da4be }
+            );
+            chunk.biomeTransitions.push({
+              id: `arch_to_sluice_${cx}_${cz}_${tier}`,
+              x: tx,
+              y: ty + 1.1,
+              z: tz,
+              radius: 1.35,
+              targetTheme: 'sluice',
+              style: 'drain_tunnel',
+              labelRu: 'Дренажный шлюз',
+            });
+          }
+        }
+      }
+      void midX;
+      void midZ;
     }
 
     // Prevent sand streams (and their paired floor sand drifts) intersecting shelf bodies (Screen 6 fix)

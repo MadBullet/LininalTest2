@@ -238,20 +238,22 @@ test('v1.3 Point 10: Soviet Wakeup Room bed animation, colliders, pencil-drawn w
   assert.equal(finished, true, 'completes bed sit-up & stand-up animation cleanly');
   assert.equal(room.isWakeupAnimationPlaying(), false);
 
-  // Pencil-drawn window secret triggers once and reveals secret drawing
+  // Pencil-drawn window secret triggers eerie drawing + respects short cooldown before next variant
   assert.equal(room.isWindowSecretRevealed(), false);
-  assert.equal(room.triggerWindowSecret(), true, 'activates creepy pencil window secret');
+  const firstSecret = room.triggerWindowSecret();
+  assert.equal(firstSecret.triggered, true, 'activates creepy pencil window secret');
+  assert.ok(firstSecret.spec && firstSecret.spec.captionRu.length > 0, 'returns secret variation metadata');
   assert.equal(room.isWindowSecretRevealed(), true);
-  assert.equal(room.triggerWindowSecret(), false, 'secret triggers once per stay');
+  assert.equal(room.triggerWindowSecret().triggered, false, 'respects cooldown between presses');
 
-  // Opening the single bedroom exit door transitions into a random world layer
+  // Opening the single bedroom exit door swings open physically so player walks into the live world
   assert.equal(room.beginOpenExitDoor(), true);
   let exited = false;
   for (let i = 0; i < 35; i++) {
     const step = room.update(0.03, 3 + i * 0.03);
     if (step.exitTransitionReady) exited = true;
   }
-  assert.equal(exited, true, 'opening exit door completes transition into a random dream realm');
+  assert.equal(exited, true, 'opening exit door physically clears the doorway into the live world');
   room.exit();
   assert.equal(room.isActive(), false);
   room.dispose();

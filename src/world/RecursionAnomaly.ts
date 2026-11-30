@@ -88,6 +88,7 @@ export class RecursionAnomalyController {
   // Local self-silhouette avatar placed strictly on Layer 2 (invisible to main camera, visible to portalCamera!)
   private selfAvatar: RemoteCharacterAvatar | null = null;
   private selfAvatarSkin: CharacterArchetypeId = 'archivist';
+  private selfShadowBlob: THREE.Mesh | null = null;
 
   private readonly scratchVec = new THREE.Vector3();
   private readonly scratchDir = new THREE.Vector3();
@@ -135,35 +136,44 @@ export class RecursionAnomalyController {
           float r = length(p);
           if (r > 1.0) discard;
 
-          // Ultra-soft Gaussian falloff so there is NEVER a hard circle or visible grey rim!
-          float softMask = exp(-r * r * mix(4.6, 2.35, uDepth)) * (1.0 - smoothstep(0.72, 1.0, r));
+          // Ultra-soft Gaussian falloff grounded cleanly toward the floor (zero hard circle rim!)
+          float floorGround = smoothstep(-0.98, -0.35, p.y);
+          float softMask = exp(-r * r * mix(4.2, 2.05, uDepth)) * (1.0 - smoothstep(0.76, 1.0, r)) * (0.65 + 0.35 * floorGround);
           float ang = atan(p.y, p.x);
 
-          // Delicate transparent air-heat refraction waves (subtle shimmer before entry)
-          float wave1 = sin(r * 16.0 - uTime * 2.4 + sin(ang * 3.0 + uTime * 0.7));
-          float wave2 = cos(r * 24.0 + uTime * 1.9 - ang * 2.0);
+          // Subtle realistic air-heat refraction + delicate optical dispersion near core rim
+          float wave1 = sin(r * 14.0 - uTime * 2.1 + sin(ang * 3.0 + uTime * 0.6));
+          float wave2 = cos(r * 21.0 + uTime * 1.7 - ang * 2.0);
           float shimmer = 0.5 + 0.5 * (wave1 * 0.6 + wave2 * 0.4);
-          vec2 distort = normalize(p + vec2(0.0001)) * (wave1 * 0.018 * (1.0 - r));
+          vec2 radial = normalize(p + vec2(0.0001));
+          vec2 distort = radial * (wave1 * 0.012 * (1.0 - r));
 
-          // Recursive Droste zoom inside the core as player steps deeper
-          float zoom = mix(1.0, 0.72, uDepth);
-          vec2 pUv = clamp((vUv - 0.5) * zoom + 0.5 + distort, vec2(0.01), vec2(0.99));
+          // Grounded centered perspective zoom inside the shrinking point
+          float zoom = mix(0.96, 0.78, uDepth);
+          vec2 centeredUv = vec2((vUv.x - 0.5) * zoom + 0.5, (vUv.y - 0.44) * zoom + 0.44);
+          vec2 pUv = clamp(centeredUv + distort, vec2(0.01), vec2(0.99));
 
-          vec3 col = vec3(0.42, 0.48, 0.54) * (0.28 + 0.22 * shimmer);
+          vec3 col = vec3(0.36, 0.41, 0.46) * (0.24 + 0.18 * shimmer);
           if (uHasPortal > 0.5) {
-            vec3 outerView = texture2D(tPortal, pUv).rgb;
-            // Subtle recursive self-echo deeper inside the center
-            vec2 echoUv = clamp((vUv - 0.5) * 1.85 + 0.5 + distort * 1.4, vec2(0.01), vec2(0.99));
+            // Subtle optical chromatic fringe near edges for realistic lens refraction
+            vec2 caOff = radial * (0.0038 * r * (0.4 + 0.6 * uDepth));
+            vec3 outerView = vec3(
+              texture2D(tPortal, clamp(pUv + caOff, vec2(0.01), vec2(0.99))).r,
+              texture2D(tPortal, pUv).g,
+              texture2D(tPortal, clamp(pUv - caOff, vec2(0.01), vec2(0.99))).b
+            );
+            // Subtle deeper recursive echo anchored toward floor center
+            vec2 echoUv = clamp((centeredUv - vec2(0.5, 0.42)) * 1.65 + vec2(0.5, 0.42) + distort * 1.2, vec2(0.01), vec2(0.99));
             vec3 echoView = texture2D(tPortal, echoUv).rgb;
-            float echoMask = exp(-r * r * 7.5) * uDepth * 0.55;
-            col = mix(outerView, echoView * 1.04, echoMask);
+            float echoMask = exp(-r * r * 9.0) * uDepth * 0.36;
+            col = mix(outerView, echoView, echoMask);
+            // Gentle atmospheric depth darkening around periphery so the portal blends realistically with the room
+            col *= mix(0.86, 1.0, exp(-r * r * 1.35));
           }
 
-          // At idle (uDepth = 0): whisper-quiet transparent air shimmer (alpha <= 0.13)
-          // Inside (uDepth -> 1): smoothly reveals the enlarged external self-view right in the shrinking center!
-          float idleAlpha = softMask * (0.04 + 0.09 * shimmer);
-          float engagedAlpha = softMask * mix(0.16, 0.90, smoothstep(0.02, 0.65, uDepth));
-          float alpha = mix(idleAlpha, engagedAlpha, smoothstep(0.0, 0.22, uDepth)) * (1.0 - uCollapse);
+          float idleAlpha = softMask * (0.035 + 0.085 * shimmer);
+          float engagedAlpha = softMask * mix(0.18, 0.94, smoothstep(0.02, 0.58, uDepth));
+          float alpha = mix(idleAlpha, engagedAlpha, smoothstep(0.0, 0.20, uDepth)) * (1.0 - uCollapse);
           if (alpha < 0.005) discard;
           gl_FragColor = vec4(col, alpha);
         }
@@ -206,7 +216,8 @@ export class RecursionAnomalyController {
 
   private ensurePortalRT(): THREE.WebGLRenderTarget {
     if (!this.portalRT) {
-      this.portalRT = new THREE.WebGLRenderTarget(256, 256, {
+      // High-clarity 512×512 30Hz RTT (only active within 11m — zero cost elsewhere!)
+      this.portalRT = new THREE.WebGLRenderTarget(512, 512, {
         minFilter: THREE.LinearFilter,
         magFilter: THREE.LinearFilter,
         depthBuffer: true,
@@ -215,6 +226,34 @@ export class RecursionAnomalyController {
       });
       this.lensMat.uniforms.tPortal.value = this.portalRT.texture;
       this.lensMat.uniforms.uHasPortal.value = 1.0;
+    }
+    if (!this.selfShadowBlob) {
+      // Grounded soft radial contact shadow under the external self-silhouette (Layer 2 only!)
+      const shadowMat = new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        vertexShader: `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          varying vec2 vUv;
+          void main() {
+            float r = length(vUv * 2.0 - 1.0);
+            float a = exp(-r * r * 4.5) * 0.52 * (1.0 - smoothstep(0.7, 1.0, r));
+            if (a < 0.01) discard;
+            gl_FragColor = vec4(0.02, 0.025, 0.03, a);
+          }
+        `,
+      });
+      this.selfShadowBlob = new THREE.Mesh(new THREE.PlaneGeometry(1.15, 1.15), shadowMat);
+      this.selfShadowBlob.rotation.x = -Math.PI * 0.5;
+      this.selfShadowBlob.layers.set(SELF_AVATAR_LAYER);
+      this.selfShadowBlob.visible = false;
+      this.scene.add(this.selfShadowBlob);
     }
     return this.portalRT;
   }
@@ -433,11 +472,11 @@ export class RecursionAnomalyController {
     const visualNode = collapsingNode ?? nearestActive;
     if (visualNode && (collapsingNode || nearestDist <= 34.0)) {
       this.lensGroup.visible = true;
-      // Gently lower the core toward the player's shrinking eye line so looking into the center stays immersive
-      const eyeOffsetY = THREE.MathUtils.lerp(0.0, -0.55, this.currentDepth);
+      // Anchor the volumetric core lower toward the floor & center line as player steps inside
+      const floorAnchoredY = THREE.MathUtils.lerp(visualNode.position.y - 0.24, playerPos.y + 0.56, this.currentDepth);
       this.lensGroup.position.set(
         visualNode.position.x,
-        visualNode.position.y + eyeOffsetY,
+        floorAnchoredY,
         visualNode.position.z
       );
       this.lensGroup.quaternion.copy(camera.quaternion);
@@ -447,18 +486,18 @@ export class RecursionAnomalyController {
           ? Math.min(1, visualNode.collapseTimer / COLLAPSE_DURATION)
           : 0;
 
-      // Core visually contracts smoothly as player approaches so the perspective lives INSIDE the shrinking point!
-      const depthRadius = THREE.MathUtils.lerp(1.05, 0.52, this.currentDepth);
+      // Core smoothly contracts toward the grounded center point
+      const depthRadius = THREE.MathUtils.lerp(1.18, 0.56, this.currentDepth);
       const lensScale =
         visualNode.state === 'collapsing'
           ? THREE.MathUtils.lerp(0.65, 0.03, collapseFrac)
-          : depthRadius * (1.0 + Math.sin(time * 1.8) * 0.025);
+          : depthRadius * (1.0 + Math.sin(time * 1.8) * 0.02);
       this.lensGroup.scale.set(lensScale, lensScale * (1.0 - collapseFrac * 0.90), 1.0);
       this.lensMat.uniforms.uTime.value = time;
       this.lensMat.uniforms.uDepth.value = this.currentDepth;
       this.lensMat.uniforms.uCollapse.value = collapseFrac;
 
-      // Active-only 256×256 30Hz RTT render when player is within 11m of an active anomaly
+      // Active-only 512×512 30Hz RTT render when player is within 11m of an active anomaly
       if (
         renderer &&
         visualNode.state === 'active' &&
@@ -469,8 +508,7 @@ export class RecursionAnomalyController {
           this.lastPortalRenderMs = nowMs;
           const rt = this.ensurePortalRT();
 
-          // Sync local Layer-2 self-avatar at FULL macro scale (1.0x) so looking into the shrinking core
-          // shows an enlarged outside view of yourself stepping into the exact same spot!
+          // Sync local Layer-2 self-avatar & grounded floor shadow at FULL macro scale (1.0x)
           const avatar = this.ensureSelfAvatar(selfSync?.skinId ?? this.selfAvatarSkin);
           if (avatar) {
             avatar.root.visible = true;
@@ -491,9 +529,13 @@ export class RecursionAnomalyController {
             );
             avatar.root.scale.setScalar(1.0);
             avatar.update(0.033);
+            if (this.selfShadowBlob) {
+              this.selfShadowBlob.visible = true;
+              this.selfShadowBlob.position.set(playerPos.x, playerPos.y + 0.018, playerPos.z);
+            }
           }
 
-          // Place portalCamera at an enlarged external over-the-shoulder vantage looking back at YOU entering the point!
+          // Grounded, low-to-the-floor & centered external perspective looking straight along the floor at YOU!
           this.scratchVec.copy(playerPos).sub(visualNode.position);
           this.scratchVec.y = 0;
           if (this.scratchVec.lengthSq() < 0.04) {
@@ -501,20 +543,24 @@ export class RecursionAnomalyController {
           } else {
             this.scratchVec.normalize();
           }
-          const macroDist = THREE.MathUtils.lerp(2.6, 4.4, this.currentDepth);
-          const sideAngle = 0.28;
+          const macroDist = THREE.MathUtils.lerp(2.5, 4.1, this.currentDepth);
+          // Minimal lateral angle (0.045 rad) keeps the self-view centered right down the corridor axis!
+          const sideAngle = 0.045;
           const ox = this.scratchVec.x * Math.cos(sideAngle) - this.scratchVec.z * Math.sin(sideAngle);
           const oz = this.scratchVec.x * Math.sin(sideAngle) + this.scratchVec.z * Math.cos(sideAngle);
+          const lowFloorCamY = playerPos.y + THREE.MathUtils.lerp(0.76, 0.46, this.currentDepth);
           this.scratchCamPos.set(
             playerPos.x + ox * macroDist,
-            playerPos.y + 1.85 + this.currentDepth * 0.65,
+            lowFloorCamY,
             playerPos.z + oz * macroDist
           );
+          this.portalCamera.fov = THREE.MathUtils.lerp(56, 48, this.currentDepth);
+          this.portalCamera.updateProjectionMatrix();
           this.portalCamera.position.copy(this.scratchCamPos);
           this.portalCamera.lookAt(
-            (playerPos.x + visualNode.position.x) * 0.5,
-            playerPos.y + 1.15,
-            (playerPos.z + visualNode.position.z) * 0.5
+            playerPos.x * 0.72 + visualNode.position.x * 0.28,
+            playerPos.y + THREE.MathUtils.lerp(0.86, 0.62, this.currentDepth),
+            playerPos.z * 0.72 + visualNode.position.z * 0.28
           );
           this.portalCamera.updateMatrixWorld();
 
@@ -526,11 +572,13 @@ export class RecursionAnomalyController {
           renderer.setRenderTarget(prevTarget);
           this.lensGroup.visible = true;
           if (avatar) avatar.root.visible = false;
+          if (this.selfShadowBlob) this.selfShadowBlob.visible = false;
         }
       }
     } else {
       this.lensGroup.visible = false;
       if (this.selfAvatar) this.selfAvatar.root.visible = false;
+      if (this.selfShadowBlob) this.selfShadowBlob.visible = false;
     }
 
     // 3. Project collapsing anomaly position to screen UV for transparent CRT-TV horizontal collapse shader
@@ -579,6 +627,12 @@ export class RecursionAnomalyController {
       this.scene.remove(this.selfAvatar.root);
       this.selfAvatar.dispose();
       this.selfAvatar = null;
+    }
+    if (this.selfShadowBlob) {
+      this.scene.remove(this.selfShadowBlob);
+      this.selfShadowBlob.geometry.dispose();
+      (this.selfShadowBlob.material as THREE.Material).dispose();
+      this.selfShadowBlob = null;
     }
     this.portalRT?.dispose();
     this.portalRT = null;
