@@ -96,6 +96,8 @@ export interface ChunkData {
   tier: number;
   key: string;
   colliders: AABBCollider[];
+  colliderMinY: number;
+  colliderMaxY: number;
   shelfBoxes: ShelfBoxSpec[];
   bridgeParts: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number }>;
   bridgeSupports: Array<{
@@ -1097,6 +1099,8 @@ export function buildChunkData(cx: number, cz: number, tier: number, params: Chu
     tier,
     key: `${cx},${cz},${tier}`,
     colliders: [],
+    colliderMinY: Infinity,
+    colliderMaxY: -Infinity,
     shelfBoxes: [],
     bridgeParts: [],
     bridgeSupports: [],
@@ -1134,6 +1138,16 @@ export function buildChunkData(cx: number, cz: number, tier: number, params: Chu
       appendArchitectureCell(chunk, startGX + lx, startGZ + lz, tier, params);
     }
   }
+
+  let cMinY = Infinity;
+  let cMaxY = -Infinity;
+  for (let i = 0; i < chunk.colliders.length; i++) {
+    const c = chunk.colliders[i];
+    if (c.minY < cMinY) cMinY = c.minY;
+    if (c.topY > cMaxY) cMaxY = c.topY;
+  }
+  chunk.colliderMinY = cMinY;
+  chunk.colliderMaxY = cMaxY;
 
   return chunk;
 }

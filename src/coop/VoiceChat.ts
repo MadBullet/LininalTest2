@@ -31,12 +31,43 @@ interface RemoteSpeakerChain {
   currentLevel: number;
   headPos: THREE.Vector3;
   isRadioPacket: boolean;
+  lastAcousticsAt: number;
+  lastAcousticsListenerPos: THREE.Vector3;
+  lastAcousticsSpeakerPos: THREE.Vector3;
+  lastRadioPacket: boolean;
+  wasIsolated: boolean;
 }
 
 const VOICE_SAMPLE_RATE = 16000;
 const FROZEN_VOICE_FLAG = 0x80;
 const FROZEN_PLAYBACK_RATE = 0.75;
 const MAX_VOICE_BACKLOG_SECONDS = 0.20;
+const ACOUSTICS_ACTIVE_INTERVAL_MS = 50; // 20 Hz while speaking (faster than 70-120ms filter smoothing)
+const ACOUSTICS_IDLE_INTERVAL_MS = 200;  // 5 Hz background keep-warm while silent
+const ACOUSTICS_SPEECH_HOLD_MS = 600;
+const ACOUSTICS_MOVE_THRESHOLD_SQ = 0.35 * 0.35;
+
+/** Decides whether expensive wall-occlusion / room-environment sampling needs to run this frame.
+ * 3D HRTF panner positions always update at full frame rate regardless of this check. */
+export function shouldRefreshVoiceAcoustics(
+  nowMs: number,
+  lastAcousticsAt: number,
+  lastPacketAt: number,
+  listenerMovedSq: number,
+  speakerMovedSq: number,
+  radioChanged: boolean,
+  wasIsolated: boolean
+): boolean {
+  if (!Number.isFinite(lastAcousticsAt) || lastAcousticsAt < 0 || wasIsolated || radioChanged) {
+    return true;
+  }
+  if (listenerMovedSq >= ACOUSTICS_MOVE_THRESHOLD_SQ || speakerMovedSq >= ACOUSTICS_MOVE_THRESHOLD_SQ) {
+    return true;
+  }
+  const isSpeaking = nowMs - lastPacketAt <= ACOUSTICS_SPEECH_HOLD_MS;
+  const intervalMs = isSpeaking ? ACOUSTICS_ACTIVE_INTERVAL_MS : ACOUSTICS_IDLE_INTERVAL_MS;
+  return nowMs - lastAcousticsAt >= intervalMs;
+}
 
 /** Bound latency instead of letting slowed speech drift indefinitely. */
 export function planVoicePlayback(now: number, next: number, duration: number, frozen: boolean): { start: number; next: number; rate: number } | null {
@@ -134,6 +165,7 @@ export class VoiceChat {
   public onSendVoicePacket?: (packet: Uint8Array) => void;
   public onDevicesUpdated?: (devices: VoiceDeviceOption[]) => void;
   public onLocalSpeechState?: (transmitting: boolean, level: number) => void;
+  private readonly textDecoder = new TextDecoder();
 
   constructor(audioEngine: AudioEngine, world: WorldGenerator) {
     this.audioEngine = audioEngine;
@@ -534,6 +566,11 @@ export class VoiceChat {
       currentLevel: 0,
       headPos: new THREE.Vector3(0, 1.6, 2.35),
       isRadioPacket: false,
+      lastAcousticsAt: -Infinity,
+      lastAcousticsListenerPos: new THREE.Vector3(),
+      lastAcousticsSpeakerPos: new THREE.Vector3(),
+      lastRadioPacket: false,
+      wasIsolated: false,
     };
 
     this.remoteChains.set(peerId, chain);
@@ -550,7 +587,7 @@ export class VoiceChat {
     // Extract 14-byte null-padded ASCII sender ID
     let idEnd = 2;
     while (idEnd < 16 && bytes[idEnd] !== 0) idEnd++;
-    const peerId = new TextDecoder().decode(bytes.subarray(2, idEnd));
+    const peerId = this.textDecoder.decode(bytes.subarray(2, idEnd));
     if (!peerId) return null;
 
     const isRadioMode = bytes[16] === 1;
@@ -572,7 +609,12 @@ export class VoiceChat {
     }
     const rms = Math.sqrt(sumSq / sampleCount);
     chain.currentLevel = Math.min(1, rms * 4.2);
-    chain.lastPacketAt = performance.now();
+    const nowMs = performance.now();
+    // Force an immediate acoustics update on the very first packet after silence
+    if (nowMs - chain.lastPacketAt > 250) {
+      chain.lastAcousticsAt = -Infinity;
+    }
+    chain.lastPacketAt = nowMs;
     chain.isRadioPacket = isRadioMode;
 
     // Slowed buffers take longer to play. Drop an occasional packet when the
@@ -608,6 +650,7 @@ export class VoiceChat {
 
     for (const [peerId, chain] of this.remoteChains) {
       if (isolatedPeers.has(peerId)) {
+        chain.wasIsolated = true;
         chain.dryGain.gain.setTargetAtTime(0, now, 0.03);
         chain.reverbSend.gain.setTargetAtTime(0, now, 0.03);
         chain.echoSend.gain.setTargetAtTime(0, now, 0.03);
@@ -624,7 +667,7 @@ export class VoiceChat {
         chain.currentLevel *= 0.82;
       }
 
-      // 1. Update 3D HRTF Panner position
+      // 1. Update 3D HRTF Panner position EVERY frame (full 60 Hz spatial tracking)
       const p = chain.panner;
       if (p.positionX) {
         p.positionX.setTargetAtTime(chain.headPos.x, now, 0.03);
@@ -633,6 +676,29 @@ export class VoiceChat {
       } else {
         p.setPosition(chain.headPos.x, chain.headPos.y, chain.headPos.z);
       }
+
+      // Adaptive cadence for raycasted occlusion & room acoustics:
+      // instant on first packet / >=0.35m movement / radio switch, 20 Hz while speaking, 5 Hz while silent.
+      const listenerMovedSq = listenerPos.distanceToSquared(chain.lastAcousticsListenerPos);
+      const speakerMovedSq = chain.headPos.distanceToSquared(chain.lastAcousticsSpeakerPos);
+      if (
+        !shouldRefreshVoiceAcoustics(
+          nowMs,
+          chain.lastAcousticsAt,
+          chain.lastPacketAt,
+          listenerMovedSq,
+          speakerMovedSq,
+          chain.isRadioPacket !== chain.lastRadioPacket,
+          chain.wasIsolated
+        )
+      ) {
+        continue;
+      }
+      chain.lastAcousticsAt = nowMs;
+      chain.lastAcousticsListenerPos.copy(listenerPos);
+      chain.lastAcousticsSpeakerPos.copy(chain.headPos);
+      chain.lastRadioPacket = chain.isRadioPacket;
+      chain.wasIsolated = false;
 
       // 2. Raycast obstacles (wooden bookcases, concrete monoliths, ceilings) between listener & speaker!
       const dist = listenerPos.distanceTo(chain.headPos);

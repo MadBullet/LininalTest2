@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 
 export const PROBE_ENVIRONMENT_INTENSITY = 0.20;
+const FACE_CAPTURE_INTERVAL = 0.20;
+const IDLE_REFRESH_INTERVAL = 2.40;
+const MOVE_TRIGGER_DIST_SQ = 1.8 * 1.8;
 
 /** Amortized local environment capture, not hardware RT or screen-space
  * reflection. The visible probe is never written while it is in use: a second
@@ -14,8 +17,10 @@ export class RealtimeReflections {
   private activeIndex: number | null = null;
   private face = 0;
   private remaining = 0;
+  private idleRemaining = 0;
   private enabled = true;
   private readonly capturePosition = new THREE.Vector3();
+  private readonly publishedPosition = new THREE.Vector3();
   private readonly originalEnvironment: THREE.Texture | null;
   private readonly originalIntensity: number;
 
@@ -35,6 +40,7 @@ export class RealtimeReflections {
     this.enabled = enabled;
     this.face = 0;
     this.remaining = 0;
+    this.idleRemaining = 0;
     if (!enabled && this.ownsEnvironment()) {
       this.scene.environment = this.originalEnvironment;
       this.scene.environmentIntensity = this.originalIntensity;
@@ -46,9 +52,26 @@ export class RealtimeReflections {
 
   public update(dt: number, position: THREE.Vector3, enabled: boolean): void {
     if (!this.enabled || !enabled || !Number.isFinite(dt) || dt < 0) return;
-    this.remaining -= Math.min(dt, 0.1);
-    if (this.remaining > 0) return;
-    this.remaining = 0.20;
+    const step = Math.min(dt, 0.1);
+
+    // When a full cubemap is already active and we are between cycles (face === 0),
+    // pause redundant CubeCamera + PMREM refreshes while stationary; resume immediately
+    // once the camera moves >= 1.8m or after a 2.4s lighting refresh interval.
+    if (this.activeIndex !== null && this.face === 0) {
+      if (position.distanceToSquared(this.publishedPosition) >= MOVE_TRIGGER_DIST_SQ) {
+        this.idleRemaining = 0;
+        this.remaining = 0;
+      } else {
+        this.idleRemaining -= step;
+        if (this.idleRemaining > 0) return;
+        this.remaining = 0;
+      }
+    } else {
+      this.remaining -= step;
+      if (this.remaining > 0) return;
+    }
+    this.remaining = FACE_CAPTURE_INTERVAL;
+
     // A teleport or fast relocation must not combine old and new locations in
     // a single reflection. Restart without exposing the incomplete cube.
     if (this.face > 0 && position.distanceToSquared(this.capturePosition) > 144) this.face = 0;
@@ -81,6 +104,8 @@ export class RealtimeReflections {
     this.face++;
     if (this.face === 6) {
       this.face = 0;
+      this.idleRemaining = IDLE_REFRESH_INTERVAL;
+      this.publishedPosition.copy(this.capturePosition);
       target.texture.needsPMREMUpdate = true;
       this.activeIndex = this.captureIndex;
       this.captureIndex = 1 - this.captureIndex;

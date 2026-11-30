@@ -1,9 +1,6 @@
 import * as THREE from 'three';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { LibraryTextureSet } from './ProceduralTextures';
 import { createVolumetricFogPass, VolumetricFogPass } from './VolumetricFog';
 import { RealtimeReflections } from './RealtimeReflections';
@@ -16,13 +13,34 @@ export interface SpatialAnomalyScreenInfo {
   strength: number;
 }
 
+export interface PostPipelineStats {
+  sceneSamples: number;
+  postSamples: number;
+  hasSceneDepthTexture: boolean;
+  hasPostDepthBuffer: boolean;
+  mergedOutputPass: boolean;
+  drawWidth: number;
+  drawHeight: number;
+}
+
 export class AtmosphereAndPost {
   private renderer: THREE.WebGLRenderer;
-  private composer: EffectComposer;
-  private bloomPass: UnrealBloomPass;
-  private dreamPass: ShaderPass;
-  private fogPass: VolumetricFogPass;
+  private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
+  private sceneRT: THREE.WebGLRenderTarget;
+  private postRT: THREE.WebGLRenderTarget;
+  private fogPass: VolumetricFogPass;
+  private bloomPass: UnrealBloomPass;
+  private copyMat: THREE.ShaderMaterial;
+  private copyQuad: FullScreenQuad;
+  private dreamMat: THREE.ShaderMaterial;
+  private dreamQuad: FullScreenQuad;
+  private cssWidth: number;
+  private cssHeight: number;
+  private pixelRatio: number;
+  private drawWidth: number;
+  private drawHeight: number;
+
   private reflections: RealtimeReflections;
   private voidSphere: THREE.Mesh;
   private domeUniforms: {
@@ -53,6 +71,7 @@ export class AtmosphereAndPost {
     textures: LibraryTextureSet
   ) {
     this.renderer = renderer;
+    this.scene = scene;
     this.camera = camera;
     this.reflections = new RealtimeReflections(renderer, scene);
     renderer.setClearColor('#0f1b22', 1);
@@ -129,6 +148,13 @@ export class AtmosphereAndPost {
     dustGeo.setAttribute('position', new THREE.BufferAttribute(dustBasePositions, 3));
     dustGeo.setAttribute('aDustSeed', new THREE.BufferAttribute(dustSeeds, 2));
 
+    const cssSize = renderer.getSize(new THREE.Vector2());
+    this.cssWidth = Math.max(1, cssSize.x || (typeof window !== 'undefined' ? window.innerWidth : 1280));
+    this.cssHeight = Math.max(1, cssSize.y || (typeof window !== 'undefined' ? window.innerHeight : 720));
+    this.pixelRatio = renderer.getPixelRatio() || 1;
+    this.drawWidth = Math.max(1, Math.floor(this.cssWidth * this.pixelRatio));
+    this.drawHeight = Math.max(1, Math.floor(this.cssHeight * this.pixelRatio));
+
     this.dustMat = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
@@ -141,7 +167,7 @@ export class AtmosphereAndPost {
         uFallAccum: { value: 0 },
         uDesolation: { value: 0 },
         uCameraPos: { value: new THREE.Vector3() },
-        uPointScale: { value: 0.058 * window.innerHeight * renderer.getPixelRatio() * 0.5 },
+        uPointScale: { value: 0.058 * this.cssHeight * this.pixelRatio * 0.5 },
       },
       vertexShader: `
         attribute vec2 aDustSeed;
@@ -186,33 +212,72 @@ export class AtmosphereAndPost {
     this.dustPoints.frustumCulled = false;
     scene.add(this.dustPoints);
 
-    // 4. HDR EffectComposer + Half-Res Volumetric Fog + Heat-Haze Spatial Distortion
-    const size = renderer.getDrawingBufferSize(new THREE.Vector2());
-    const rt = new THREE.WebGLRenderTarget(size.x, size.y, {
+    // 4. Dedicated Single-MSAA 3D Render Target + Zero-MSAA Post-Processing Target
+    // Only the initial 3D geometry render uses 4x MSAA + DepthTexture.
+    // All 2D fullscreen post passes (VolumetricFog composite, UnrealBloom, merged ToneMap+Dream)
+    // operate on a lean non-MSAA HalfFloat target with no depth buffer, eliminating 3 redundant
+    // fullscreen 4x MSAA resolves, ~70-100 MB VRAM, and an entire OutputPass round-trip!
+    this.sceneRT = new THREE.WebGLRenderTarget(this.drawWidth, this.drawHeight, {
       type: THREE.HalfFloatType,
       samples: 4,
     });
+    this.sceneRT.depthTexture = new THREE.DepthTexture(
+      this.drawWidth,
+      this.drawHeight,
+      THREE.UnsignedIntType
+    );
 
-    rt.depthTexture = new THREE.DepthTexture(size.x, size.y, THREE.UnsignedIntType);
-    this.composer = new EffectComposer(renderer, rt);
-    this.composer.addPass(new RenderPass(scene, camera));
-    this.fogPass = createVolumetricFogPass(size.x, size.y);
-    this.composer.addPass(this.fogPass);
+    this.postRT = new THREE.WebGLRenderTarget(this.drawWidth, this.drawHeight, {
+      type: THREE.HalfFloatType,
+      samples: 0,
+      depthBuffer: false,
+      stencilBuffer: false,
+    });
+
+    this.fogPass = createVolumetricFogPass(this.drawWidth, this.drawHeight);
+    this.fogPass.renderToScreen = false;
 
     this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(window.innerWidth, window.innerHeight),
+      new THREE.Vector2(this.cssWidth, this.cssHeight),
       0.11,
       0.26,
       1.38
     );
-    this.composer.addPass(this.bloomPass);
-    this.composer.addPass(new OutputPass());
+    this.bloomPass.renderToScreen = false;
 
-    this.dreamPass = new ShaderPass({
+    const fullscreenVertexShader = `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `;
+
+    // Used only in performance mode (when VolumetricFog is disabled) to transfer the
+    // resolved scene texture into the non-MSAA postRT before UnrealBloomPass blends onto it.
+    this.copyMat = new THREE.ShaderMaterial({
+      uniforms: { tDiffuse: { value: null } },
+      vertexShader: fullscreenVertexShader,
+      fragmentShader: `
+        uniform sampler2D tDiffuse;
+        varying vec2 vUv;
+        void main() {
+          gl_FragColor = texture2D(tDiffuse, vUv);
+        }
+      `,
+      depthTest: false,
+      depthWrite: false,
+    });
+    this.copyQuad = new FullScreenQuad(this.copyMat);
+
+    // Merged Output (toneMapping + linearToOutputTexel via Three.js ShaderMaterial preamble)
+    // + Heat-Haze + Dream/Vignette/Grain pass directly to screen, saving a full 64-bit HDR pass!
+    this.dreamMat = new THREE.ShaderMaterial({
+      toneMapped: true,
       uniforms: {
         tDiffuse: { value: null },
         uTime: { value: 0 },
-        uAspect: { value: window.innerWidth / Math.max(1, window.innerHeight) },
+        uAspect: { value: this.cssWidth / Math.max(1, this.cssHeight) },
         uVignette: { value: 0.24 },
         uVeilMist: { value: 0.0 },
         uImpactFlash: { value: 0.0 },
@@ -224,13 +289,7 @@ export class AtmosphereAndPost {
         uAnomalyRadius: { value: 0.08 },
         uAnomalyStrength: { value: 0.0 },
       },
-      vertexShader: `
-        varying vec2 vUv;
-        void main() {
-          vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
+      vertexShader: fullscreenVertexShader,
       fragmentShader: `
         uniform sampler2D tDiffuse;
         uniform float uTime;
@@ -264,6 +323,14 @@ export class AtmosphereAndPost {
           return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
         }
 
+        vec3 sampleTonemappedSRGB(vec2 uv) {
+          vec4 tex = texture2D(tDiffuse, uv);
+          #ifdef TONE_MAPPING
+            tex.rgb = toneMapping(tex.rgb);
+          #endif
+          return linearToOutputTexel(tex).rgb;
+        }
+
         void main() {
           vec2 sampleUv = vUv;
           float heatMask = 0.0;
@@ -271,7 +338,6 @@ export class AtmosphereAndPost {
           // Convective Heat-Haze / Spatial Refraction Distortion around Peripheral Entity!
           if (uAnomalyStrength > 0.001) {
             vec2 delta = vUv - uAnomalyPos;
-            // Slightly taller vertical plume like rising hot air
             vec2 metric = vec2(delta.x * uAspect, delta.y * 0.72);
             float dAnom = length(metric);
             heatMask = (1.0 - smoothstep(0.0, uAnomalyRadius, dAnom)) * uAnomalyStrength;
@@ -291,11 +357,15 @@ export class AtmosphereAndPost {
           float dist = length(center);
 
           float ca = (uFreefallFactor * 0.011 + uPresenceDread * 0.0045) * dist;
-          float r = texture2D(tDiffuse, sampleUv + center * ca).r;
-          float g = texture2D(tDiffuse, sampleUv).g;
-          float b = texture2D(tDiffuse, sampleUv - center * ca).b;
-          vec3 col = vec3(r, g, b);
-
+          vec3 col;
+          if (ca < 0.00001) {
+            col = sampleTonemappedSRGB(sampleUv);
+          } else {
+            float r = sampleTonemappedSRGB(sampleUv + center * ca).r;
+            float g = sampleTonemappedSRGB(sampleUv).g;
+            float b = sampleTonemappedSRGB(sampleUv - center * ca).b;
+            col = vec3(r, g, b);
+          }
 
           // Desaturate slightly toward grounded dusty stone/wood or cool concrete-ash in Desolation Zone
           float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
@@ -324,26 +394,63 @@ export class AtmosphereAndPost {
           gl_FragColor = vec4(max(vec3(0.0), col), 1.0);
         }
       `,
+      depthTest: false,
+      depthWrite: false,
     });
-    this.composer.addPass(this.dreamPass);
+    this.dreamQuad = new FullScreenQuad(this.dreamMat);
+  }
+
+  public getPipelineStats(): PostPipelineStats {
+    return {
+      sceneSamples: this.sceneRT.samples,
+      postSamples: this.postRT.samples,
+      hasSceneDepthTexture: this.sceneRT.depthTexture !== null,
+      hasPostDepthBuffer: this.postRT.depthBuffer,
+      mergedOutputPass: true,
+      drawWidth: this.drawWidth,
+      drawHeight: this.drawHeight,
+    };
+  }
+
+  public getDreamShaderSource(): string {
+    return this.dreamMat.fragmentShader;
   }
 
   /** Optional fallback for machines that cannot afford the extra passes. */
   public setPerformanceMode(enabled: boolean): void {
     this.fogPass.enabled = !enabled;
     this.reflections.setEnabled(!enabled);
+    const ratio = this.renderer.getPixelRatio();
+    if (ratio !== this.pixelRatio) {
+      this.pixelRatio = Math.max(0.5, ratio);
+      this.resizeTargets();
+    }
+  }
+
+  private resizeTargets(): void {
+    const dw = Math.max(1, Math.floor(this.cssWidth * this.pixelRatio));
+    const dh = Math.max(1, Math.floor(this.cssHeight * this.pixelRatio));
+    if (dw !== this.drawWidth || dh !== this.drawHeight) {
+      this.drawWidth = dw;
+      this.drawHeight = dh;
+      this.sceneRT.setSize(dw, dh);
+      this.postRT.setSize(dw, dh);
+      this.fogPass.setSize(dw, dh);
+    }
+    this.bloomPass.setSize(this.cssWidth, this.cssHeight);
+    this.dreamMat.uniforms.uAspect.value = this.cssWidth / Math.max(1, this.cssHeight);
+    this.dustMat.uniforms.uPointScale.value = 0.058 * this.cssHeight * this.pixelRatio * 0.5;
   }
 
   public setPixelRatio(ratio: number): void {
-    this.composer.setPixelRatio(ratio);
-    this.dustMat.uniforms.uPointScale.value = 0.058 * window.innerHeight * ratio * 0.5;
+    this.pixelRatio = Math.max(0.5, ratio);
+    this.resizeTargets();
   }
 
   public setSize(width: number, height: number): void {
-    this.composer.setSize(width, height);
-    this.bloomPass.setSize(width, height);
-    this.dreamPass.uniforms.uAspect.value = width / Math.max(1, height);
-    this.dustMat.uniforms.uPointScale.value = 0.058 * height * this.renderer.getPixelRatio() * 0.5;
+    this.cssWidth = Math.max(1, width);
+    this.cssHeight = Math.max(1, height);
+    this.resizeTargets();
   }
 
   public updateAndRender(
@@ -399,33 +506,73 @@ export class AtmosphereAndPost {
     (this.dustMat.uniforms.uCameraPos.value as THREE.Vector3).copy(cameraPos);
 
     const freefallFactor = Math.min(1, Math.max(0, (downwardSpeed - 8.0) / 20.0));
-    this.dreamPass.uniforms.uTime.value = time;
-    this.dreamPass.uniforms.uVeilMist.value = veilMist;
-    this.dreamPass.uniforms.uImpactFlash.value = impactFlash;
-    this.dreamPass.uniforms.uBlackout.value = blackout;
-    this.dreamPass.uniforms.uFreefallFactor.value = freefallFactor;
-    this.dreamPass.uniforms.uPresenceDread.value = presenceDread;
-    this.dreamPass.uniforms.uDesolationBlend.value = db;
+    this.dreamMat.uniforms.uTime.value = time;
+    this.dreamMat.uniforms.uVeilMist.value = veilMist;
+    this.dreamMat.uniforms.uImpactFlash.value = impactFlash;
+    this.dreamMat.uniforms.uBlackout.value = blackout;
+    this.dreamMat.uniforms.uFreefallFactor.value = freefallFactor;
+    this.dreamMat.uniforms.uPresenceDread.value = presenceDread;
+    this.dreamMat.uniforms.uDesolationBlend.value = db;
 
     if (anomaly && anomaly.active && anomaly.strength > 0.001) {
-      this.dreamPass.uniforms.uAnomalyPos.value.set(anomaly.uvX, anomaly.uvY);
-      this.dreamPass.uniforms.uAnomalyRadius.value = anomaly.radius;
-      this.dreamPass.uniforms.uAnomalyStrength.value = anomaly.strength;
+      this.dreamMat.uniforms.uAnomalyPos.value.set(anomaly.uvX, anomaly.uvY);
+      this.dreamMat.uniforms.uAnomalyRadius.value = anomaly.radius;
+      this.dreamMat.uniforms.uAnomalyStrength.value = anomaly.strength;
     } else {
-      this.dreamPass.uniforms.uAnomalyStrength.value = 0.0;
+      this.dreamMat.uniforms.uAnomalyStrength.value = 0.0;
     }
 
     this.reflections.update(dt, cameraPos, reflectionsEnabled);
-    // RenderPass draws into the current read buffer. Its identity changes as
-    // passes swap buffers, so resolve the matching depth texture every frame.
     this.camera.updateMatrixWorld();
-    this.fogPass.uniforms.tDepth.value = this.composer.readBuffer.depthTexture;
-    this.fogPass.uniforms.uInverseProjection.value.copy(this.camera.projectionMatrixInverse);
-    this.fogPass.uniforms.uCameraWorld.value.copy(this.camera.matrixWorld);
-    this.fogPass.uniforms.uCameraPosition.value.copy(this.camera.position);
-    this.fogPass.uniforms.uTime.value = time;
-    this.fogPass.uniforms.uDesolation.value = db;
-    this.fogPass.uniforms.uFlashlight.value = flashlightOn ? 1 : 0;
-    this.composer.render();
+
+    const prevTarget = this.renderer.getRenderTarget();
+    const prevAutoClear = this.renderer.autoClear;
+
+    // Pass 1: 3D Scene into single 4x MSAA HalfFloat target with DepthTexture
+    this.renderer.autoClear = true;
+    this.renderer.setRenderTarget(this.sceneRT);
+    this.renderer.render(this.scene, this.camera);
+
+    // Pass 2: Half-res Volumetric Fog + Bilateral Composite into zero-MSAA postRT
+    // (or direct non-MSAA copy when performance mode disables VolumetricFog)
+    this.renderer.autoClear = false;
+    if (this.fogPass.enabled) {
+      this.fogPass.uniforms.tDepth.value = this.sceneRT.depthTexture;
+      this.fogPass.uniforms.uInverseProjection.value.copy(this.camera.projectionMatrixInverse);
+      this.fogPass.uniforms.uCameraWorld.value.copy(this.camera.matrixWorld);
+      this.fogPass.uniforms.uCameraPosition.value.copy(this.camera.position);
+      this.fogPass.uniforms.uTime.value = time;
+      this.fogPass.uniforms.uDesolation.value = db;
+      this.fogPass.uniforms.uFlashlight.value = flashlightOn ? 1 : 0;
+      this.fogPass.render(this.renderer, this.postRT, this.sceneRT);
+    } else {
+      this.copyMat.uniforms.tDiffuse.value = this.sceneRT.texture;
+      this.renderer.setRenderTarget(this.postRT);
+      this.copyQuad.render(this.renderer);
+    }
+
+    // Pass 3: UnrealBloomPass reads and blends additively on zero-MSAA postRT (no MSAA resolve!)
+    this.bloomPass.render(this.renderer, this.postRT, this.postRT, dt, false);
+
+    // Pass 4: Merged ACES Filmic Tone Mapping + sRGB + Heat-Haze + Vignette/Grain directly to screen
+    this.dreamMat.uniforms.tDiffuse.value = this.postRT.texture;
+    this.renderer.setRenderTarget(null);
+    this.dreamQuad.render(this.renderer);
+
+    this.renderer.autoClear = prevAutoClear;
+    if (prevTarget !== null) this.renderer.setRenderTarget(prevTarget);
+  }
+
+  public dispose(): void {
+    this.reflections.dispose();
+    this.sceneRT.depthTexture?.dispose();
+    this.sceneRT.dispose();
+    this.postRT.dispose();
+    this.fogPass.dispose();
+    this.bloomPass.dispose();
+    this.copyMat.dispose();
+    this.copyQuad.dispose();
+    this.dreamMat.dispose();
+    this.dreamQuad.dispose();
   }
 }

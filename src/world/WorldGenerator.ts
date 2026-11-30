@@ -390,9 +390,40 @@ export class WorldGenerator {
     const dist = Math.hypot(dx, dy, dz);
     if (dist < 0.8) return 0;
 
+    const segMinX = ax < bx ? ax : bx;
+    const segMaxX = ax > bx ? ax : bx;
+    const segMinY = ay < by ? ay : by;
+    const segMaxY = ay > by ? ay : by;
+    const segMinZ = az < bz ? az : bz;
+    const segMaxZ = az > bz ? az : bz;
+
     const midX = (ax + bx) * 0.5;
     const midZ = (az + bz) * 0.5;
-    this.queryNearbyColliders(midX, midZ, this.losBuf, Math.min(48, dist * 0.55 + 2.5));
+    this.queryNearbyColliders(
+      midX,
+      midZ,
+      this.losBuf,
+      Math.min(48, dist * 0.55 + 2.5),
+      segMinY,
+      segMaxY
+    );
+
+    // Compact losBuf in-place to only colliders whose AABB can intersect the 3D segment (bit-identical).
+    let candidateCount = 0;
+    for (let i = 0; i < this.losBuf.length; i++) {
+      const c = this.losBuf[i];
+      if (
+        c.maxX > segMinX + 0.03 &&
+        c.minX < segMaxX - 0.03 &&
+        c.maxZ > segMinZ + 0.03 &&
+        c.minZ < segMaxZ - 0.03 &&
+        c.topY > segMinY + 0.03 &&
+        c.minY < segMaxY
+      ) {
+        this.losBuf[candidateCount++] = c;
+      }
+    }
+    if (candidateCount === 0) return 0;
 
     const steps = Math.min(36, Math.max(6, Math.ceil(dist / 0.85)));
     let blockedSamples = 0;
@@ -404,7 +435,7 @@ export class WorldGenerator {
       const py = ay + dy * t;
       const pz = az + dz * t;
 
-      for (let i = 0; i < this.losBuf.length; i++) {
+      for (let i = 0; i < candidateCount; i++) {
         const c = this.losBuf[i];
         if (
           px > c.minX + 0.03 &&
@@ -434,7 +465,7 @@ export class WorldGenerator {
    */
   public sampleAcousticEnvironment(wx: number, wy: number, wz: number): AcousticEnvironmentSample {
     const concreteReflectivity = this.getDesolationFactorAtWorldPos(wx, wy, wz);
-    this.queryNearbyColliders(wx, wz, this.losBuf, 6.5);
+    this.queryNearbyColliders(wx, wz, this.losBuf, 6.5, wy - 0.5, wy + 1.2);
     let tallWallsNear = 0;
     for (let i = 0; i < this.losBuf.length; i++) {
       const c = this.losBuf[i];
@@ -483,7 +514,7 @@ export class WorldGenerator {
 
   public getOverheadCeilingLimitY(wx: number, feetY: number, wz: number): number {
     const colliders = this.overheadBuf;
-    this.queryNearbyColliders(wx, wz, colliders, 0.35);
+    this.queryNearbyColliders(wx, wz, colliders, 0.35, feetY + 0.3, Infinity);
     let limit = Infinity;
     for (const c of colliders) {
       if (wx + 0.24 <= c.minX || wx - 0.24 >= c.maxX || wz + 0.24 <= c.minZ || wz - 0.24 >= c.maxZ) continue;
@@ -512,12 +543,32 @@ export class WorldGenerator {
     return 1.0;
   }
 
+  private lastSectorCellGX = NaN;
+  private lastSectorCellGZ = NaN;
+  private lastSectorCellBand = NaN;
+  private lastSectorCellSeed = NaN;
+  private lastSectorCell: ReturnType<typeof architectureCell> | null = null;
+
   public getSectorAtWorldPos(wx: number, wz: number, wy = 0): SectorKind {
     if (Math.abs(wx) < 7 && Math.abs(wz) < 10 && Math.abs(wy)<5 && !this.isAlternateAbyssRealm) return 'threshold';
     const gx = Math.round(wx / GRID_PITCH);
     const gz = Math.round(wz / GRID_PITCH);
     const band = getArchitectureBandAtY(wy);
-    const cell = architectureCell(gx, gz, band, this.worldSeed);
+    let cell = this.lastSectorCell;
+    if (
+      !cell ||
+      gx !== this.lastSectorCellGX ||
+      gz !== this.lastSectorCellGZ ||
+      band !== this.lastSectorCellBand ||
+      this.worldSeed !== this.lastSectorCellSeed
+    ) {
+      cell = architectureCell(gx, gz, band, this.worldSeed);
+      this.lastSectorCellGX = gx;
+      this.lastSectorCellGZ = gz;
+      this.lastSectorCellBand = band;
+      this.lastSectorCellSeed = this.worldSeed;
+      this.lastSectorCell = cell;
+    }
     const localY = wy - band * TIER_STRIDE;
     const activeRoom = cell.rooms.find(r => localY >= r.y - 0.8 && localY <= r.y + (r.blockHeight ?? 6.5));
     if (activeRoom?.special === 'anomaly_room') return 'anomaly_chamber';
@@ -2194,16 +2245,25 @@ export class WorldGenerator {
     this.attemptedShelfKeys.clear();
   }
 
-  public queryNearbyColliders(x: number, z: number, out: AABBCollider[], radius = 2.8): void {
+  public queryNearbyColliders(
+    x: number,
+    z: number,
+    out: AABBCollider[],
+    radius = 2.8,
+    minY = -Infinity,
+    maxY = Infinity
+  ): void {
     if (this.trialStage) {
       this.trialStage.queryColliders(x, z, out, radius);
       return;
     }
     out.length = 0;
+    const filterY = minY > -Infinity || maxY < Infinity;
 
     if (!this.isAlternateAbyssRealm) {
       for (let i = 0; i < this.entranceColliders.length; i++) {
         const c = this.entranceColliders[i];
+        if (filterY && (c.topY < minY || c.minY > maxY)) continue;
         if (
           x + radius + 0.7 >= c.minX &&
           x - radius - 0.7 <= c.maxX &&
@@ -2230,8 +2290,10 @@ export class WorldGenerator {
         for (let cz = minCZ; cz <= maxCZ; cz++) {
           const chunk = this.chunks.get(`${cx},${cz},${t}`);
           if (!chunk) continue;
+          if (filterY && (chunk.colliderMaxY < minY || chunk.colliderMinY > maxY)) continue;
           for (let i = 0; i < chunk.colliders.length; i++) {
             const c = chunk.colliders[i];
+            if (filterY && (c.topY < minY || c.minY > maxY)) continue;
             if (c.cellKey && (this.tippedShelves.has(c.cellKey) || this.spentShelfKeys.has(c.cellKey) || this.isCollapseDestroyedShelf(c.cellKey))) continue;
             if (
               x + radius >= c.minX &&
@@ -2245,10 +2307,19 @@ export class WorldGenerator {
         }
       }
     }
-    if (this.collapseBlocker && x + radius >= this.collapseBlocker.minX && x - radius <= this.collapseBlocker.maxX &&
-        z + radius >= this.collapseBlocker.minZ && z - radius <= this.collapseBlocker.maxZ) out.push(this.collapseBlocker);
+    if (
+      this.collapseBlocker &&
+      (!filterY || (this.collapseBlocker.topY >= minY && this.collapseBlocker.minY <= maxY)) &&
+      x + radius >= this.collapseBlocker.minX &&
+      x - radius <= this.collapseBlocker.maxX &&
+      z + radius >= this.collapseBlocker.minZ &&
+      z - radius <= this.collapseBlocker.maxZ
+    ) {
+      out.push(this.collapseBlocker);
+    }
     for (const shelf of this.tippedShelves.values()) {
       for (const c of shelf.boxes) {
+        if (filterY && (c.topY < minY || c.minY > maxY)) continue;
         if (x + radius >= c.minX && x - radius <= c.maxX && z + radius >= c.minZ && z - radius <= c.maxZ) out.push(c);
       }
     }

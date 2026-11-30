@@ -21,7 +21,12 @@ export class FlashlightBounce {
   private readonly colliders: AABBCollider[] = [];
   private timer = 0;
 
-  constructor(scene: THREE.Scene, private readonly world: { queryNearbyColliders(x: number, z: number, out: AABBCollider[], radius: number): void }) {
+  constructor(
+    scene: THREE.Scene,
+    private readonly world: {
+      queryNearbyColliders(x: number, z: number, out: AABBCollider[], radius: number, minY?: number, maxY?: number): void;
+    }
+  ) {
     scene.add(this.light);
   }
 
@@ -34,8 +39,11 @@ export class FlashlightBounce {
     this.ray.set(camera.position, this.direction);
     const maxDistance = 18;
     this.midpoint.copy(camera.position).addScaledVector(this.direction, maxDistance / 2);
+    const rayEndY = camera.position.y + this.direction.y * maxDistance;
+    const minY = Math.min(camera.position.y, rayEndY) - 0.5;
+    const maxY = Math.max(camera.position.y, rayEndY) + 0.5;
     this.colliders.length = 0;
-    this.world.queryNearbyColliders(this.midpoint.x, this.midpoint.z, this.colliders, maxDistance / 2 + 2);
+    this.world.queryNearbyColliders(this.midpoint.x, this.midpoint.z, this.colliders, maxDistance / 2 + 2, minY, maxY);
     let nearest = maxDistance;
     let bestSurface: AABBCollider['surface'] = 'wood';
     for (const c of this.colliders) {

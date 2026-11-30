@@ -288,6 +288,7 @@ export class PlayerController {
     this.spotMain = new THREE.SpotLight('#f3e6cf', 0, 86, 0.44, 0.62, 1.15);
     this.spotMain.position.set(0, 0, 0);
     this.spotMain.castShadow = true;
+    this.spotMain.shadow.autoUpdate = false;
     this.spotMain.shadow.mapSize.set(1024, 1024);
     this.spotMain.shadow.camera.near = 0.15;
     this.spotMain.shadow.camera.far = 48;
@@ -438,6 +439,10 @@ export class PlayerController {
 
   private applyFlashlightIntensities(): void {
     this.spotMain.intensity = this.flashlightOn ? 46.0 * this.presenceLightMult : 0;
+    // Keep castShadow=true permanently (zero shader recompilation on toggle) while
+    // skipping the 1024x1024 shadow pass whenever the flashlight is off.
+    this.spotMain.shadow.autoUpdate = this.flashlightOn;
+    if (this.flashlightOn) this.spotMain.shadow.needsUpdate = true;
     // Keep the unshadowed peripheral fill very restrained so it does not create
     // a diffuse glow behind walls or wash out the main shadow-casting beam.
     this.spotSpill.intensity = this.flashlightOn ? 2.4 * this.presenceLightMult : 0;
@@ -624,7 +629,14 @@ export class PlayerController {
   }
 
   private canStandUp(): boolean {
-    this.world.queryNearbyColliders(this.position.x, this.position.z, this.nearbyColliders);
+    this.world.queryNearbyColliders(
+      this.position.x,
+      this.position.z,
+      this.nearbyColliders,
+      2.8,
+      this.position.y + 0.4,
+      this.position.y + STAND_PLAYER_HEIGHT + 0.1
+    );
     const ceilLimit = this.world.getOverheadCeilingLimitY(
       this.position.x,
       this.position.y,
@@ -766,7 +778,14 @@ export class PlayerController {
   private findMantleTarget(ignoreCollider: AABBCollider | null = null): { target: THREE.Vector3; collider: AABBCollider } | null {
     if (this.velocity.y < -15.5) return null;
 
-    this.world.queryNearbyColliders(this.position.x, this.position.z, this.nearbyColliders);
+    this.world.queryNearbyColliders(
+      this.position.x,
+      this.position.z,
+      this.nearbyColliders,
+      2.8,
+      this.position.y - 0.5,
+      this.position.y + 4.5
+    );
 
     const forwardX = -Math.sin(this.yaw);
     const forwardZ = -Math.cos(this.yaw);
@@ -940,7 +959,14 @@ export class PlayerController {
    * Finds the nearest vertical bookcase face beside/in front of the airborne player for wallrun.
    */
   private findWallCandidate(maxMargin = 0.32): WallCandidate | null {
-    this.world.queryNearbyColliders(this.position.x, this.position.z, this.nearbyColliders);
+    this.world.queryNearbyColliders(
+      this.position.x,
+      this.position.z,
+      this.nearbyColliders,
+      2.8,
+      this.position.y - 0.5,
+      this.position.y + 2.5
+    );
 
     let best: WallCandidate | null = null;
     let bestDist = PLAYER_RADIUS + maxMargin;
@@ -981,7 +1007,14 @@ export class PlayerController {
    * Checks if ANY continuous bookcase face with the active wall normal is still right beside us.
    */
   private isWallStillPresent(): AABBCollider | null {
-    this.world.queryNearbyColliders(this.position.x, this.position.z, this.nearbyColliders);
+    this.world.queryNearbyColliders(
+      this.position.x,
+      this.position.z,
+      this.nearbyColliders,
+      2.8,
+      this.position.y + 0.8,
+      this.position.y + 0.9
+    );
     const probeX = this.position.x - this.wallNormalX * (PLAYER_RADIUS + 0.26);
     const probeZ = this.position.z - this.wallNormalZ * (PLAYER_RADIUS + 0.26);
 
@@ -1929,7 +1962,14 @@ export class PlayerController {
   /** Checks the surface directly beneath the player's feet when holding Space / E
    * to see if there is a book stack, railing, table, or raised step edge to springboard off. */
   private findSpringboardUnderFeet(): AABBCollider | null {
-    this.world.queryNearbyColliders(this.position.x, this.position.z, this.nearbyColliders);
+    this.world.queryNearbyColliders(
+      this.position.x,
+      this.position.z,
+      this.nearbyColliders,
+      2.8,
+      this.position.y - 1.5,
+      this.position.y + 0.5
+    );
     let support: AABBCollider | null = null;
     for (let i = 0; i < this.nearbyColliders.length; i++) {
       const c = this.nearbyColliders[i];
@@ -2166,7 +2206,10 @@ export class PlayerController {
   }
 
   private moveAndCollideStep(dt: number, suppressNormalLandSfx = false): void {
-    this.world.queryNearbyColliders(this.position.x, this.position.z, this.nearbyColliders);
+    const stepDeltaY = this.velocity.y * dt;
+    const moveMinY = this.position.y + Math.min(0, stepDeltaY) - 1.5;
+    const moveMaxY = this.position.y + Math.max(0, stepDeltaY) + STAND_PLAYER_HEIGHT + 1.5;
+    this.world.queryNearbyColliders(this.position.x, this.position.z, this.nearbyColliders, 2.8, moveMinY, moveMaxY);
 
     const STEP_HEIGHT = 0.39;
     const activeHeight = this.isCrouching || this.isSliding ? CROUCH_PLAYER_HEIGHT : STAND_PLAYER_HEIGHT;

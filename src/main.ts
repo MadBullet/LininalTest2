@@ -176,6 +176,18 @@ class LiminalLibraryGame {
   private scratchFieldPoint = new THREE.Vector3();
   private scratchFieldDir = new THREE.Vector3();
   private scratchYellowDummy = new THREE.Object3D();
+  private frameSpatialFields: ReturnType<typeof nearbySpatialFields> = [];
+  private frameSpatialOrigin = new THREE.Vector3(NaN, NaN, NaN);
+  private hudLastCycleText = '';
+  private hudLastDistMeters = -1;
+  private hudLastYellowHidden: boolean | null = null;
+  private hudLastYellowText = '';
+  private hudLastMicKey = '';
+  private hudLastReticleInteractive: boolean | null = null;
+  private hudLastMantleHidden: boolean | null = null;
+  private hudLastPlaqueVisible: boolean | null = null;
+  private hudLastPlaqueCode = '';
+  private hudLastPlaqueSub = '';
 
   constructor() {
     const container = document.getElementById('canvas-container')!;
@@ -326,7 +338,11 @@ class LiminalLibraryGame {
         this.deathSub.textContent = `${fallInfo}${modeInfo}`;
       } else {
         this.deathOverlay.classList.add('hidden');
-        this.statusCycle.textContent = `СОН ${toRoman(cycle)}`;
+        const cycleText = `СОН ${toRoman(cycle)}`;
+        if (cycleText !== this.hudLastCycleText) {
+          this.hudLastCycleText = cycleText;
+          this.statusCycle.textContent = cycleText;
+        }
         this.showSectorBanner('threshold');
       }
     };
@@ -593,19 +609,23 @@ class LiminalLibraryGame {
 
   private updateVoiceHudBadge(): void {
     const voice = this.coop.voice;
-    this.coopHudMic.className = '';
+    let micClass: string;
+    let micText: string;
     if (voice.isMuted()) {
-      this.coopHudMic.textContent = 'МИКР: ВЫКЛ';
-      this.coopHudMic.classList.add('coop-mic-muted');
+      micClass = 'coop-mic-muted';
+      micText = 'МИКР: ВЫКЛ';
     } else if (voice.isTransmittingNow()) {
-      this.coopHudMic.textContent =
-        voice.getMode() === 'radio' ? '◉ РАЦИЯ: ЭФИР' : '◉ ПЕРЕДАЧА [V]';
-      this.coopHudMic.classList.add('coop-mic-live');
+      micClass = 'coop-mic-live';
+      micText = voice.getMode() === 'radio' ? '◉ РАЦИЯ: ЭФИР' : '◉ ПЕРЕДАЧА [V]';
     } else {
-      this.coopHudMic.textContent =
-        voice.getMode() === 'radio' ? 'РАЦИЯ: ОЖИДАНИЕ' : 'ГОЛОС: [V]';
-      this.coopHudMic.classList.add('coop-mic-idle');
+      micClass = 'coop-mic-idle';
+      micText = voice.getMode() === 'radio' ? 'РАЦИЯ: ОЖИДАНИЕ' : 'ГОЛОС: [V]';
     }
+    const key = `${micClass}|${micText}`;
+    if (key === this.hudLastMicKey) return;
+    this.hudLastMicKey = key;
+    this.coopHudMic.className = micClass;
+    this.coopHudMic.textContent = micText;
   }
 
   private renderCoopStatus(snap: CoopStatusSnapshot): void {
@@ -1070,14 +1090,25 @@ class LiminalLibraryGame {
       if (this.yellowBroadcast >= 0.5) this.publishYellow();
     }
     const remaining = this.yellow.remaining(id);
-    this.statusYellow.classList.toggle('hidden', !this.yellow.hasItem(id) && remaining <= 0);
-    this.statusYellow.textContent = this.yellow.hasItem(id) ? 'Аномалия [G]: ГОТОВА' : `Низкая гравитация: ${Math.ceil(remaining)} с`;
+    const hasYellowItem = this.yellow.hasItem(id);
+    const yellowHidden = !hasYellowItem && remaining <= 0;
+    if (yellowHidden !== this.hudLastYellowHidden) {
+      this.hudLastYellowHidden = yellowHidden;
+      this.statusYellow.classList.toggle('hidden', yellowHidden);
+    }
+    if (!yellowHidden) {
+      const yellowText = hasYellowItem ? 'Аномалия [G]: ГОТОВА' : `Низкая гравитация: ${Math.ceil(remaining)} с`;
+      if (yellowText !== this.hudLastYellowText) {
+        this.hudLastYellowText = yellowText;
+        this.statusYellow.textContent = yellowText;
+      }
+    }
     this.yellowScan -= dt;
     if (this.yellowScan > 0) return;
     this.yellowScan = 0.25;
     if (!this.player.isPlaying || this.player.phase === 'dead_blackout' || this.eyeTrial.isActive()) { this.yellowMesh.count = 0; return; }
     const p = this.player.position;
-    this.world.queryNearbyColliders(p.x, p.z, this.yellowColliders, 22);
+    this.world.queryNearbyColliders(p.x, p.z, this.yellowColliders, 22, p.y - 8.5, p.y + 8.5);
     const dummy = this.scratchYellowDummy;
     let count = 0;
     for (const shelf of this.yellowColliders) {
@@ -1236,6 +1267,8 @@ class LiminalLibraryGame {
     const trialWind = this.eyeTrial.update(dt);
     const effects = { windX: trialWind.windX, windZ: trialWind.windZ, speedScale: 1, gravityScale: 1, mist: 0 };
     const fields = this.eyeTrial.isActive() ? [] : nearbySpatialFields(x, y, z, this.world.getSeed(), true);
+    this.frameSpatialFields = fields;
+    this.frameSpatialOrigin.set(x, y, z);
     if (this.player.isPlaying && this.player.phase !== 'dead_blackout') {
       for (const field of this.spatialWarnings.update(fields, x, y, z)) {
         const cue = field.kind === 'breath' ? 'behind_breath' : field.kind === 'frozen_time' ? 'corner_whisper' : 'corner_retreat';
@@ -1359,24 +1392,53 @@ class LiminalLibraryGame {
       this.scratchCamDir.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
       const plaque = this.world.findFocusedPlaque(this.camera.position, this.scratchCamDir);
 
-      this.reticle.classList.toggle('interactive', canMantle || plaque !== null);
-      this.mantleHint.classList.toggle('hidden', !canMantle);
-
-      if (plaque && this.player.phase === 'normal') {
-        this.plaqueCaption.classList.remove('hidden');
-        this.plaqueCode.textContent = plaque.codeText;
-        this.plaqueSub.textContent = plaque.subText;
-      } else {
-        this.plaqueCaption.classList.add('hidden');
+      const reticleInteractive = canMantle || plaque !== null;
+      if (reticleInteractive !== this.hudLastReticleInteractive) {
+        this.hudLastReticleInteractive = reticleInteractive;
+        this.reticle.classList.toggle('interactive', reticleInteractive);
+      }
+      const mantleHidden = !canMantle;
+      if (mantleHidden !== this.hudLastMantleHidden) {
+        this.hudLastMantleHidden = mantleHidden;
+        this.mantleHint.classList.toggle('hidden', mantleHidden);
       }
 
-      this.statusCycle.textContent = `СОН ${toRoman(this.player.cycleCount)}`;
-      this.statusDist.textContent = `${Math.round(this.player.maxDistanceMeters)} м от входа`;
+      const showPlaque = plaque !== null && this.player.phase === 'normal';
+      if (showPlaque !== this.hudLastPlaqueVisible) {
+        this.hudLastPlaqueVisible = showPlaque;
+        this.plaqueCaption.classList.toggle('hidden', !showPlaque);
+      }
+      if (showPlaque && plaque) {
+        if (plaque.codeText !== this.hudLastPlaqueCode) {
+          this.hudLastPlaqueCode = plaque.codeText;
+          this.plaqueCode.textContent = plaque.codeText;
+        }
+        if (plaque.subText !== this.hudLastPlaqueSub) {
+          this.hudLastPlaqueSub = plaque.subText;
+          this.plaqueSub.textContent = plaque.subText;
+        }
+      }
+
+      const cycleText = `СОН ${toRoman(this.player.cycleCount)}`;
+      if (cycleText !== this.hudLastCycleText) {
+        this.hudLastCycleText = cycleText;
+        this.statusCycle.textContent = cycleText;
+      }
+      const distMeters = Math.round(this.player.maxDistanceMeters);
+      if (distMeters !== this.hudLastDistMeters) {
+        this.hudLastDistMeters = distMeters;
+        this.statusDist.textContent = `${distMeters} м от входа`;
+      }
     }
 
     const chamberAnomaly = this.eyeTrial.isActive() ? { strength: 0, ndcX: 0.5, ndcY: 0.5 } : this.world.getAnomalyChamberDistortion(this.camera);
     let anomaly = { active: chamberAnomaly.strength > 0, strength: chamberAnomaly.strength, uvX: chamberAnomaly.ndcX, uvY: chamberAnomaly.ndcY, radius: 0.25 };
-    const visibleFields = this.eyeTrial.isActive() ? [] : nearbySpatialFields(this.player.position.x, this.player.position.y, this.player.position.z, this.world.getSeed(), true);
+    // Reuse this frame's spatial fields from updateHazards unless the player teleported > 1m during player.update().
+    const visibleFields = this.eyeTrial.isActive()
+      ? []
+      : this.player.position.distanceToSquared(this.frameSpatialOrigin) <= 1.0
+        ? this.frameSpatialFields
+        : nearbySpatialFields(this.player.position.x, this.player.position.y, this.player.position.z, this.world.getSeed(), true);
     if (visibleFields.length > 0) {
       this.camera.getWorldDirection(this.scratchCamDir);
       for (const field of visibleFields) {
