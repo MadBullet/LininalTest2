@@ -10,6 +10,7 @@ import type { EyeTrialStage } from './EyeTrialStage';
 import { isRecordShelf, type RecordSite } from './RecordPlayerDirector';
 import { isEchoShelf, type EchoSite } from './EchoShelfDirector';
 import { isYellowShelf } from './YellowAnomaly';
+import type { BiomeAnomalySpec } from './GigastructureLandmarks';
 import {
   buildChunkData,
   CHUNK_CELLS,
@@ -3357,6 +3358,19 @@ export class WorldGenerator {
         title: PLAQUE_INSCRIPTIONS[idx][0],
         body: PLAQUE_INSCRIPTIONS[idx][1],
       }));
+  }
+
+  /** Collects all unique thematic 3D biome anomalies across currently loaded chunks. */
+  public getLoadedBiomeAnomalies(): BiomeAnomalySpec[] {
+    const out: BiomeAnomalySpec[] = [];
+    for (const ch of this.chunks.values()) {
+      if (ch.biomeAnomalies && ch.biomeAnomalies.length > 0) {
+        for (let i = 0; i < ch.biomeAnomalies.length; i++) {
+          out.push(ch.biomeAnomalies[i]);
+        }
+      }
+    }
+    return out;
   }
 
   private loadSavedNotes(): void {

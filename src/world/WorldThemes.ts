@@ -321,7 +321,7 @@ export function getEffectiveWorldThemePalette(
 // Per-Biome Subzone Names (so non-archive biomes never display "УЗКИЕ КАТАЛОГИ"!)
 // =============================================================================
 export type BiomeSubzoneKind =
-  // Atrium subzones
+  // Atrium subzones (incl. 4 rare unique hard-to-reach secrets)
   | 'atrium_entry'
   | 'atrium_pools'
   | 'atrium_skybridges'
@@ -332,7 +332,10 @@ export type BiomeSubzoneKind =
   | 'atrium_parkour_chasm'
   | 'atrium_escalator_hall'
   | 'atrium_secret_observatory'
-  // Sluice subzones
+  | 'atrium_secret_conservatory'
+  | 'atrium_secret_acoustic'
+  | 'atrium_secret_sky_booth'
+  // Sluice subzones (incl. 4 rare unique hard-to-reach secrets)
   | 'sluice_entry'
   | 'sluice_canyon'
   | 'sluice_pumping_hall'
@@ -343,7 +346,10 @@ export type BiomeSubzoneKind =
   | 'sluice_monolith'
   | 'sluice_turbine_well'
   | 'sluice_secret_caisson'
-  // Stairwell subzones
+  | 'sluice_secret_abyss_turbine'
+  | 'sluice_secret_pressure_vault'
+  | 'sluice_secret_beacon'
+  // Stairwell subzones (incl. 4 rare unique hard-to-reach secrets)
   | 'stairwell_entry'
   | 'stairwell_shaft'
   | 'stairwell_corridor'
@@ -352,7 +358,10 @@ export type BiomeSubzoneKind =
   | 'stairwell_branch_vestibule'
   | 'stairwell_overpass'
   | 'stairwell_attic_machine'
-  | 'stairwell_secret_inverted';
+  | 'stairwell_secret_inverted'
+  | 'stairwell_secret_phantom_hoist'
+  | 'stairwell_secret_mailbox_shrine'
+  | 'stairwell_secret_payphone_altar';
 
 export const BIOME_SUBZONE_NAMES_RU: Record<BiomeSubzoneKind, string> = {
   atrium_entry: 'Входная галерея',
@@ -364,7 +373,10 @@ export const BIOME_SUBZONE_NAMES_RU: Record<BiomeSubzoneKind, string> = {
   atrium_fragments: 'Осколки тишины',
   atrium_parkour_chasm: 'Обрыв перебежек',
   atrium_escalator_hall: 'Застывший эскалатор',
-  atrium_secret_observatory: 'Купол Антигравитации',
+  atrium_secret_observatory: 'Купол Маятника Фуко',
+  atrium_secret_conservatory: 'Стеклянный Зимний Сад',
+  atrium_secret_acoustic: 'Зал Камертона',
+  atrium_secret_sky_booth: 'Подвесной Командный Пункт',
 
   sluice_entry: 'Входной затвор',
   sluice_canyon: 'Затопленный каньон',
@@ -376,6 +388,9 @@ export const BIOME_SUBZONE_NAMES_RU: Record<BiomeSubzoneKind, string> = {
   sluice_monolith: 'Зал Чёрной Сферы',
   sluice_turbine_well: 'Турбинный колодец',
   sluice_secret_caisson: 'Кессон Обратного Водопада',
+  sluice_secret_abyss_turbine: 'Турбинная Камера №0',
+  sluice_secret_pressure_vault: 'Барокамера Немого Эха',
+  sluice_secret_beacon: 'Подземный Коллекторный Маяк',
 
   stairwell_entry: 'Лестничная площадка №37',
   stairwell_shaft: 'Лестничный пролёт',
@@ -386,6 +401,9 @@ export const BIOME_SUBZONE_NAMES_RU: Record<BiomeSubzoneKind, string> = {
   stairwell_overpass: 'Межэтажный переход',
   stairwell_attic_machine: 'Чердак и машинная',
   stairwell_secret_inverted: 'Квартира №37-Б',
+  stairwell_secret_phantom_hoist: 'Машинная Без Тросов',
+  stairwell_secret_mailbox_shrine: 'Комната Почтовых Ящиков',
+  stairwell_secret_payphone_altar: 'Замурованный Телефонный Узел',
 };
 
 /** Deterministic theme selection for a dream seed (Variant B: any layer can be the starting realm).

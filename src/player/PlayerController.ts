@@ -119,6 +119,9 @@ export class PlayerController {
   private jumpBufferTimer = 0;
   private coyoteTimer = 0;
   private grounded = true;
+  public isGrounded(): boolean {
+    return this.grounded;
+  }
   private hasJumpedInAir = false;
   private springboardReady = false;
   private springboardUsed = false;

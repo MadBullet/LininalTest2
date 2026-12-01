@@ -22,6 +22,7 @@ import { EchoShelfDirector } from './world/EchoShelfDirector';
 import { RecursionAnomalyController } from './world/RecursionAnomaly';
 import { SovietWakeupRoom } from './world/SovietWakeupRoom';
 import { PortalDoorAndElevatorSystem } from './world/PortalDoorAndElevator';
+import { BiomeAnomalySystem } from './world/BiomeAnomalySystem';
 import {
   getEffectiveWorldThemePalette,
   getWorldThemePalette,
@@ -77,6 +78,9 @@ class LiminalLibraryGame {
   private recursionAnomaly!: RecursionAnomalyController;
   private wakeupRoom!: SovietWakeupRoom;
   private portalSystem!: PortalDoorAndElevatorSystem;
+  private biomeAnomalies!: BiomeAnomalySystem;
+  private biomeAnomalySyncTimer = 0;
+  private lastAnnouncedBiomeAnomaly = '';
   private wakeupEyelidBlackout = 0;
   private attachedCollidersScratch: AABBCollider[] = [];
   private lastSubzoneKey = '';
@@ -291,6 +295,7 @@ class LiminalLibraryGame {
     this.recursionAnomaly = new RecursionAnomalyController(this.scene);
     this.wakeupRoom = new SovietWakeupRoom(this.scene, textures);
     this.portalSystem = new PortalDoorAndElevatorSystem(this.scene, textures);
+    this.biomeAnomalies = new BiomeAnomalySystem(this.scene);
     this.flashlightBounce = new FlashlightBounce(this.scene, this.world);
     this.player = new PlayerController(this.camera, this.scene, this.world, this.audio);
     this.player.gazeLock = this.eye;
@@ -320,7 +325,8 @@ class LiminalLibraryGame {
         this.player.blackoutProgress = 0;
         this.player.impactFlash = 0;
         this.deathOverlay.classList.add('hidden');
-        this.enterSovietWakeupRoom(true, true);
+        // Sharp panicked wake-up animation + frightened male gasp/exhales after death!
+        this.enterSovietWakeupRoom(true, true, false, true);
         return true;
       }
       return false;
@@ -1160,6 +1166,8 @@ class LiminalLibraryGame {
         this.audio.setWorldTheme(theme);
       }
       this.portalSystem?.resetForNewRealm();
+      this.biomeAnomalies?.clear();
+      this.lastAnnouncedBiomeAnomaly = '';
       this.syncF4ThemeLabel();
     }
   }
@@ -1169,7 +1177,12 @@ class LiminalLibraryGame {
    * the current biome's rear entrance doorway (`z = 5.20`).
    * The real world is ALREADY generated and standing directly beyond the closed door — ZERO fake loading!
    */
-  private enterSovietWakeupRoom(playBedAnimation = true, rerollRealm = false, doorStartsOpen = false): void {
+  private enterSovietWakeupRoom(
+    playBedAnimation = true,
+    rerollRealm = false,
+    doorStartsOpen = false,
+    panicAfterDeath = false
+  ): void {
     if (!this.wakeupRoom) return;
     if (this.eyeTrial.isActive()) this.eyeTrial.cancel();
 
@@ -1182,6 +1195,8 @@ class LiminalLibraryGame {
       this.audio.setWorldTheme(nextTheme);
       this.recursionAnomaly.resetForNewRealm();
       this.portalSystem?.resetForNewRealm();
+      this.biomeAnomalies?.clear();
+      this.lastAnnouncedBiomeAnomaly = '';
       this.resetHazardsForWorldChange();
       this.syncF4ThemeLabel();
       this.lastBannerBiomeKey = '';
@@ -1191,9 +1206,12 @@ class LiminalLibraryGame {
     }
 
     this.world.setExternalRoomMode(false);
-    this.wakeupRoom.enter(playBedAnimation, doorStartsOpen);
+    this.wakeupRoom.enter(playBedAnimation, doorStartsOpen, panicAfterDeath);
     this.syncAttachedDynamicColliders();
     this.audio.setWakeupAudioMix(1.0, doorStartsOpen ? 0.55 : 0.0);
+    if (playBedAnimation && panicAfterDeath) {
+      this.audio.playPanicWakeupBreath();
+    }
     this.player.toggleFlashlight(false);
     this.player.recursionScale = 1.0;
     const spawnPos = doorStartsOpen
@@ -1230,6 +1248,8 @@ class LiminalLibraryGame {
     this.audio.setWorldTheme(targetTheme);
     this.recursionAnomaly.resetForNewRealm();
     this.portalSystem?.resetForNewRealm();
+    this.biomeAnomalies?.clear();
+    this.lastAnnouncedBiomeAnomaly = '';
     this.player.teleportTo(new THREE.Vector3(0, 0.08, 2.1), 0, -0.03);
     this.player.veilMistPulse = Math.max(this.player.veilMistPulse, 0.55);
     this.audio.playPortalStepWhoosh();
@@ -1254,8 +1274,8 @@ class LiminalLibraryGame {
 
     wakeupBtn?.addEventListener('click', () => {
       if (!this.archiveReady) return;
-      this.enterSovietWakeupRoom(true, true);
-      if (statusEl) statusEl.textContent = 'Пробуждение в Советской комнате (мир уже загружен за дверью)...';
+      this.enterSovietWakeupRoom(true, true, false, true);
+      if (statusEl) statusEl.textContent = 'Резкое пробуждение в Советской комнате (мир уже загружен за дверью)...';
       this.setF4DebugMenuOpen(false);
     });
 
@@ -1287,6 +1307,8 @@ class LiminalLibraryGame {
           this.world.setStairwellVariant(raw, this.player.position.x, this.player.position.y, this.player.position.z);
           this.atmosphere.setWorldTheme('stairwell', raw);
           this.portalSystem?.resetForNewRealm();
+          this.biomeAnomalies?.clear();
+          this.lastAnnouncedBiomeAnomaly = '';
           this.syncF4ThemeLabel();
           this.lastBannerBiomeKey = '';
           this.updateSubzoneStatusQuiet(true);
@@ -1382,6 +1404,8 @@ class LiminalLibraryGame {
     this.audio.setWorldTheme(theme);
     this.recursionAnomaly.resetForNewRealm();
     this.portalSystem?.resetForNewRealm();
+    this.biomeAnomalies?.clear();
+    this.lastAnnouncedBiomeAnomaly = '';
     this.player.teleportTo(new THREE.Vector3(0, 0.05, 2.35), 0, -0.04);
     this.resetHazardsForWorldChange();
     this.syncAttachedDynamicColliders();
@@ -1768,6 +1792,8 @@ class LiminalLibraryGame {
           this.player.position.z
         );
         this.atmosphere.setWorldTheme('stairwell', nextVar);
+        this.biomeAnomalies?.clear();
+        this.lastAnnouncedBiomeAnomaly = '';
         this.syncF4ThemeLabel();
         const pal = getEffectiveWorldThemePalette('stairwell', nextVar);
         this.pendingElevatorVariantBanner = pal.titleRu;
@@ -1787,6 +1813,31 @@ class LiminalLibraryGame {
           true
         );
         this.player.veilMistPulse = Math.max(this.player.veilMistPulse, 0.28);
+      }
+    }
+
+    // Sync & animate all 16 unique live 3D thematic biome anomalies across loaded chunks!
+    if (this.biomeAnomalies) {
+      this.biomeAnomalySyncTimer -= dt;
+      if (this.biomeAnomalySyncTimer <= 0) {
+        this.biomeAnomalySyncTimer = 0.45;
+        this.biomeAnomalies.syncAnomalies(this.world.getLoadedBiomeAnomalies());
+      }
+      const anomFx = this.biomeAnomalies.update(this.elapsed, this.player.position);
+      if (this.player.isPlaying && this.player.phase === 'normal') {
+        if (anomFx.updraftAccel > 0.05) {
+          this.player.velocity.y = Math.min(7.5, this.player.velocity.y + anomFx.updraftAccel * dt);
+        } else if (anomFx.gravityScale < 0.98 && !this.player.isGrounded()) {
+          // Gentle low-G cushion counteracting part of gravity inside floating anomalies
+          const relief = (1.0 - anomFx.gravityScale) * 18.0;
+          this.player.velocity.y += relief * dt;
+        }
+        if (anomFx.activeLabelRu && anomFx.activeLabelRu !== this.lastAnnouncedBiomeAnomaly) {
+          this.lastAnnouncedBiomeAnomaly = anomFx.activeLabelRu;
+          this.showBannerText(`АНОМАЛИЯ · ${anomFx.activeLabelRu.toUpperCase()}`);
+        } else if (!anomFx.activeLabelRu && this.lastAnnouncedBiomeAnomaly) {
+          this.lastAnnouncedBiomeAnomaly = '';
+        }
       }
     }
 

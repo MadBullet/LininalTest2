@@ -93,6 +93,7 @@ export class SovietWakeupRoom {
   private active = false;
   private wakeupTimer = 0;
   private wakeupPlaying = false;
+  private panicWakeup = false;
   private windowSecretRevealed = false;
   private windowSecretCooldown = 0;
   private lastSecretVariant = -1;
@@ -420,7 +421,7 @@ export class SovietWakeupRoom {
   }
 
   /** Enters the physically attached Soviet Wakeup Room (while the target dream world already sits behind the door!). */
-  public enter(playBedAnimation = true, startDoorOpen = false): void {
+  public enter(playBedAnimation = true, startDoorOpen = false, panicAfterDeath = false): void {
     this.active = true;
     this.group.visible = true;
     this.windowSecretRevealed = false;
@@ -435,7 +436,12 @@ export class SovietWakeupRoom {
     this.hasSteppedOutside = false;
 
     this.wakeupPlaying = playBedAnimation;
+    this.panicWakeup = playBedAnimation && panicAfterDeath;
     this.wakeupTimer = playBedAnimation ? 0 : WAKEUP_DURATION;
+  }
+
+  public isPanicWakeup(): boolean {
+    return this.active && this.wakeupPlaying && this.panicWakeup;
   }
 
   /** Completely hides & detaches the bedroom (e.g., in co-op shared spawn or test resets). */
@@ -704,13 +710,72 @@ export class SovietWakeupRoom {
       this.lampBulbMat.color.set('#f4d8a0');
     }
 
-    // Dramatic 3-phase bed wake-up animation in WORLD coordinates (offset by WAKEUP_ROOM_CENTER_Z)
+    // Dramatic bed wake-up animation in WORLD coordinates (offset by WAKEUP_ROOM_CENTER_Z)
+    // Panic mode (`panicAfterDeath = true`) jolts upright sharply with frightened trembling & frantic head glance!
     const cz = WAKEUP_ROOM_CENTER_Z;
     if (this.wakeupPlaying) {
       this.wakeupTimer += clampedDt;
       pose.active = true;
 
-      if (this.wakeupTimer < 0.48) {
+      if (this.panicWakeup) {
+        const PANIC_DUR = 1.68;
+        if (this.wakeupTimer < 0.14) {
+          // Instant terrified eyes snap open!
+          const u = this.wakeupTimer / 0.14;
+          pose.eyelidOpen = Math.min(1, Math.pow(u, 0.45));
+          pose.eyePos.set(-1.92, 0.78 + u * 0.05, cz + 1.62);
+          pose.yaw = -0.35;
+          pose.pitch = 1.18 - u * 0.20;
+          pose.roll = -0.24 + Math.sin(this.wakeupTimer * 58) * 0.025;
+        } else if (this.wakeupTimer < 0.50) {
+          // Explosive jolt upright off the pillow with steep cubic-quintic acceleration & fear shake!
+          const u = (this.wakeupTimer - 0.14) / 0.36;
+          const snap = 1 - Math.pow(1 - u, 4.8);
+          const jitter = (1 - u * 0.5) * 0.018;
+          pose.eyelidOpen = 1;
+          pose.eyePos.set(
+            THREE.MathUtils.lerp(-1.92, -1.46, snap) + Math.sin(this.wakeupTimer * 54) * jitter,
+            THREE.MathUtils.lerp(0.83, 1.32, snap) + Math.sin(u * Math.PI) * 0.07,
+            THREE.MathUtils.lerp(cz + 1.62, cz + 1.00, snap)
+          );
+          pose.yaw = THREE.MathUtils.lerp(-0.35, -1.52, snap);
+          pose.pitch = THREE.MathUtils.lerp(0.98, -0.14, snap) + Math.sin(u * Math.PI) * 0.10;
+          pose.roll = THREE.MathUtils.lerp(-0.22, 0.14, Math.sin(u * Math.PI)) + Math.sin(this.wakeupTimer * 46) * 0.022;
+        } else if (this.wakeupTimer < 1.06) {
+          // Frantic frightened glance left-right across the Soviet room + sharp heaving breath bob!
+          const u = (this.wakeupTimer - 0.50) / 0.56;
+          const breathBob = Math.sin(u * Math.PI * 2.0) * 0.038;
+          const glance = Math.sin(u * Math.PI * 1.85) * 0.36;
+          pose.eyelidOpen = 1;
+          pose.eyePos.set(
+            THREE.MathUtils.lerp(-1.46, -1.16, u),
+            1.32 + u * 0.14 + breathBob,
+            THREE.MathUtils.lerp(cz + 1.00, cz + 0.65, u)
+          );
+          pose.yaw = -1.32 + glance;
+          pose.pitch = -0.09 + breathBob * 1.4;
+          pose.roll = -glance * 0.18;
+        } else if (this.wakeupTimer < PANIC_DUR) {
+          // Rapid scramble up onto feet beside bed with trailing heavy exhale
+          const u = (this.wakeupTimer - 1.06) / (PANIC_DUR - 1.06);
+          const s = 1 - Math.pow(1 - u, 2.8);
+          const settleBob = Math.sin(u * Math.PI) * 0.028;
+          pose.eyelidOpen = 1;
+          pose.eyePos.set(
+            THREE.MathUtils.lerp(-1.16, this.standFeetPos.x, s),
+            THREE.MathUtils.lerp(1.46, 1.62, s) + settleBob,
+            THREE.MathUtils.lerp(cz + 0.65, this.standFeetPos.z, s)
+          );
+          pose.yaw = THREE.MathUtils.lerp(-1.15, pose.standYaw, s);
+          pose.pitch = THREE.MathUtils.lerp(-0.08, pose.standPitch, s);
+          pose.roll = THREE.MathUtils.lerp(0.05, 0.0, s);
+        } else {
+          this.wakeupPlaying = false;
+          this.panicWakeup = false;
+          pose.active = false;
+          pose.justFinishedStandup = true;
+        }
+      } else if (this.wakeupTimer < 0.48) {
         const u = this.wakeupTimer / 0.48;
         pose.eyelidOpen = Math.min(1, u * 1.25);
         pose.eyePos.set(-1.92, 0.78, cz + 1.62);

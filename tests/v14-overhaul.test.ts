@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import * as THREE from 'three';
 import { WorldGenerator, SECTOR_NAMES_RU } from '../src/world/WorldGenerator';
 import {
@@ -15,6 +17,9 @@ import {
   WAKEUP_DOOR_H,
   STAIRWELL_STORY_H,
 } from '../src/world/BiomeGenerators';
+import { generateChunkLandmarks, type BiomeAnomalyKind } from '../src/world/GigastructureLandmarks';
+import { BiomeAnomalySystem } from '../src/world/BiomeAnomalySystem';
+import { AudioEngine } from '../src/audio/AudioEngine';
 import { SovietWakeupRoom, WAKEUP_ROOM_CENTER_Z } from '../src/world/SovietWakeupRoom';
 import { PortalDoorAndElevatorSystem } from '../src/world/PortalDoorAndElevator';
 import { RecursionAnomalyController } from '../src/world/RecursionAnomaly';
@@ -469,9 +474,24 @@ test('v1.5 Post-v1.2.6 Fixes: Wakeup Room isolation, brand-new bedroom door, Sta
       worldTheme: 'stairwell',
       stairwellVariant: 'ruined_overgrown',
     });
-    const pokesIntoBedroom = ch.landmarkParts.some(
-      (p) => p.z + p.sz * 0.5 > WAKEUP_DOOR_PLANE_Z + 0.42 && Math.abs(p.x) < 3.0 && p.y < 3.0
-    );
+    // Bedroom interior volume is x ∈ [-2.40, 2.40], z ∈ [5.20, 9.80], y ∈ [0, 3.10].
+    // Exterior concrete enclosure behind z=10.20, beside |x|>=2.88, and above y>=5.10 is intentional & sealed!
+    const pokesIntoBedroom = ch.landmarkParts.some((p) => {
+      const xMin = p.x - p.sx * 0.5;
+      const xMax = p.x + p.sx * 0.5;
+      const yMin = p.y - p.sy * 0.5;
+      const yMax = p.y + p.sy * 0.5;
+      const zMin = p.z - p.sz * 0.5;
+      const zMax = p.z + p.sz * 0.5;
+      return (
+        xMin < 2.38 &&
+        xMax > -2.38 &&
+        zMax > WAKEUP_DOOR_PLANE_Z + 0.42 &&
+        zMin < 9.75 &&
+        yMin < 3.05 &&
+        yMax > 0.05
+      );
+    });
     assert.equal(pokesIntoBedroom, false, `Stairwell spawn chunk cx=${cx} must not poke geometry into SovietWakeupRoom`);
     assert.equal(ch.landmarkParts.some((p) => p.kind === 'vine_foliage'), false, 'spawn landing has zero flat vine foliage planes');
   }
@@ -614,8 +634,8 @@ test('v1.5 Massive World Expansion & Recursion 3D Floor Miniature across ALL 4 b
   for (const { theme, kind } of expectedSecrets) {
     let foundSecretAnchor = false;
     let foundSecretPlaque = false;
-    for (let cx = -6; cx <= 6 && !foundSecretAnchor; cx++) {
-      for (let cz = -6; cz <= 6 && !foundSecretAnchor; cz++) {
+    for (let cx = -11; cx <= 11 && !foundSecretAnchor; cx++) {
+      for (let cz = -11; cz <= 11 && !foundSecretAnchor; cz++) {
         if (Math.abs(cx) + Math.abs(cz) < 3) continue;
         const ch = buildChunkData(cx, cz, 0, {
           worldSeed: 5555,
@@ -637,5 +657,318 @@ test('v1.5 Massive World Expansion & Recursion 3D Floor Miniature across ALL 4 b
     assert.equal(foundSecretAnchor, true, `Biome "${theme}" generates hard-to-reach secret location "${kind}"`);
     assert.equal(foundSecretPlaque, true, `Secret location "${kind}" rewards explorer with a unique lore plaque`);
   }
+});
+
+test('v1.2.8 Point 1: Stairwell #37 eliminates empty voids across spawn, vestibule, utility tambours, attic, and secret floors (all 3 stories sealed)', () => {
+  const CHUNK = 16.8;
+  const H = STAIRWELL_STORY_H;
+
+  // Helper: check that a world (x, y, z) stands on a solid floor slab in the chunk
+  const hasFloorAt = (ch: ReturnType<typeof buildChunkData>, wx: number, fy: number, wz: number): boolean =>
+    ch.colliders.some(
+      (c) =>
+        !c.railing &&
+        c.minX <= wx &&
+        c.maxX >= wx &&
+        c.minZ <= wz &&
+        c.maxZ >= wz &&
+        c.topY >= fy - 0.12 &&
+        c.minY <= fy + 0.12
+    );
+
+  // 1. Spawn (cx=-1..0, cz=0) & Vestibule (cx=-1..0, cz=-1) cover BOTH inner & outer halves on f=0, 1, 2!
+  for (const cx of [-1, 0]) {
+    for (const cz of [-1, 0]) {
+      const ch = buildChunkData(cx, cz, 0, {
+        worldSeed: 3737,
+        sectorOffsetX: 0,
+        sectorOffsetZ: 0,
+        isAlternateAbyssRealm: false,
+        plaqueVariantCount: 2,
+        worldTheme: 'stairwell',
+        stairwellVariant: 'ruined_overgrown',
+      });
+      const ox = cx * CHUNK;
+      const oz = cz * CHUNK;
+      const outerX = cx === 0 ? ox + 12.6 : ox + 4.2;
+      // Outer half must have solid floors across ALL 3 stories (previously missing!)
+      for (const f of [0, 1, 2]) {
+        assert.equal(
+          hasFloorAt(ch, outerX, f * H, oz + 8.4),
+          true,
+          `Stairwell chunk (${cx},${cz}) outer wing must have solid floor on story f=${f}`
+        );
+      }
+      // Stories f=1 and f=2 directly above spawn/vestibule inner half must be solid floors too!
+      const innerX = cx === 0 ? ox + 4.2 : ox + 12.6;
+      for (const f of [1, 2]) {
+        assert.equal(
+          hasFloorAt(ch, innerX, f * H, oz + 2.5),
+          true,
+          `Stairwell chunk (${cx},${cz}) inner landing must have solid floor on story f=${f}`
+        );
+      }
+    }
+  }
+
+  // 2. Scan a wide patch of Stairwell #37 chunks: EVERY non-shaft chunk must have solid perimeter floor on f=0, 1, 2!
+  let checkedUtilityOrAttic = 0;
+  for (let cx = -5; cx <= 5; cx++) {
+    for (let cz = -5; cz <= 5; cz++) {
+      if ((cx === 0 || cx === -1) && (cz === 0 || cz === -1)) continue;
+      const ch = buildChunkData(cx, cz, 0, {
+        worldSeed: 7373,
+        sectorOffsetX: 0,
+        sectorOffsetZ: 0,
+        isAlternateAbyssRealm: false,
+        plaqueVariantCount: 2,
+        worldTheme: 'stairwell',
+        stairwellVariant: 'ruined_overgrown',
+      });
+      const ox = cx * CHUNK;
+      const oz = cz * CHUNK;
+      // Every stairwell chunk must have solid perimeter landing slabs on ALL 3 stories f=0, 1, 2
+      for (const f of [0, 1, 2]) {
+        assert.equal(
+          hasFloorAt(ch, ox + 1.2, f * H, oz + 1.2),
+          true,
+          `Stairwell chunk (${cx},${cz}) corner must have solid floor slab on story f=${f} (no mid-tambour void!)`
+        );
+        assert.equal(
+          hasFloorAt(ch, ox + CHUNK - 1.2, f * H, oz + CHUNK - 1.2),
+          true,
+          `Stairwell chunk (${cx},${cz}) far corner must have solid floor slab on story f=${f}`
+        );
+      }
+      checkedUtilityOrAttic++;
+    }
+  }
+  assert.ok(checkedUtilityOrAttic >= 100, `Verified ${checkedUtilityOrAttic} Stairwell #37 chunks across all 3 stories`);
+});
+
+test('v1.2.8 Point 2: Sharp panicked post-death wake-up animation & frightened male exhale audio', () => {
+  // 1. Verify panic wakeup animation is noticeably faster & sharper than calm first wake-up
+  const scene = new THREE.Scene();
+  const room = new SovietWakeupRoom(scene, makeTextures());
+
+  // Calm wake-up stays active at t=1.8s (advance in realistic 0.05s frames matching clampedDt)
+  room.enter(true, false, false);
+  assert.equal(room.isPanicWakeup(), false, 'Initial wake-up is calm mode');
+  let calmStep = room.update(0.05, 0.05, new THREE.Vector3(0, 0, WAKEUP_ROOM_CENTER_Z));
+  for (let i = 1; i <= 36; i++) {
+    calmStep = room.update(0.05, 0.05 + i * 0.05, new THREE.Vector3(0, 0, WAKEUP_ROOM_CENTER_Z));
+  }
+  assert.equal(room.isWakeupAnimationPlaying(), true, 'Calm wake-up is still animating at t=1.85s');
+  assert.equal(calmStep.pose.active, true);
+
+  // Panic post-death wake-up jolts upright by t=0.45s and finishes faster (< 1.8s)
+  room.enter(true, false, true);
+  assert.equal(room.isPanicWakeup(), true, 'Post-death wake-up enters panic mode');
+  let snapStep = room.update(0.05, 0.05, new THREE.Vector3(0, 0, WAKEUP_ROOM_CENTER_Z));
+  for (let i = 1; i < 9; i++) {
+    snapStep = room.update(0.05, 0.05 + i * 0.05, new THREE.Vector3(0, 0, WAKEUP_ROOM_CENTER_Z));
+  }
+  assert.equal(snapStep.pose.active, true);
+  assert.equal(snapStep.pose.eyelidOpen, 1, 'Panic wake-up snaps eyelids fully open immediately');
+  assert.ok(snapStep.pose.eyePos.y > 1.20, `Panic wake-up jolts head upright quickly by 0.45s (y=${snapStep.pose.eyePos.y.toFixed(2)})`);
+  let finishedPanic = false;
+  for (let i = 0; i < 30; i++) {
+    const s = room.update(0.05, 0.50 + i * 0.05, new THREE.Vector3(0, 0, WAKEUP_ROOM_CENTER_Z));
+    if (s.pose.justFinishedStandup) finishedPanic = true;
+  }
+  assert.equal(finishedPanic, true, 'Panic wake-up finishes rapidly (~1.68s)');
+  assert.equal(room.isWakeupAnimationPlaying(), false);
+  room.dispose();
+
+  // 2. Verify AudioEngine exposes playPanicWakeupBreath() & required male breath/cloth/heartbeat assets exist on disk
+  const audio = new AudioEngine();
+  assert.equal(typeof audio.playPanicWakeupBreath, 'function', 'AudioEngine exposes playPanicWakeupBreath()');
+  assert.doesNotThrow(() => audio.playPanicWakeupBreath(), 'playPanicWakeupBreath() safely handles headless/uninitialized context');
+  const requiredAssets = [
+    'public/audio/pres_breath_d1.ogg',
+    'public/audio/pres_breath_d2.ogg',
+    'public/audio/pb_studio_male.ogg',
+    'public/audio/cloth_1.ogg',
+    'public/audio/pres_heart_scp.ogg',
+  ];
+  for (const rel of requiredAssets) {
+    const abs = path.resolve(process.cwd(), rel);
+    assert.equal(fs.existsSync(abs), true, `Wake-up breath audio asset exists: ${rel}`);
+  }
+});
+
+test('v1.2.8 Point 3: Archive (Library) is 100% purified with ZERO foreign-biome pieces or Door #37 slabs', () => {
+  const foreignKinds = new Set([
+    'door_37',
+    'stairwell_wall',
+    'stairwell_floor',
+    'stairwell_fresh_wall',
+    'stairwell_burned_wall',
+    'stairwell_raw_concrete',
+    'atrium_concrete',
+    'atrium_ceiling',
+    'sluice_concrete',
+    'pool_tile',
+    'monolith_sphere',
+  ]);
+  for (let cx = -7; cx <= 7; cx++) {
+    for (let cz = -7; cz <= 7; cz++) {
+      // Direct GigastructureLandmarks check for archive
+      const lm = generateChunkLandmarks(cx, cz, 0, 4242, 'archive', 'ruined_overgrown');
+      assert.equal(lm.parts.length, 0, `Archive (${cx},${cz}) must receive 0 foreign landmark parts`);
+      assert.equal(lm.anchors.length, 0, `Archive (${cx},${cz}) must receive 0 foreign landmark anchors`);
+
+      const ch = buildChunkData(cx, cz, 0, {
+        worldSeed: 4242,
+        sectorOffsetX: 0,
+        sectorOffsetZ: 0,
+        isAlternateAbyssRealm: false,
+        plaqueVariantCount: 2,
+        worldTheme: 'archive',
+      });
+      const stray = ch.landmarkParts.find((p) => foreignKinds.has(p.kind));
+      assert.equal(stray, undefined, `Archive chunk (${cx},${cz}) must contain ZERO foreign biome piece (${stray?.kind})`);
+    }
+  }
+});
+
+test('v1.2.8 Points 4 & 5: All 4 biomes have 4 unique rare hard-to-reach secrets & 16 distinct animated 3D thematic anomalies (ZERO repetitive spheres!)', () => {
+  const expectedByBiome: Record<
+    'archive' | 'atrium' | 'sluice' | 'stairwell',
+    { secrets: string[]; anomalies: BiomeAnomalyKind[] }
+  > = {
+    archive: {
+      secrets: [
+        'secret_archive_scriptorium',
+        'secret_archive_card_spire',
+        'secret_archive_frozen_clock',
+        'secret_archive_mirror_rotunda',
+      ],
+      anomalies: [
+        'archive_book_vortex',
+        'archive_living_catalog',
+        'archive_armillary_clock',
+        'archive_mirror_candelabra',
+      ],
+    },
+    atrium: {
+      secrets: [
+        'secret_atrium_pendulum',
+        'secret_atrium_conservatory',
+        'secret_atrium_acoustic_hall',
+        'secret_atrium_sky_booth',
+      ],
+      anomalies: [
+        'atrium_foucault_pendulum',
+        'atrium_light_prism',
+        'atrium_acoustic_fork',
+        'atrium_crt_obelisk',
+      ],
+    },
+    sluice: {
+      secrets: [
+        'secret_sluice_caisson',
+        'secret_sluice_abyss_turbine',
+        'secret_sluice_pressure_vault',
+        'secret_sluice_beacon',
+      ],
+      anomalies: [
+        'sluice_upward_waterfall',
+        'sluice_phantom_rotor',
+        'sluice_standing_membranes',
+        'sluice_abyss_beacon',
+      ],
+    },
+    stairwell: {
+      secrets: [
+        'secret_stairwell_inverted',
+        'secret_stairwell_phantom_hoist',
+        'secret_stairwell_mailbox_shrine',
+        'secret_stairwell_payphone_altar',
+      ],
+      anomalies: [
+        'stairwell_inverted_core',
+        'stairwell_phantom_hoist',
+        'stairwell_letter_swarm',
+        'stairwell_floating_payphone',
+      ],
+    },
+  };
+
+  const allAnomalySpecs: ReturnType<typeof buildChunkData>['biomeAnomalies'] = [];
+
+  for (const theme of ['archive', 'atrium', 'sluice', 'stairwell'] as const) {
+    const foundSecrets = new Set<string>();
+    const foundAnomalies = new Set<BiomeAnomalyKind>();
+    let totalChecked = 0;
+    let totalSecretChunks = 0;
+
+    for (let cx = -13; cx <= 13; cx++) {
+      for (let cz = -13; cz <= 13; cz++) {
+        if (Math.abs(cx) + Math.abs(cz) < 3) continue;
+        totalChecked++;
+        const ch = buildChunkData(cx, cz, 0, {
+          worldSeed: 8181,
+          sectorOffsetX: 0,
+          sectorOffsetZ: 0,
+          isAlternateAbyssRealm: false,
+          plaqueVariantCount: 2,
+          worldTheme: theme,
+          stairwellVariant: 'ruined_overgrown',
+        });
+
+        const secretAnchors = ch.landmarkAnchors.filter((a) => a.kind.startsWith('secret_'));
+        if (secretAnchors.length > 0) {
+          totalSecretChunks++;
+          // ZERO repetitive monolith_sphere props inside any secret location!
+          assert.equal(
+            ch.landmarkParts.some((p) => p.kind === 'monolith_sphere'),
+            false,
+            `Biome "${theme}" secret (${cx},${cz}) must NEVER use repetitive monolith_sphere!`
+          );
+          for (const a of secretAnchors) foundSecrets.add(a.kind);
+        }
+        for (const an of ch.biomeAnomalies) {
+          if (!foundAnomalies.has(an.kind)) {
+            foundAnomalies.add(an.kind);
+            allAnomalySpecs.push(an);
+          }
+        }
+      }
+    }
+
+    // Confirm rarity: secrets appear in < 12% of outer chunks (special & rewarding, never spammy)
+    const rate = totalSecretChunks / Math.max(1, totalChecked);
+    assert.ok(rate > 0.02 && rate < 0.13, `Biome "${theme}" secret spawn rate ${(rate * 100).toFixed(1)}% is genuinely rare (2–13%)`);
+
+    for (const s of expectedByBiome[theme].secrets) {
+      assert.equal(foundSecrets.has(s), true, `Biome "${theme}" generates unique secret POI "${s}"`);
+    }
+    for (const an of expectedByBiome[theme].anomalies) {
+      assert.equal(foundAnomalies.has(an), true, `Biome "${theme}" generates unique thematic anomaly "${an}"`);
+    }
+  }
+
+  // Verify BiomeAnomalySystem builds distinct 3D animated objects for ALL 16 anomaly kinds & triggers effects!
+  assert.equal(allAnomalySpecs.length, 16, 'Collected all 16 unique BiomeAnomalySpec instances across 4 biomes');
+  const scene = new THREE.Scene();
+  const sys = new BiomeAnomalySystem(scene);
+  sys.syncAnomalies(allAnomalySpecs);
+  assert.equal(sys.getActiveCount(), 16, 'BiomeAnomalySystem mounts all 16 unique 3D anomalies');
+
+  // Test proximity physics for upward waterfall (strong updraft!) & book vortex (low-G!)
+  const waterfall = allAnomalySpecs.find((a) => a.kind === 'sluice_upward_waterfall')!;
+  const fxWater = sys.update(1.25, new THREE.Vector3(waterfall.x, waterfall.y, waterfall.z));
+  assert.ok(fxWater.updraftAccel > 4.0, `Upward waterfall generates strong lift (${fxWater.updraftAccel.toFixed(2)})`);
+  assert.ok(fxWater.resonance > 0.5, 'Upward waterfall generates strong proximity resonance');
+  assert.ok(fxWater.activeLabelRu && fxWater.activeLabelRu.length > 3, `Active anomaly label: ${fxWater.activeLabelRu}`);
+
+  const vortex = allAnomalySpecs.find((a) => a.kind === 'archive_book_vortex')!;
+  const fxVortex = sys.update(2.5, new THREE.Vector3(vortex.x, vortex.y, vortex.z));
+  assert.ok(fxVortex.gravityScale < 0.85, `Book vortex softens gravity (${fxVortex.gravityScale.toFixed(2)})`);
+  assert.equal(fxVortex.activeKind, 'archive_book_vortex');
+
+  sys.dispose();
+  assert.equal(sys.getActiveCount(), 0, 'BiomeAnomalySystem cleanly disposes all 3D anomalies');
 });
 

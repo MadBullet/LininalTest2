@@ -107,6 +107,39 @@ export interface BiomeTransitionAnchor {
   labelRu: string;
 }
 
+export type BiomeAnomalyKind =
+  // Archive (4 unique literary / horological / optical anomalies)
+  | 'archive_book_vortex'
+  | 'archive_living_catalog'
+  | 'archive_armillary_clock'
+  | 'archive_mirror_candelabra'
+  // Atrium (4 unique architectural / acoustic / kinetic anomalies)
+  | 'atrium_foucault_pendulum'
+  | 'atrium_light_prism'
+  | 'atrium_acoustic_fork'
+  | 'atrium_crt_obelisk'
+  // Sluices (4 unique hydraulic / pressure / rotational anomalies)
+  | 'sluice_upward_waterfall'
+  | 'sluice_phantom_rotor'
+  | 'sluice_standing_membranes'
+  | 'sluice_abyss_beacon'
+  // Stairwell #37 (4 unique Soviet surreal anomalies)
+  | 'stairwell_inverted_core'
+  | 'stairwell_phantom_hoist'
+  | 'stairwell_letter_swarm'
+  | 'stairwell_floating_payphone';
+
+export interface BiomeAnomalySpec {
+  id: string;
+  kind: BiomeAnomalyKind;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  seed: number;
+  labelRu: string;
+}
+
 export interface LandmarkAnchor {
   x: number;
   y: number;
@@ -123,13 +156,29 @@ export interface LandmarkAnchor {
     | 'door37_enfilade'
     | 'stairwell37_shaft'
     | 'escalator_concourse'
-    | 'secret_atrium_pendulum'
     | 'turbine_well'
-    | 'secret_sluice_caisson'
     | 'attic_machine'
-    | 'secret_stairwell_inverted'
     | 'archive_sky_scriptorium'
-    | 'secret_archive_scriptorium';
+    // 4 Archive rare hard-to-reach secrets
+    | 'secret_archive_scriptorium'
+    | 'secret_archive_card_spire'
+    | 'secret_archive_frozen_clock'
+    | 'secret_archive_mirror_rotunda'
+    // 4 Atrium rare hard-to-reach secrets
+    | 'secret_atrium_pendulum'
+    | 'secret_atrium_conservatory'
+    | 'secret_atrium_acoustic_hall'
+    | 'secret_atrium_sky_booth'
+    // 4 Sluices rare hard-to-reach secrets
+    | 'secret_sluice_caisson'
+    | 'secret_sluice_abyss_turbine'
+    | 'secret_sluice_pressure_vault'
+    | 'secret_sluice_beacon'
+    // 4 Stairwell #37 rare hard-to-reach secrets
+    | 'secret_stairwell_inverted'
+    | 'secret_stairwell_phantom_hoist'
+    | 'secret_stairwell_mailbox_shrine'
+    | 'secret_stairwell_payphone_altar';
   labelRu: string;
 }
 
@@ -729,12 +778,8 @@ export function generateChunkLandmarks(
     else if (sub < 0.86) buildFloatingOffice(out, lx, ly + 1.2, lz);
     else buildPoolLandmark(out, lx, ly, lz, 6.8, 5.2, 2.2, true);
   } else {
-    // Classic Archive: atmospheric liminal landmarks without jarring green Door #37 slabs
-    if (roll < 0.14) {
-      if (sub < 0.34) buildPoolLandmark(out, lx, ly, lz, 7.2, 5.4, 2.2, true);
-      else if (sub < 0.68) buildMonolithSphereAndCamp(out, lx, ly, lz);
-      else buildFloatingOffice(out, lx, ly + 1.5, lz);
-    }
+    // Classic Archive stays 100% pure Library: ZERO alien chunks from Atrium, Sluices, or Stairwell #37!
+    return out;
   }
 
   return out;

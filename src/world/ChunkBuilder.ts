@@ -3,7 +3,7 @@ import type { SurfaceMaterial } from '../audio/AudioEngine';
 export type { SurfaceMaterial };
 import type { StairwellVariant, WorldBiomeTheme } from './WorldThemes';
 import {
-  generateChunkLandmarks,
+  type BiomeAnomalySpec,
   type BiomeTransitionAnchor,
   type ElevatorAnchor,
   type LandmarkAnchor,
@@ -171,6 +171,7 @@ export interface ChunkData {
   portalDoors: PortalDoorAnchor[];
   elevators: ElevatorAnchor[];
   biomeTransitions: BiomeTransitionAnchor[];
+  biomeAnomalies: BiomeAnomalySpec[];
 }
 
 export interface ChunkBuildParams {
@@ -1163,6 +1164,7 @@ export function buildChunkData(cx: number, cz: number, tier: number, params: Chu
     portalDoors: [],
     elevators: [],
     biomeTransitions: [],
+    biomeAnomalies: [],
   };
 
   if (cx === 0 && cz === 0 && tier === 0 && !params.isAlternateAbyssRealm) {
@@ -1246,50 +1248,185 @@ export function buildChunkData(cx: number, cz: number, tier: number, params: Chu
           { minX: midX + 3.24, maxX: midX + 3.56, minZ: midZ - 2.7, maxZ: midZ + 2.7, minY: by - 0.3, topY: by + 3.1, surface: 'wood' }
         );
         chunk.landmarkAnchors.push({ x: midX, y: by + 1.2, z: midZ, kind: 'archive_sky_scriptorium', labelRu: 'Подвесная галерея чтеца' });
-      } else if (hTr > 0.88 && hTr <= 0.94) {
-        // HARD-TO-REACH ARCHIVE SECRET: "Suspended Obsidian Scriptorium" (+9.2m under the vaults!)
-        // Requires climbing bookshelves -> springboard off intermediate +5.8m ledge -> wallrun into hidden +9.2m chamber!
-        const midLedgeY = base + 5.8;
-        const secY = base + 9.2;
-        chunk.landmarkParts.push(
-          // Intermediate parkour step + wallrun timber spine leading up to the secluded vault
-          { kind: 'prop_accent', x: midX - 4.4, y: midLedgeY - 0.18, z: midZ + 2.8, sx: 3.0, sy: 0.36, sz: 3.0, color: 0x4c3421 },
-          { kind: 'prop_accent', x: midX - 3.8, y: midLedgeY + 0.34, z: midZ + 1.8, sx: 1.1, sy: 0.68, sz: 1.1, color: 0x62452a },
-          { kind: 'prop_accent', x: midX - 5.6, y: base + 8.4, z: midZ - 0.6, sx: 0.36, sy: 6.2, sz: 7.4, color: 0x3b2718 },
-          { kind: 'parkour_hint_archive', x: midX - 5.39, y: base + 7.9, z: midZ - 0.6, sx: 0.03, sy: 1.25, sz: 5.2 },
-          // Secret Suspended Scriptorium platform (+9.2m) & four corner reading pillars
-          { kind: 'prop_accent', x: midX, y: secY - 0.22, z: midZ - 1.2, sx: 6.8, sy: 0.44, sz: 6.8, color: 0x462f1d },
-          { kind: 'prop_accent', x: midX - 3.0, y: secY + 1.9, z: midZ - 4.2, sx: 0.42, sy: 3.8, sz: 0.42, color: 0x362315 },
-          { kind: 'prop_accent', x: midX + 3.0, y: secY + 1.9, z: midZ - 4.2, sx: 0.42, sy: 3.8, sz: 0.42, color: 0x362315 },
-          { kind: 'prop_accent', x: midX - 3.0, y: secY + 1.9, z: midZ + 1.8, sx: 0.42, sy: 3.8, sz: 0.42, color: 0x362315 },
-          { kind: 'prop_accent', x: midX + 3.0, y: secY + 1.9, z: midZ + 1.8, sx: 0.42, sy: 3.8, sz: 0.42, color: 0x362315 },
-          // THEMATIC ARCHIVE ANOMALY: "Levitating Folio Monolith" — glossy obsidian sphere encircled by floating shelf fragments & warm ink-gold beam!
-          { kind: 'monolith_sphere', x: midX, y: secY + 2.1, z: midZ - 1.2, sx: 1.50, sy: 1.50, sz: 1.50 },
-          { kind: 'emissive_warm', x: midX, y: secY + 2.1, z: midZ - 1.2, sx: 0.34, sy: 3.8, sz: 0.34, color: 0xf2cd7e },
-          { kind: 'prop_accent', x: midX - 1.8, y: secY + 1.8, z: midZ - 2.4, sx: 0.95, sy: 1.35, sz: 0.36, color: 0x6b4726, rotY: 0.45, rotZ: 0.24 },
-          { kind: 'prop_accent', x: midX + 1.9, y: secY + 2.5, z: midZ - 0.1, sx: 0.85, sy: 1.25, sz: 0.34, color: 0x5c3c20, rotY: -0.52, rotX: 0.28 },
-          { kind: 'prop_accent', x: midX + 0.3, y: secY + 3.2, z: midZ - 2.9, sx: 1.10, sy: 0.36, sz: 0.78, color: 0x7c552e, rotX: -0.22, rotY: 0.35 }
-        );
-        chunk.colliders.push(
-          { minX: midX - 5.9, maxX: midX - 2.9, minZ: midZ + 1.3, maxZ: midZ + 4.3, minY: midLedgeY - 0.36, topY: midLedgeY, surface: 'wood' },
-          { minX: midX - 4.35, maxX: midX - 3.25, minZ: midZ + 1.25, maxZ: midZ + 2.35, minY: midLedgeY, topY: midLedgeY + 0.68, surface: 'wood' },
-          { minX: midX - 5.78, maxX: midX - 5.42, minZ: midZ - 4.3, maxZ: midZ + 3.1, minY: base + 5.3, topY: base + 11.5, surface: 'wood' },
-          { minX: midX - 3.4, maxX: midX + 3.4, minZ: midZ - 4.6, maxZ: midZ + 2.2, minY: secY - 0.44, topY: secY, surface: 'wood' },
-          { minX: midX - 0.75, maxX: midX + 0.75, minZ: midZ - 1.95, maxZ: midZ - 0.45, minY: secY + 1.35, topY: secY + 2.85, surface: 'stone' }
-        );
-        chunk.plaques.push({
-          x: midX,
-          y: secY + 0.04,
-          z: midZ + 1.1,
-          rotY: 0,
-          variant: 0,
-          codeText: 'СЕКРЕТ АРХИВА · ВИСЯЧИЙ СКРИПТОРИЙ',
-          subText: 'Здесь собраны тома, которые ещё не написаны. Их страницы тяжелее камня, но висят в воздухе.',
-          noteId: `secret_archive_scriptorium_${cx}_${cz}_${tier}`,
-          loreIdx: 21,
-        });
-        chunk.lamps.push({ x: midX, y: secY + 3.2, z: midZ - 1.2, intensity: 5.6, unstable: false, phase: hTr * 14, fixture: 'none' });
-        chunk.landmarkAnchors.push({ x: midX, y: secY + 1.5, z: midZ - 1.2, kind: 'secret_archive_scriptorium', labelRu: 'Висячий Скрипторий' });
+      } else if (hTr > 0.875 && hTr <= 0.94) {
+        // 4 RARE, DISTINCT, HARD-TO-REACH ARCHIVE SECRETS (~1.6% each — ZERO generic spheres, 100% pure Library!)
+        const secPick = Math.abs(cx * 11 + cz * 17 + tier * 5) % 4;
+        if (secPick === 0) {
+          // ARCHIVE SECRET #1: "Подвесной Читальный Хор" (+9.2m) — Book Vortex Anomaly!
+          const midLedgeY = base + 5.8;
+          const secY = base + 9.2;
+          chunk.landmarkParts.push(
+            { kind: 'prop_accent', x: midX - 4.4, y: midLedgeY - 0.18, z: midZ + 2.8, sx: 3.0, sy: 0.36, sz: 3.0, color: 0x4c3421 },
+            { kind: 'prop_accent', x: midX - 3.8, y: midLedgeY + 0.34, z: midZ + 1.8, sx: 1.1, sy: 0.68, sz: 1.1, color: 0x62452a },
+            { kind: 'prop_accent', x: midX - 5.6, y: base + 8.4, z: midZ - 0.6, sx: 0.36, sy: 6.2, sz: 7.4, color: 0x3b2718 },
+            { kind: 'parkour_hint_archive', x: midX - 5.39, y: base + 7.9, z: midZ - 0.6, sx: 0.03, sy: 1.25, sz: 5.2 },
+            // Suspended oak choir gallery & central reader's lectern
+            { kind: 'prop_accent', x: midX, y: secY - 0.22, z: midZ - 1.2, sx: 6.8, sy: 0.44, sz: 6.8, color: 0x462f1d },
+            { kind: 'prop_accent', x: midX - 3.0, y: secY + 1.9, z: midZ - 4.2, sx: 0.42, sy: 3.8, sz: 0.42, color: 0x362315 },
+            { kind: 'prop_accent', x: midX + 3.0, y: secY + 1.9, z: midZ - 4.2, sx: 0.42, sy: 3.8, sz: 0.42, color: 0x362315 },
+            { kind: 'prop_accent', x: midX - 3.0, y: secY + 1.9, z: midZ + 1.8, sx: 0.42, sy: 3.8, sz: 0.42, color: 0x362315 },
+            { kind: 'prop_accent', x: midX + 3.0, y: secY + 1.9, z: midZ + 1.8, sx: 0.42, sy: 3.8, sz: 0.42, color: 0x362315 },
+            { kind: 'prop_accent', x: midX, y: secY + 0.62, z: midZ - 1.2, sx: 0.72, sy: 1.24, sz: 0.56, color: 0x5c3a1f }
+          );
+          chunk.colliders.push(
+            { minX: midX - 5.9, maxX: midX - 2.9, minZ: midZ + 1.3, maxZ: midZ + 4.3, minY: midLedgeY - 0.36, topY: midLedgeY, surface: 'wood' },
+            { minX: midX - 4.35, maxX: midX - 3.25, minZ: midZ + 1.25, maxZ: midZ + 2.35, minY: midLedgeY, topY: midLedgeY + 0.68, surface: 'wood' },
+            { minX: midX - 5.78, maxX: midX - 5.42, minZ: midZ - 4.3, maxZ: midZ + 3.1, minY: base + 5.3, topY: base + 11.5, surface: 'wood' },
+            { minX: midX - 3.4, maxX: midX + 3.4, minZ: midZ - 4.6, maxZ: midZ + 2.2, minY: secY - 0.44, topY: secY, surface: 'wood' },
+            { minX: midX - 0.36, maxX: midX + 0.36, minZ: midZ - 1.48, maxZ: midZ - 0.92, minY: secY, topY: secY + 1.24, surface: 'wood' }
+          );
+          chunk.biomeAnomalies.push({
+            id: `anom_arch_vortex_${cx}_${cz}_${tier}`,
+            kind: 'archive_book_vortex',
+            x: midX,
+            y: secY + 1.9,
+            z: midZ - 1.2,
+            radius: 4.8,
+            seed: cx * 31 + cz * 17,
+            labelRu: 'Книжный Вихрь',
+          });
+          chunk.plaques.push({
+            x: midX,
+            y: secY + 0.04,
+            z: midZ + 1.1,
+            rotY: 0,
+            variant: 0,
+            codeText: 'СЕКРЕТ АРХИВА · ЧИТАЛЬНЫЙ ХОР',
+            subText: 'Тома здесь читают сами себя. Если прислушаться к шёпоту страниц — слышно, как переворачивается чужой сон.',
+            noteId: `secret_archive_scriptorium_${cx}_${cz}_${tier}`,
+            loreIdx: 21,
+          });
+          chunk.lamps.push({ x: midX, y: secY + 3.2, z: midZ - 1.2, intensity: 5.4, unstable: false, phase: hTr * 14, fixture: 'none' });
+          chunk.landmarkAnchors.push({ x: midX, y: secY + 1.5, z: midZ - 1.2, kind: 'secret_archive_scriptorium', labelRu: 'Подвесной Читальный Хор' });
+        } else if (secPick === 1) {
+          // ARCHIVE SECRET #2: "Забытый Картотечный Шпиль" (+8.4m) — Living Breathing Drawer Catalog!
+          const secY = base + 8.4;
+          chunk.landmarkParts.push(
+            // Stepping-stone giant pulled-out catalog drawers climbing up to the spire (+4.2, +6.2, +8.4m)
+            { kind: 'prop_accent', x: midX + 4.2, y: base + 4.2, z: midZ + 3.4, sx: 2.2, sy: 0.42, sz: 2.0, color: 0x5c3e24 },
+            { kind: 'prop_accent', x: midX + 3.6, y: base + 6.2, z: midZ + 0.8, sx: 2.2, sy: 0.42, sz: 2.0, color: 0x543820 },
+            { kind: 'prop_accent', x: midX + 3.4, y: base + 6.72, z: midZ + 0.4, sx: 1.0, sy: 0.64, sz: 1.0, color: 0x6b4a2b },
+            { kind: 'parkour_hint_archive', x: midX + 3.4, y: base + 6.72, z: midZ + 0.94, sx: 0.82, sy: 0.44, sz: 0.03 },
+            // Main Catalog Spire balcony (+8.4m)
+            { kind: 'prop_accent', x: midX - 0.6, y: secY - 0.22, z: midZ - 1.6, sx: 6.4, sy: 0.44, sz: 6.4, color: 0x452d1a },
+            { kind: 'prop_accent', x: midX - 0.6, y: secY + 2.2, z: midZ - 1.6, sx: 1.55, sy: 4.4, sz: 1.55, color: 0x3b2616 }
+          );
+          chunk.colliders.push(
+            { minX: midX + 3.1, maxX: midX + 5.3, minZ: midZ + 2.4, maxZ: midZ + 4.4, minY: base + 3.99, topY: base + 4.41, surface: 'wood' },
+            { minX: midX + 2.5, maxX: midX + 4.7, minZ: midZ - 0.2, maxZ: midZ + 1.8, minY: base + 5.99, topY: base + 6.41, surface: 'wood' },
+            { minX: midX + 2.9, maxX: midX + 3.9, minZ: midZ - 0.1, maxZ: midZ + 0.9, minY: base + 6.4, topY: base + 7.04, surface: 'wood' },
+            { minX: midX - 3.8, maxX: midX + 2.6, minZ: midZ - 4.8, maxZ: midZ + 1.6, minY: secY - 0.44, topY: secY, surface: 'wood' },
+            { minX: midX - 1.38, maxX: midX + 0.18, minZ: midZ - 2.38, maxZ: midZ - 0.82, minY: secY, topY: secY + 4.4, surface: 'wood' }
+          );
+          chunk.biomeAnomalies.push({
+            id: `anom_arch_catalog_${cx}_${cz}_${tier}`,
+            kind: 'archive_living_catalog',
+            x: midX - 0.6,
+            y: secY + 2.2,
+            z: midZ - 1.6,
+            radius: 4.6,
+            seed: cx * 23 + cz * 41,
+            labelRu: 'Живой Картотечный Шпиль',
+          });
+          chunk.plaques.push({
+            x: midX - 0.6,
+            y: secY + 0.04,
+            z: midZ + 0.8,
+            rotY: 0,
+            variant: 1,
+            codeText: 'СЕКРЕТ АРХИВА · КАРТОТЕЧНЫЙ ШПИЛЬ',
+            subText: 'Ящики дышат и выдвигаются сами. На каждой карточке — имя человека, который ещё не проснулся.',
+            noteId: `secret_archive_card_spire_${cx}_${cz}_${tier}`,
+            loreIdx: 22,
+          });
+          chunk.lamps.push({ x: midX - 0.6, y: secY + 4.0, z: midZ - 1.6, intensity: 5.0, unstable: true, phase: hTr * 19, fixture: 'none' });
+          chunk.landmarkAnchors.push({ x: midX - 0.6, y: secY + 1.5, z: midZ - 1.6, kind: 'secret_archive_card_spire', labelRu: 'Забытый Картотечный Шпиль' });
+        } else if (secPick === 2) {
+          // ARCHIVE SECRET #3: "Скрипторий Застывших Часов" (+7.2m) — 3-Axis Brass Armillary Chronometer!
+          const secY = base + 7.2;
+          chunk.landmarkParts.push(
+            // Low overhead timber beam (1.40m clean slide clearance) gating the hidden bridge approach!
+            { kind: 'prop_accent', x: midX, y: secY - 0.22, z: midZ + 3.2, sx: 3.4, sy: 0.44, sz: 4.2, color: 0x4b321e },
+            { kind: 'prop_accent', x: midX, y: secY + 2.25, z: midZ + 2.6, sx: 3.6, sy: 1.70, sz: 0.85, color: 0x352213 },
+            { kind: 'parkour_hint_archive', x: midX, y: secY + 1.62, z: midZ + 3.05, sx: 2.2, sy: 0.42, sz: 0.03 },
+            // Octagonal enclosed oak chronometer vault
+            { kind: 'prop_accent', x: midX, y: secY - 0.22, z: midZ - 1.8, sx: 7.2, sy: 0.44, sz: 6.4, color: 0x422b19 },
+            { kind: 'prop_accent', x: midX - 3.4, y: secY + 2.1, z: midZ - 1.8, sx: 0.36, sy: 4.2, sz: 6.2, color: 0x332012 },
+            { kind: 'prop_accent', x: midX + 3.4, y: secY + 2.1, z: midZ - 1.8, sx: 0.36, sy: 4.2, sz: 6.2, color: 0x332012 },
+            { kind: 'prop_accent', x: midX, y: secY + 0.38, z: midZ - 1.8, sx: 1.5, sy: 0.76, sz: 1.5, color: 0x523920 }
+          );
+          chunk.colliders.push(
+            { minX: midX - 1.7, maxX: midX + 1.7, minZ: midZ + 1.1, maxZ: midZ + 5.3, minY: secY - 0.44, topY: secY, surface: 'wood' },
+            { minX: midX - 1.8, maxX: midX + 1.8, minZ: midZ + 2.18, maxZ: midZ + 3.02, minY: secY + 1.40, topY: secY + 3.10, surface: 'wood' },
+            { minX: midX - 3.6, maxX: midX + 3.6, minZ: midZ - 5.0, maxZ: midZ + 1.4, minY: secY - 0.44, topY: secY, surface: 'wood' },
+            { minX: midX - 3.58, maxX: midX - 3.22, minZ: midZ - 4.9, maxZ: midZ + 1.3, minY: secY, topY: secY + 4.2, surface: 'wood' },
+            { minX: midX + 3.22, maxX: midX + 3.58, minZ: midZ - 4.9, maxZ: midZ + 1.3, minY: secY, topY: secY + 4.2, surface: 'wood' },
+            { minX: midX - 0.75, maxX: midX + 0.75, minZ: midZ - 2.55, maxZ: midZ - 1.05, minY: secY, topY: secY + 0.76, surface: 'stone' }
+          );
+          chunk.biomeAnomalies.push({
+            id: `anom_arch_armillary_${cx}_${cz}_${tier}`,
+            kind: 'archive_armillary_clock',
+            x: midX,
+            y: secY + 2.3,
+            z: midZ - 1.8,
+            radius: 5.2,
+            seed: cx * 19 + cz * 37,
+            labelRu: 'Армиллярный Хронометр',
+          });
+          chunk.plaques.push({
+            x: midX + 1.9,
+            y: secY + 0.04,
+            z: midZ - 0.4,
+            rotY: -0.4,
+            variant: 2,
+            codeText: 'СЕКРЕТ АРХИВА · ЗАСТЫВШИЕ ЧАСЫ',
+            subText: 'Три латунных кольца считают секунды, которые выпали из календарного года. Внутри них воздух гуще мёда.',
+            noteId: `secret_archive_frozen_clock_${cx}_${cz}_${tier}`,
+            loreIdx: 23,
+          });
+          chunk.lamps.push({ x: midX, y: secY + 3.8, z: midZ - 1.8, intensity: 5.2, unstable: false, phase: hTr * 9, fixture: 'none' });
+          chunk.landmarkAnchors.push({ x: midX, y: secY + 1.5, z: midZ - 1.8, kind: 'secret_archive_frozen_clock', labelRu: 'Скрипторий Застывших Часов' });
+        } else {
+          // ARCHIVE SECRET #4: "Зеркальная Читальная Ротонда" (+8.0m) — Mirror Tri-Fold Candelabra Anomaly!
+          const secY = base + 8.0;
+          chunk.landmarkParts.push(
+            // Twin opposite wallrun timber fins leading onto the elevated reading rotunda
+            { kind: 'prop_accent', x: midX - 4.2, y: base + 6.4, z: midZ + 2.6, sx: 0.36, sy: 4.8, sz: 5.8, color: 0x3b2718 },
+            { kind: 'parkour_hint_archive', x: midX - 3.99, y: base + 6.6, z: midZ + 2.6, sx: 0.03, sy: 1.2, sz: 4.4 },
+            { kind: 'prop_accent', x: midX + 4.2, y: base + 7.6, z: midZ - 0.8, sx: 0.36, sy: 4.8, sz: 5.8, color: 0x3b2718 },
+            { kind: 'parkour_hint_archive', x: midX + 3.99, y: base + 7.8, z: midZ - 0.8, sx: 0.03, sy: 1.2, sz: 4.4 },
+            // Rotunda gallery floor (+8.0m)
+            { kind: 'prop_accent', x: midX, y: secY - 0.22, z: midZ - 2.0, sx: 6.8, sy: 0.44, sz: 6.4, color: 0x48311f }
+          );
+          chunk.colliders.push(
+            { minX: midX - 4.38, maxX: midX - 4.02, minZ: midZ - 0.3, maxZ: midZ + 5.5, minY: base + 4.0, topY: base + 8.8, surface: 'wood' },
+            { minX: midX + 4.02, maxX: midX + 4.38, minZ: midZ - 3.7, maxZ: midZ + 2.1, minY: base + 5.2, topY: base + 10.0, surface: 'wood' },
+            { minX: midX - 3.4, maxX: midX + 3.4, minZ: midZ - 5.2, maxZ: midZ + 1.2, minY: secY - 0.44, topY: secY, surface: 'wood' }
+          );
+          chunk.biomeAnomalies.push({
+            id: `anom_arch_mirror_${cx}_${cz}_${tier}`,
+            kind: 'archive_mirror_candelabra',
+            x: midX,
+            y: secY + 1.8,
+            z: midZ - 2.0,
+            radius: 4.8,
+            seed: cx * 13 + cz * 29,
+            labelRu: 'Колонна Отражений',
+          });
+          chunk.plaques.push({
+            x: midX - 2.0,
+            y: secY + 0.04,
+            z: midZ + 0.2,
+            rotY: 0.4,
+            variant: 3,
+            codeText: 'СЕКРЕТ АРХИВА · ЗЕРКАЛЬНАЯ РОТОНДА',
+            subText: 'Тройное зеркало отражает свечи, которых здесь нет. Не пытайтесь пересчитать тени за спиной.',
+            noteId: `secret_archive_mirror_rotunda_${cx}_${cz}_${tier}`,
+            loreIdx: 24,
+          });
+          chunk.lamps.push({ x: midX, y: secY + 3.2, z: midZ - 2.0, intensity: 5.0, unstable: true, phase: hTr * 21, fixture: 'none' });
+          chunk.landmarkAnchors.push({ x: midX, y: secY + 1.5, z: midZ - 2.0, kind: 'secret_archive_mirror_rotunda', labelRu: 'Зеркальная Ротонда' });
+        }
       }
 
       // Deeply camouflaged cross-biome wooden cabinet recesses hidden in deep Archive shelves (~6% of chunks)
@@ -1373,30 +1510,7 @@ export function buildChunkData(cx: number, cz: number, tier: number, params: Chu
       }
     }
 
-    // Optional rare archive landmarks (skipped for legacy test seed 1337 to keep exact test baselines)
-    if (params.worldSeed !== 1337) {
-      const lm = generateChunkLandmarks(
-        cx,
-        cz,
-        tier,
-        params.worldSeed,
-        theme,
-        CHUNK_CELLS * GRID_PITCH,
-        tier * TIER_STRIDE
-      );
-      if (lm.parts.length > 0) {
-        for (let i = 0; i < lm.parts.length; i++) chunk.landmarkParts.push(lm.parts[i]);
-      }
-      if (lm.colliders.length > 0) {
-        for (let i = 0; i < lm.colliders.length; i++) chunk.colliders.push(lm.colliders[i]);
-      }
-      if (lm.waters.length > 0) {
-        for (let i = 0; i < lm.waters.length; i++) chunk.waterVolumes.push(lm.waters[i]);
-      }
-      if (lm.anchors.length > 0) {
-        for (let i = 0; i < lm.anchors.length; i++) chunk.landmarkAnchors.push(lm.anchors[i]);
-      }
-    }
+    // Archive stays 100% authentic Library — ZERO alien chunks from Atrium, Sluices, or Stairwell #37!
   }
 
   let cMinY = Infinity;

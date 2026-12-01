@@ -53,6 +53,8 @@ const EXTRA_PRESENCE_FILES = [
   'audio/pw_scpcb_short_3.ogg',
   'audio/pb_studio_female.ogg',
   'audio/pb_studio_male.ogg',
+  'audio/pres_breath_d1.ogg',
+  'audio/pres_breath_d2.ogg',
   'audio/page_turn_real.wav',
   'audio/paper_rustle_real.mp3',
   'audio/conc_walk_1.ogg',
@@ -325,6 +327,133 @@ export class AudioEngine {
     src.connect(g);
     g.connect(this.dryBus);
     src.start(0);
+  }
+
+  /**
+   * Sharp panicked male gasp + 1–2 ragged frightened exhales + rustling bedsheets + fading heartbeat
+   * when jolting awake in bed after death. Routes directly to dryBus (never muted by bedroom walls!).
+   */
+  public playPanicWakeupBreath(): void {
+    if (!this.ctx || !this.dryBus) return;
+    const now = this.ctx.currentTime;
+
+    // 1. Sharp bedsheet / blanket rustle on the jolt upward
+    const clothBuf = this.buffers.get('audio/cloth_1.ogg');
+    if (clothBuf) {
+      const cloth = this.ctx.createBufferSource();
+      cloth.buffer = clothBuf;
+      cloth.playbackRate.value = 1.16 + Math.random() * 0.08;
+      const cg = this.ctx.createGain();
+      cg.gain.setValueAtTime(0.62, now + 0.02);
+      cg.gain.exponentialRampToValueAtTime(0.001, now + 0.65);
+      cloth.connect(cg);
+      cg.connect(this.dryBus);
+      cloth.start(now + 0.02);
+    }
+
+    // Helper: formant-shaped low male panicked exhale layer (reinforces breath samples & works even offline)
+    const triggerFormantExhale = (startAt: number, dur: number, peakGain: number, pitchScale: number) => {
+      if (!this.ctx || !this.dryBus) return;
+      const sampleRate = this.ctx.sampleRate;
+      const frameCount = Math.max(256, Math.floor(sampleRate * dur));
+      const nBuf = this.ctx.createBuffer(1, frameCount, sampleRate);
+      const data = nBuf.getChannelData(0);
+      for (let i = 0; i < frameCount; i++) {
+        data[i] = (Math.random() * 2 - 1) * 0.85;
+      }
+      const nSrc = this.ctx.createBufferSource();
+      nSrc.buffer = nBuf;
+
+      // Male chest / glottal formant pair (~460 Hz & ~1180 Hz) for unmistakable masculine exhale timbre
+      const f1 = this.ctx.createBiquadFilter();
+      f1.type = 'bandpass';
+      f1.frequency.setValueAtTime(460 * pitchScale, startAt);
+      f1.frequency.exponentialRampToValueAtTime(340 * pitchScale, startAt + dur);
+      f1.Q.value = 3.6;
+
+      const f2 = this.ctx.createBiquadFilter();
+      f2.type = 'bandpass';
+      f2.frequency.setValueAtTime(1180 * pitchScale, startAt);
+      f2.frequency.exponentialRampToValueAtTime(860 * pitchScale, startAt + dur);
+      f2.Q.value = 4.2;
+
+      const env = this.ctx.createGain();
+      env.gain.setValueAtTime(0.0001, startAt);
+      env.gain.linearRampToValueAtTime(peakGain, startAt + Math.min(0.065, dur * 0.22));
+      env.gain.exponentialRampToValueAtTime(0.0001, startAt + dur);
+
+      nSrc.connect(f1);
+      nSrc.connect(f2);
+      f1.connect(env);
+      f2.connect(env);
+      env.connect(this.dryBus);
+      nSrc.start(startAt);
+      nSrc.stop(startAt + dur + 0.02);
+    };
+
+    // 2. Primary panicked male gasp/exhale #1 (t + 0.05s) & heavy frightened exhale #2 (t + 0.62s)
+    const d1 = this.buffers.get('audio/pres_breath_d1.ogg') ?? this.buffers.get('audio/pb_studio_male.ogg');
+    const d2 = this.buffers.get('audio/pres_breath_d2.ogg') ?? this.buffers.get('audio/pb_studio_male.ogg');
+    if (d1) {
+      const b1 = this.ctx.createBufferSource();
+      b1.buffer = d1;
+      b1.playbackRate.value = 0.88 + Math.random() * 0.06;
+      const lp1 = this.ctx.createBiquadFilter();
+      lp1.type = 'lowpass';
+      lp1.frequency.value = 2600;
+      const g1 = this.ctx.createGain();
+      g1.gain.setValueAtTime(0.001, now + 0.04);
+      g1.gain.linearRampToValueAtTime(0.82, now + 0.09);
+      g1.gain.exponentialRampToValueAtTime(0.001, now + 0.56);
+      b1.connect(lp1);
+      lp1.connect(g1);
+      g1.connect(this.dryBus);
+      b1.start(now + 0.04);
+      b1.stop(now + 0.60);
+    }
+    triggerFormantExhale(now + 0.05, 0.42, 0.30, 0.96);
+
+    if (d2) {
+      const b2 = this.ctx.createBufferSource();
+      b2.buffer = d2;
+      b2.playbackRate.value = 0.84 + Math.random() * 0.06;
+      const lp2 = this.ctx.createBiquadFilter();
+      lp2.type = 'lowpass';
+      lp2.frequency.value = 2300;
+      const g2 = this.ctx.createGain();
+      g2.gain.setValueAtTime(0.001, now + 0.62);
+      g2.gain.linearRampToValueAtTime(0.70, now + 0.68);
+      g2.gain.exponentialRampToValueAtTime(0.001, now + 1.24);
+      b2.connect(lp2);
+      lp2.connect(g2);
+      g2.connect(this.dryBus);
+      b2.start(now + 0.62);
+      b2.stop(now + 1.28);
+    }
+    triggerFormantExhale(now + 0.63, 0.50, 0.24, 0.88);
+
+    // 3. Soft settling 3rd exhale as the panic eases (t + 1.28s)
+    triggerFormantExhale(now + 1.28, 0.46, 0.13, 0.82);
+
+    // 4. Three rapid pounding heartbeats fading as adrenaline settles
+    const heartBuf = this.buffers.get('audio/pres_heart_scp.ogg') ?? this.buffers.get('audio/presence_heartbeat.wav');
+    if (heartBuf) {
+      const beats: Array<[number, number]> = [
+        [0.06, 0.50],
+        [0.54, 0.36],
+        [1.08, 0.22],
+      ];
+      for (const [offset, vol] of beats) {
+        const hb = this.ctx.createBufferSource();
+        hb.buffer = heartBuf;
+        hb.playbackRate.value = 1.08;
+        const hg = this.ctx.createGain();
+        hg.gain.value = vol;
+        hb.connect(hg);
+        hg.connect(this.dryBus);
+        hb.start(now + offset);
+      }
+    }
   }
 
   public playPencilWindowSecret(): void {
