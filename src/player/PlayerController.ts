@@ -225,6 +225,12 @@ export class PlayerController {
   private lateralEyeOffset = 0;
   private baseFov = 73;
 
+  // Physical wallrun feel: subtle camera buffet shake + upward nod when jumping off
+  private wallrunShakeX = 0;
+  private wallrunShakeZ = 0;
+  private wallrunShakeTimer = 0;
+  private wallrunNodPitch = 0;
+
   // Mantle interpolation state
   private mantleTimer = 0;
   private mantleDuration = 0.36;
@@ -1169,7 +1175,8 @@ export class PlayerController {
         this.neckStrainRoll = 0;
 
         // Gentle, controlled initial upward lift on horizontal wallrun entry (rises only slightly, never skyrocketing!)
-        const upwardArcKick = 0.95 + 0.55 * this.wallSpeedRatio;
+        // +0.08 lift raises the arc apex by ~5 cm at the centre of the run — small but perceptible!
+        const upwardArcKick = 1.03 + 0.55 * this.wallSpeedRatio;
         this.velocity.y = Math.min(0.65, Math.max(0, this.velocity.y * 0.22)) + upwardArcKick;
         this.velocity.x = tx * this.wallSpeed;
         this.velocity.z = tz * this.wallSpeed;
@@ -1243,7 +1250,12 @@ export class PlayerController {
 
     if (this.phase !== 'wallrun_horiz' && this.phase !== 'wallrun_vert') {
       this.neckStrainRoll = THREE.MathUtils.lerp(this.neckStrainRoll, 0, clampedDt * 14);
+      this.wallrunShakeX = THREE.MathUtils.lerp(this.wallrunShakeX, 0, clampedDt * 14);
+      this.wallrunShakeZ = THREE.MathUtils.lerp(this.wallrunShakeZ, 0, clampedDt * 14);
     }
+
+    // Smoothly decay the small upward head nod after jumping off the wall
+    this.wallrunNodPitch = THREE.MathUtils.lerp(this.wallrunNodPitch, 0, clampedDt * 9);
 
     if (this.forwardSpringBoostTimer > 0) {
       this.forwardSpringBoostTimer = Math.max(0, this.forwardSpringBoostTimer - clampedDt);
@@ -1523,6 +1535,8 @@ export class PlayerController {
         this.lateralEyeOffset = 0;
         this.sameWallLockTimer = 0.55;
         this.wallQuickturned = false;
+        // Small smooth upward nod of the head when pushing off the wall (realistic physical feel!)
+        this.wallrunNodPitch = 0.09;
         this.wallApexHangTimer = 0;
         this.audio.playJump('wood');
         this.onLocalActionSfx?.('jump', 'wood');
@@ -1571,6 +1585,13 @@ export class PlayerController {
       this.targetCameraRoll = this.wallQuickturned ? 0 : (this.wallOnRight ? 0.23 : -0.23);
       this.cameraRoll = THREE.MathUtils.lerp(this.cameraRoll, this.targetCameraRoll, clampedDt * 13);
 
+      // Subtle physical camera buffet shake during wallrun — realistic tactile feel of running along the surface!
+      this.wallrunShakeTimer += clampedDt;
+      const shakeAmt = 0.0055 * this.wallSpeedRatio;
+      const t = this.wallrunShakeTimer * 30.0;
+      this.wallrunShakeX = Math.sin(t * 2.3) * shakeAmt;
+      this.wallrunShakeZ = Math.cos(t * 1.9) * shakeAmt * 0.7;
+
       // Rhythmic wallrun footstep pushes along the wooden bookcase
       this.wallStepTimer += clampedDt * (this.wallSpeed / 5.4);
       if (this.wallStepTimer >= 0.20) {
@@ -1600,6 +1621,8 @@ export class PlayerController {
         this.targetCameraRoll = 0;
         this.sameWallLockTimer = 0.55;
         this.wallQuickturned = false;
+        // Small smooth upward nod of the head when pushing off the wall (realistic physical feel!)
+        this.wallrunNodPitch = 0.09;
         this.audio.playJump('wood');
         this.onLocalActionSfx?.('jump', 'wood');
         this.syncCamera(clampedDt, activeSquatOffset);
@@ -2618,8 +2641,8 @@ export class PlayerController {
     );
 
     this.camera.position.set(
-      this.position.x + Math.cos(this.yaw) * bobX + shakeX,
-      this.position.y + eyeY,
+      this.position.x + Math.cos(this.yaw) * bobX + shakeX + this.wallrunShakeX,
+      this.position.y + eyeY + this.wallrunShakeZ,
       this.position.z - Math.sin(this.yaw) * bobX
     );
 
@@ -2634,7 +2657,7 @@ export class PlayerController {
     }
 
     const totalPitch = THREE.MathUtils.clamp(
-      this.pitch + this.springboardView.pitchOffset,
+      this.pitch + this.springboardView.pitchOffset + this.wallrunNodPitch,
       -Math.PI * 0.49,
       Math.PI * 0.49
     );
