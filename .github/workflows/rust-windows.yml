@@ -117,13 +117,25 @@ jobs:
         working-directory: ${{ env.RUST_GAME }}
         shell: bash
         run: |
-          cargo check --all-targets > "$RUNNER_TEMP/check.log" 2>&1 || {
-            tail -n 200 "$RUNNER_TEMP/check.log"
-            exit 1
-          }
+          set +e
+          cargo check --all-targets > "$RUNNER_TEMP/check.log" 2>&1
+          STATUS=$?
+          if [ $STATUS -ne 0 ]; then
+            echo "===== cargo check errors ====="
+            grep -E "^error" -A 8 "$RUNNER_TEMP/check.log" | head -n 150
+            echo "===== end of errors ====="
+            # One annotation per error block, so the failure is readable via the API
+            # (runner logs and artifacts are not always reachable from automation).
+            grep -E "^error(\[E[0-9]+\])?:" "$RUNNER_TEMP/check.log" | head -n 15 | while IFS= read -r line; do
+              clean=$(printf '%s' "$line" | sed 's/%/%25/g;s/\r//g' | cut -c1-400)
+              echo "::error title=cargo check::${clean}"
+            done
+            exit $STATUS
+          fi
 
       - name: Upload compiler log
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: cargo-check-log
@@ -133,6 +145,7 @@ jobs:
 
       - name: Report compiler errors to the commit
         if: failure()
+        continue-on-error: true
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -215,6 +228,7 @@ jobs:
 
       - name: Upload build log
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: cargo-build-log-windows
