@@ -256,30 +256,64 @@ jobs:
         # broken exe is caught before packaging. The GUI binary is only inspected
         # (PE subsystem 2 = WINDOWS_GUI, i.e. no console window), never launched:
         # window creation on a headless runner would block or fail.
+        #
+        # Every check reports through `::error` annotations, because runner logs are
+        # not always readable from automation.
         working-directory: ${{ env.RUST_GAME }}
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          function Check($name, $ok, $detail) {
-            if ($ok) { Write-Host "PASS  $name  $detail" }
-            else { Write-Host "FAIL  $name  $detail"; $script:failed = $true }
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $script:failed = $false
+          $transcript = New-Object System.Collections.Generic.List[string]
+
+          function Note($text) {
+            $transcript.Add($text)
+            Write-Host $text
           }
-          $failed = $false
+
+          function Check($name, $ok, $detail) {
+            if ($ok) { Note "PASS  $name  $detail" }
+            else {
+              Note "FAIL  $name  $detail"
+              Write-Host "::error title=smoke: $name::$detail"
+              $script:failed = $true
+            }
+          }
+
           $headless = "target/release/liminal-library.exe"
           $gui = "target/release/LiminalLibrary.exe"
 
           Check "headless binary exists" (Test-Path $headless) $headless
           Check "gui binary exists" (Test-Path $gui) $gui
-          if (-not $failed) {
-            Get-ChildItem $headless, $gui | ForEach-Object { Write-Host ("      {0} {1:N1} MB" -f $_.Name, ($_.Length / 1MB)) }
+          foreach ($exe in @($headless, $gui)) {
+            if (Test-Path $exe) {
+              $mb = [math]::Round((Get-Item $exe).Length / 1MB, 1)
+              Note "size  $exe  ${mb} MB"
+            }
+          }
+
+          function Run-Exe($name, $exe, $exeArgs) {
+            $out = & $exe @exeArgs 2>&1 | Out-String
+            $code = $LASTEXITCODE
+            Note "--- $name (exit $code) ---"
+            $out.Trim().Split("`n") | Select-Object -First 20 | ForEach-Object { Note "    $_" }
+            Check "$name exit code" ($code -eq 0) "expected 0, got $code"
+            return $out
           }
 
           if (Test-Path $headless) {
-            ./$headless --selftest --seconds 3 2>&1 | Tee-Object -FilePath selftest.txt
-            $selftest = Get-Content selftest.txt -Raw
-            Check "selftest verdict" ($selftest -match 'PASS') "PASS/FAIL line"
-            ./$headless --audio-assets 2>&1 | Select-Object -Last 3 | Write-Host
-            Check "config" ((./$headless --config 2>&1 | Out-String) -match 'seed') "seed line"
+            $selftest = Run-Exe "selftest" $headless @("--selftest", "--seconds", "3")
+            Check "selftest verdict" ($selftest -match 'PASS') "expected a PASS line"
+            $selftest | Set-Content -Path selftest.txt -Encoding utf8
+
+            $assets = & $headless --audio-assets 2>&1 | Out-String
+            $assets.Trim().Split("`n") | Select-Object -Last 3 | ForEach-Object { Note "    $_" }
+            Check "audio-assets exit code" ($LASTEXITCODE -eq 0) "got $LASTEXITCODE"
+
+            $config = & $headless --config 2>&1 | Out-String
+            $config.Trim().Split("`n") | Select-Object -First 5 | ForEach-Object { Note "    $_" }
+            Check "config output" ($config -match 'seed') "expected a seed line"
           }
 
           if (Test-Path $gui) {
@@ -290,11 +324,8 @@ jobs:
             $bytes = $null
           }
 
-          if ($failed) {
-            "smoke test FAILED" | Out-File -FilePath smoke.txt -Append
-            throw "smoke test failed (see FAIL lines above)"
-          }
-          Write-Host "smoke test OK"
+          $transcript | Set-Content -Path smoke.txt -Encoding utf8
+          if ($script:failed) { exit 1 }
 
       - name: Report smoke-test failure
         if: failure()
