@@ -92,7 +92,7 @@ fn execute(invocation: &cli::Invocation) -> report::Output {
             },
         )),
         cli::Command::Config => report::Output::ok(report::config_text(&invocation.config)),
-        cli::Command::AudioAssets => report::Output::ok(report::audio_assets()),
+        cli::Command::AudioAssets => report::Output::ok(liminal_library_cli::audio_assets()),
         cli::Command::Dump { cx, cz, tier } => report::Output::ok(report::dump_text(
             invocation.config.seed,
             liminal_sim::world::ChunkKey::new(*cx, *cz, *tier),

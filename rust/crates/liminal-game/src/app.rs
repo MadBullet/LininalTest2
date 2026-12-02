@@ -71,7 +71,6 @@ impl Default for AppOptions {
 /// threads it owns, not on Bevy's task pool. Bevy's `Res`/`ResMut` require `Send`,
 /// so the sim lives in a `NonSend` resource instead (main thread only, which is
 /// exactly where the fixed-step loop runs).
-#[derive(Default)]
 pub struct SimResource(pub Simulation);
 
 #[derive(Resource, Clone)]
@@ -140,7 +139,7 @@ pub struct AvatarTimers(std::collections::HashMap<u64, AnimClock>);
 /// The sim itself is a `NonSend` resource (not `Send`), so Bevy cannot read it
 /// from a parallel schedule. Everything the renderer needs is copied here once per
 /// frame by `publish_sim_state`, which runs first in the chain.
-#[derive(Resource, Default)]
+#[derive(Resource)]
 pub struct SimView {
     pub position: [f32; 3],
     pub yaw: f32,
@@ -159,8 +158,28 @@ pub struct SimView {
     pub seed: u32,
 }
 
+impl Default for SimView {
+    fn default() -> Self {
+        Self {
+            position: [0.0; 3],
+            yaw: 0.0,
+            pitch: 0.0,
+            roll: 0.0,
+            fov: 1.2566,
+            flashlight_on: false,
+            stats: SimStats::default(),
+            breach: false,
+            loaded_chunks: Vec::new(),
+            peers: Vec::new(),
+            roster: Vec::new(),
+            local_name: String::new(),
+            seed: 0,
+        }
+    }
+}
+
 /// Per-frame copy of one remote reader.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct PeerView {
     pub id: u64,
     pub position: [f32; 3],
@@ -253,7 +272,7 @@ pub fn run(options: AppOptions) {
     let exposure = Exposure { ev100: post.exposure };
     let mut app: App = App::new();
 
-    app.insert_resource(options.config.clone())
+    app.insert_resource(ConfigResource(options.config.clone()))
         .insert_non_send_resource(SimResource(Simulation::new(options.config.clone())))
         .insert_resource(InputResource(InputState::new(options.config.mouse_sensitivity)))
         .insert_resource(PaletteResource(palette))
