@@ -41,9 +41,9 @@ const STAND_PLAYER_HEIGHT = 1.80;
 const CROUCH_PLAYER_HEIGHT = 1.14;
 const PLAYER_RADIUS = 0.27;
 
-const WALK_SPEED = 4.15;
+const WALK_SPEED = 3.8;   // пешком (удерживайте Alt)
 const CROUCH_SPEED = 2.25;
-const SPRINT_SPEED = 6.85;
+const RUN_SPEED = 7.6;    // бег — автонабор скорости, предельная чуть выше
 const GRAVITY = 20.5;
 const JUMP_VELOCITY = 7.35;
 // Springboard rebounds off low raised surfaces (book stacks, steps, tables,
@@ -60,7 +60,7 @@ const SPRINGBOARD_POST_MANTLE_FWD_DURATION = 0.085; // Brief beat after ledge pu
 const SPRINGBOARD_UP_VELOCITY = 11.85;
 const SPRINGBOARD_UP_MAX_CARRY = 3.15; // Vertical-focused Catalyst rebound (less forward overshooting)
 const SPRINGBOARD_FWD_UP_VELOCITY = 7.45;
-const SPRINGBOARD_FWD_SPEED = 11.6;
+const SPRINGBOARD_FWD_SPEED = 12.6;
 const SPRINGBOARD_FWD_BOOST_TIME = 0.85;
 const SPRINGBOARD_GRACE_TIME = 0.14;
 
@@ -632,10 +632,14 @@ export class PlayerController {
   private handleCrouchOrSlidePress(): void {
     if (this.phase !== 'normal') return;
 
-    const sprinting = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    const forward =
+      (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
+      (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
+    const walking = this.keys.has('AltLeft') || this.keys.has('AltRight');
+    const running = forward > 0 && !this.isCrouching && !this.isRolling && !walking;
     const horizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
 
-    if (this.grounded && !this.isSliding && sprinting && horizSpeed >= 4.9) {
+    if (this.grounded && !this.isSliding && running && horizSpeed >= 4.9) {
       // Initiate Mirror's Edge Sprint Power-Slide!
       this.isSliding = true;
       this.isCrouching = true;
@@ -1150,7 +1154,7 @@ export class PlayerController {
         // Entry speed governs arc height, curvature, and duration!
         this.wallSpeed = THREE.MathUtils.clamp(totalHorizSpeed * 0.98, 3.65, 7.35);
         this.wallSpeedRatio = THREE.MathUtils.clamp(
-          (this.wallSpeed - 3.45) / (SPRINT_SPEED - 3.45),
+          (this.wallSpeed - 3.45) / (RUN_SPEED - 3.45),
           0.15,
           1.15
         );
@@ -1263,7 +1267,7 @@ export class PlayerController {
     // Smoothly decay the small upward head nod after jumping off the wall
     this.wallrunNodPitch = THREE.MathUtils.lerp(this.wallrunNodPitch, 0, clampedDt * 9);
     // Smoothly decay the downward head nod after taking off from a jump
-    this.jumpNodPitch = THREE.MathUtils.lerp(this.jumpNodPitch, 0, clampedDt * 10);
+    this.jumpNodPitch = THREE.MathUtils.lerp(this.jumpNodPitch, 0, clampedDt * 6);
 
     if (this.forwardSpringBoostTimer > 0) {
       this.forwardSpringBoostTimer = Math.max(0, this.forwardSpringBoostTimer - clampedDt);
@@ -1810,8 +1814,8 @@ export class PlayerController {
     const strafe =
       (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
       (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
-    const sprinting =
-      !this.isCrouching && !this.isRolling && (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight'));
+    const walking = this.keys.has('AltLeft') || this.keys.has('AltRight');
+    const running = forward > 0 && !walking && !this.isCrouching && !this.isRolling;
 
     const sinY = Math.sin(this.yaw);
     const cosY = Math.cos(this.yaw);
@@ -1868,21 +1872,27 @@ export class PlayerController {
       const waterDrag = this.inShallowWater ? 0.84 : 1.0;
       const scaleMoveFactor = Math.max(0.32, this.recursionScale);
 
-      // Smooth sprint acceleration: ramp sprintLerp 0->1 over ~1.5-2s when holding Shift + moving forward
-      const sprintTarget = sprinting && forward > 0 && !this.isCrouching ? 1 : 0;
-      const sprintRampSpeed = 0.65; // ~1.5s for full ramp-up
-      if (sprintTarget > this.sprintLerp) {
-        this.sprintLerp = Math.min(1, this.sprintLerp + clampedDt * sprintRampSpeed);
-      } else if (sprintTarget < this.sprintLerp) {
-        this.sprintLerp = Math.max(0, this.sprintLerp - clampedDt * sprintRampSpeed);
+      // Automatic speed ramp: walking (Alt) = fixed slow speed, running = auto accel up to RUN_SPEED
+      // Only ramp on the ground — in the air we keep the takeoff speed so jump arcs stay predictable!
+      if (this.grounded) {
+        const runTarget = running ? 1 : 0;
+        const runRampSpeed = 1.3; // ~0.8s for full ramp-up — snappier auto-accel
+        if (runTarget > this.sprintLerp) {
+          this.sprintLerp = Math.min(1, this.sprintLerp + clampedDt * runRampSpeed);
+        } else if (runTarget < this.sprintLerp) {
+          this.sprintLerp = Math.max(0, this.sprintLerp - clampedDt * runRampSpeed);
+        }
       }
 
-      // Blend walk <-> sprint based on sprintLerp
-      const walkSpeed = WALK_SPEED;
-      const sprintSpeed = SPRINT_SPEED;
+      // Blend walk <-> run based on sprintLerp (sprintLerp only matters when grounded)
+      const runSpeed = RUN_SPEED;
       const baseSpeed = this.isCrouching
         ? CROUCH_SPEED
-        : walkSpeed + (sprintSpeed - walkSpeed) * this.sprintLerp;
+        : walking
+        ? WALK_SPEED
+        : this.grounded
+        ? WALK_SPEED + (runSpeed - WALK_SPEED) * this.sprintLerp
+        : WALK_SPEED;
 
       const targetSpeed = baseSpeed * squatSlowdown * waterDrag * scaleMoveFactor * (wishLen > 0 ? 1 : 0);
       const curHorizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
@@ -1965,15 +1975,12 @@ export class PlayerController {
       this.springboardGraceCollider = null;
       this.velocity.y = JUMP_VELOCITY;
       // Head nod downward on takeoff for physical jump feel
-      this.jumpNodPitch = 0.07;
+      this.jumpNodPitch = 0.05;
       if (this.isSliding) {
         // Slide-jump preserves forward momentum cleanly!
         this.isSliding = false;
         this.isCrouching = false;
         this.targetCameraRoll = 0;
-      } else if (sprinting && wishLen > 0) {
-        this.velocity.x += wishX * 0.75;
-        this.velocity.z += wishZ * 0.75;
       } else if (this.isCrouching && this.canStandUp()) {
         this.isCrouching = false;
       }
@@ -2064,16 +2071,16 @@ export class PlayerController {
     // Footstep cadence & headbob on ground
     const horizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
     if (this.grounded && !this.isSliding && !this.isRolling && horizSpeed > 0.45) {
-      const stepFreq = sprinting ? 11.2 : this.isCrouching ? 6.0 : 8.2;
-      const refSpeed = sprinting ? SPRINT_SPEED : this.isCrouching ? CROUCH_SPEED : WALK_SPEED;
+      const stepFreq = running ? 11.2 : this.isCrouching ? 6.0 : 8.2;
+      const refSpeed = running ? RUN_SPEED : this.isCrouching ? CROUCH_SPEED : WALK_SPEED;
       const previousHalfCycle = Math.floor(this.bobPhase / Math.PI);
       this.bobPhase += clampedDt * stepFreq * (horizSpeed / refSpeed);
       if (Math.floor(this.bobPhase / Math.PI) > previousHalfCycle) {
-        const isRun = sprinting && !this.isCrouching;
+        const isRun = running && !this.isCrouching;
         this.audio.playFootstep(this.currentSurface, isRun);
         this.onLocalActionSfx?.(isRun ? 'step_sprint' : 'step_walk', this.currentSurface);
       }
-      const targetBob = sprinting ? 0.066 : this.isCrouching ? 0.022 : 0.042;
+      const targetBob = running ? 0.066 : this.isCrouching ? 0.022 : 0.042;
       this.bobAmount = THREE.MathUtils.lerp(this.bobAmount, targetBob, clampedDt * 10);
     } else {
       this.bobAmount = THREE.MathUtils.lerp(this.bobAmount, 0, clampedDt * 8);
@@ -2107,7 +2114,7 @@ export class PlayerController {
       targetFov = this.baseFov + 4.5;
     } else if (this.isSliding) {
       targetFov = this.baseFov + 5.5;
-    } else if (sprinting && horizSpeed > 4.5) {
+    } else if (running && horizSpeed > 4.5) {
       targetFov = this.baseFov + 4.5;
     }
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
