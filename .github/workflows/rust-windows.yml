@@ -230,6 +230,27 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      - name: Report smoke-test failure
+        if: failure()
+        continue-on-error: true
+        shell: bash
+        run: |
+          mkdir -p .ci-logs
+          {
+            echo "# smoke test (windows)"
+            echo "commit: ${GITHUB_SHA}"
+            echo "run: ${GITHUB_RUN_ID}"
+            echo
+            echo '```'
+            cat rust/crates/liminal-game/smoke.txt 2>/dev/null || echo "smoke.txt missing"
+            echo '```'
+          } > .ci-logs/smoke-windows.md
+          git config user.name "ci-bot"
+          git config user.email "ci-bot@users.noreply.github.com"
+          git add -f .ci-logs/smoke-windows.md
+          git commit -m "ci: smoke test log for ${GITHUB_SHA} [skip ci]" || exit 0
+          git push || true
+
       - name: Publish the build log to the repository
         if: failure()
         continue-on-error: true
@@ -290,8 +311,8 @@ jobs:
             $bytes = $null
           }
 
+          Write-Host "smoke test OK" | Out-File -FilePath smoke.txt -Append
           if ($failed) { throw "smoke test failed (see FAIL lines above)" }
-          Write-Host "smoke test OK"
 
       - name: Stage the distributable
         shell: bash
