@@ -132,9 +132,20 @@ headless binary built on it; it also explains how to get the graphical build whe
 
 `app.rs` contains the ECS shell: window, camera + bloom + exposure, flashlight
 spotlight glued to the eye, chunk mesh upload/despawn, lamp point lights, avatar
-spawning from the shared unit cube, spatial audio playback and HUD text. `main.rs`
-reuses `liminal-cli` for `--selftest`/`--bench`/`--dump`/`--config`/`--audio-assets`
-and adds `--game`, `--fullscreen` and `--assets <dir>`.
+spawning from the shared unit cube, spatial audio playback and HUD text.
+
+The crate builds **two binaries**, on purpose:
+
+| Binary | What it is |
+| --- | --- |
+| `LiminalLibrary.exe` | **the game**. `windows_subsystem = "windows"`, so no console window; running it without arguments starts the game. Takes `--seed N`, `--fullscreen`, `--assets <dir>`, and `--help`/`--version`/`--config`/`--audio-assets` (which print to `liminal-rust.log`, since there is no console). |
+| `liminal-library.exe` | headless runner: `--selftest`, `--bench`, `--dump`, `--config`, `--audio-assets`. This is what CI smoke-tests. |
+
+A GUI binary has nowhere to print, so every failure path is made visible: a panic is
+written to `liminal-rust.log` next to the executable *and* shown in a native message
+box, and a startup banner (version, seed, asset root, fullscreen) is appended to the
+same log so a player's report is actionable. Never launch the GUI binary from a script
+or CI -- a message box would block forever; check the PE subsystem instead.
 
 ## What is and is not verified
 
@@ -180,16 +191,19 @@ git tag rust-v0.1.AR && git push origin rust-v0.1.AR
 ```
 
 The workflow runs three jobs: offline `cargo test --workspace` (no network), a Linux
-`cargo check` of the Bevy crate (fast API feedback), then the Windows release build whose
-`.exe` is smoke-tested with `--selftest` before packaging. A broken simulation or a
-broken exe can therefore never produce a release asset. If a build fails, its compiler log
-is committed to `.ci-logs/` so it can be read from any clone.
+`cargo check` of the Bevy crate (fast API feedback), then the Windows release build. That
+job smoke-tests `liminal-library.exe` with `--selftest` and asserts that
+`LiminalLibrary.exe` has **PE subsystem 2** (`WINDOWS_GUI`), i.e. that the shipped game
+really is a windowed build and can never again regress into a console binary that flashes
+and exits. Each check reports as its own annotation, so a failure is readable straight
+from the checks API. If a build fails, its compiler log is committed to `.ci-logs/` so it
+can be read from any clone.
 
 Building the client locally:
 
 ```bash
 cd rust/crates/liminal-game
-cargo run --release -- --game --seed 1337 --assets ../../../public
+cargo run --release --bin LiminalLibrary -- --seed 1337 --assets ../../../public
 ```
 
 `--assets` points the asset root at a folder containing `audio/`; it defaults to
