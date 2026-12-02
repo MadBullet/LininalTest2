@@ -235,6 +235,10 @@ jobs:
         continue-on-error: true
         shell: bash
         run: |
+          echo "::group::smoke.txt"
+          cat rust/crates/liminal-game/smoke.txt 2>&1 || echo "smoke.txt missing"
+          ls -la rust/crates/liminal-game/target/release/*.exe 2>&1 || true
+          echo "::endgroup::"
           mkdir -p .ci-logs
           {
             echo "# smoke test (windows)"
@@ -311,8 +315,11 @@ jobs:
             $bytes = $null
           }
 
-          Write-Host "smoke test OK" | Out-File -FilePath smoke.txt -Append
-          if ($failed) { throw "smoke test failed (see FAIL lines above)" }
+          if ($failed) {
+            "smoke test FAILED" | Out-File -FilePath smoke.txt -Append
+            throw "smoke test failed (see FAIL lines above)"
+          }
+          Write-Host "smoke test OK"
 
       - name: Stage the distributable
         shell: bash
