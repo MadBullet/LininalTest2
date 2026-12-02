@@ -164,15 +164,26 @@ and produces `LiminalLibraryRust_<version>_win64.zip` (exe + `audio/` + notices)
 raw `.exe` artifact. It runs on every push that touches `rust/`, on tags matching
 `rust-v*`, and on demand.
 
-To get a downloadable build right now: **Actions → “Rust 0.1 Edition — Windows build” →
-Run workflow** (tick `make_release` to also publish a GitHub release), or
+**Download:** [release `rust-v0.1.AR`](../../releases/tag/rust-v0.1.AR) —
+`LiminalLibraryRust_0.1.AR_win64.zip` (exe + `audio/` + notices), built by CI on
+`windows-latest`.
+
+Versioning: the edition has its own line, **0.1.AR**, tagged `rust-v0.1.AR`, so it never
+collides with the web build's `v1.2.9` releases. Cargo keeps semver (`0.1.0`) because
+`0.1.AR` is not valid semver; everything user-facing says `0.1.AR`.
+
+To rebuild: **Actions → “Rust 0.1 Edition — Windows build” → Run workflow** (tick
+`make_release` to publish a release), or
 
 ```bash
-git tag rust-v0.1.0 && git push origin rust-v0.1.0
+git tag rust-v0.1.AR && git push origin rust-v0.1.AR
 ```
 
-The workflow also runs the offline `cargo test --workspace` job first, so a broken
-simulation can never produce a release asset.
+The workflow runs three jobs: offline `cargo test --workspace` (no network), a Linux
+`cargo check` of the Bevy crate (fast API feedback), then the Windows release build whose
+`.exe` is smoke-tested with `--selftest` before packaging. A broken simulation or a
+broken exe can therefore never produce a release asset. If a build fails, its compiler log
+is committed to `.ci-logs/` so it can be read from any clone.
 
 Building the client locally:
 
