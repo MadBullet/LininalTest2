@@ -115,7 +115,29 @@ jobs:
         # No `--locked` on purpose: the game crate has no committed lockfile yet
         # (it cannot be generated without network access), so let cargo resolve it.
         working-directory: ${{ env.RUST_GAME }}
-        run: cargo build --release
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo build --release 2>&1 | tee build.log
+
+      - name: Report compiler errors to the commit
+        # Runner logs are not always reachable from automation; a commit comment with
+        # the first errors makes a failed build debuggable through the REST API.
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          LOG="rust/crates/liminal-game/build.log"
+          {
+            echo "### Rust 0.1 client build failed"
+            echo
+            echo '```'
+            grep -n -E "^(error(\[E[0-9]+\])?|warning: unused)" -A 12 "$LOG" | head -n 300 || echo "no compiler errors captured"
+            echo '```'
+          } > "$RUNNER_TEMP/body.md"
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" \
+            -F body=@"$RUNNER_TEMP/body.md" || true
 
       - name: Smoke-test the binary without a GPU
         # `--selftest` runs the same headless simulation the exe ships with, so we
