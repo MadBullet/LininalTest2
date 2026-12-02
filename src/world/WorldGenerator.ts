@@ -338,6 +338,15 @@ export class WorldGenerator {
     return this.regionBatcher.getRegionMeshes();
   }
 
+  /**
+   * Прекомпилирует шейдеры для новых регионов — ограниченное количество за кадр,
+   * чтобы первый рендер не verursacht фриз.
+   * Возвращает true, если в очереди ещё есть группы для компиляции.
+   */
+  public compileShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera): boolean {
+    return this.regionBatcher.compileShaders(renderer, camera);
+  }
+
   public getRenderTotals(): RegionRenderTotals {
     return this.regionBatcher.getRenderTotals();
   }

@@ -214,6 +214,10 @@ export class RegionMeshBatcher {
   private readonly dummy = new THREE.Object3D();
   private readonly scratchBox = new THREE.Box3();
   private readonly scratchPoint = new THREE.Vector3();
+  // Очередь групп регионов, которым требуется прекомпиляция шейдеров (чтобы избежать фризов при первом рендере!)
+  private readonly pendingShaderCompile: THREE.Group[] = [];
+  // Сколько групп компилировать за один кадр — предотвращает большой единовременный фриз!
+  public static readonly MAX_SHADER_COMPILE_PER_FRAME = 1;
 
   constructor(private readonly assets: RegionSharedAssets) {
     this.rootGroup.name = 'WorldRegionsRoot';
@@ -242,6 +246,25 @@ export class RegionMeshBatcher {
 
   public getRegionCount(): number {
     return this.regions.size;
+  }
+
+  /**
+   * Прекомпилирует шейдеры для ограниченного количества групп регионов за один кадр.
+   * Вызывается из анимационного цикла, чтобы первый рендер нового региона не verursacht фриз.
+   * Возвращает true, если в очереди ещё есть нескомпилированные группы.
+   */
+  public compileShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera, maxPerFrame = RegionMeshBatcher.MAX_SHADER_COMPILE_PER_FRAME): boolean {
+    let compiled = 0;
+    while (this.pendingShaderCompile.length > 0 && compiled < maxPerFrame) {
+      const group = this.pendingShaderCompile.shift()!;
+      try {
+        renderer.compile(group, camera);
+      } catch {
+        // Игнорируем ошибки компиляции отдельных шейдеров — игра продолжится без них.
+      }
+      compiled++;
+    }
+    return this.pendingShaderCompile.length > 0;
   }
 
   public getRegionMeshes(): THREE.InstancedMesh[] {
@@ -386,6 +409,8 @@ export class RegionMeshBatcher {
         const bucket = this.buildRegionBucket(regionKey, rx, rz, tier, regionChunks, filters);
         this.regions.set(regionKey, bucket);
         this.rootGroup.add(bucket.group);
+        // Ставим группу в очередь на прекомпиляцию шейдеров — первый рендер не должен powodować фриза!
+        this.pendingShaderCompile.push(bucket.group);
       }
       rebuilt++;
 

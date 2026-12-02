@@ -1002,6 +1002,12 @@ class LiminalLibraryGame {
         }
       }
 
+      if (e.code === 'F11' && !e.repeat && this.archiveReady) {
+        e.preventDefault();
+        this.toggleFullscreen();
+        return;
+      }
+
       if (e.code === 'F4' && !e.repeat && this.archiveReady) {
         e.preventDefault();
         this.toggleF4DebugMenu();
@@ -1074,6 +1080,18 @@ class LiminalLibraryGame {
     this.switchMenuTab(tab);
     if (document.pointerLockElement) {
       document.exitPointerLock();
+    }
+  }
+
+  /** Переключение полноэкранного режима по F11. */
+  private toggleFullscreen(): void {
+    const canvas = this.renderer.domElement;
+    if (!document.fullscreenElement) {
+      canvas.requestFullscreen().catch(() => {
+        // Fullscreen may be blocked by browser policy — silently ignore.
+      });
+    } else {
+      document.exitFullscreen();
     }
   }
 
@@ -1883,6 +1901,10 @@ class LiminalLibraryGame {
     // A host pausing its own controls must not freeze shared world physics for guests.
     const worldDt = this.player.isPlaying || this.coop.getStatusSnapshot().inRoom ? dt : 0;
     const nearestLampDist = closedInsideBedroom ? 6.0 : this.world.updatePerFrame(this.camera, this.elapsed, worldDt);
+    // Прекомпиляция шейдеров новых регионов — 1 группа за кадр, чтобы первый рендер не вызывал фриз!
+    if (this.world) {
+      this.world.compileShaders(this.renderer, this.camera);
+    }
     const downwardSpeed = Math.max(0, -this.player.velocity.y);
     const desolationBlend = playerInsideBedroom
       ? 0
