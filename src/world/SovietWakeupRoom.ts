@@ -11,7 +11,7 @@ import {
   WAKEUP_DOOR_H,
   WAKEUP_DOOR_HALF_W,
   WAKEUP_DOOR_PLANE_Z,
-} from './BiomeGenerators';
+} from './biome/biomeShared';
 
 export type WakeupRoomPromptKind = 'door' | 'window' | null;
 

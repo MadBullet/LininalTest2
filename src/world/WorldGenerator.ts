@@ -51,10 +51,12 @@ import type {
 } from './GigastructureLandmarks';
 import {
   getBiomeSubzoneAtWorldPos,
+} from './biome/biomeDispatcher';
+import {
   WAKEUP_DOOR_H,
   WAKEUP_DOOR_HALF_W,
   WAKEUP_DOOR_PLANE_Z,
-} from './BiomeGenerators';
+} from './biome/biomeShared';
 
 export {
   GRID_PITCH,

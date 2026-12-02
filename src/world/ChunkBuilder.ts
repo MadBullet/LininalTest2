@@ -11,7 +11,7 @@ import {
   type PortalDoorAnchor,
   type WaterVolume,
 } from './GigastructureLandmarks';
-import { buildDedicatedBiomeChunk } from './BiomeGenerators';
+import { buildDedicatedBiomeChunk } from './biome/biomeDispatcher';
 import {
   PLAQUE_LORE_ENTRIES,
   INTRO_LORE_INDEX,
