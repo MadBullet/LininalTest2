@@ -114,11 +114,16 @@ jobs:
       - name: cargo build --release (Bevy client)
         # No `--locked` on purpose: the game crate has no committed lockfile yet
         # (it cannot be generated without network access), so let cargo resolve it.
+        # `2>&1` is redirected to a *repository-external* log so a failed build can
+        # be diagnosed through the commit comment posted by the next step.
         working-directory: ${{ env.RUST_GAME }}
         shell: bash
         run: |
-          set -o pipefail
-          cargo build --release 2>&1 | tee build.log
+          cargo build --release > "$RUNNER_TEMP/build.log" 2>&1 || {
+            echo "=== cargo build failed; last 120 lines: ==="
+            tail -n 120 "$RUNNER_TEMP/build.log"
+            exit 1
+          }
 
       - name: Report compiler errors to the commit
         # Runner logs are not always reachable from automation; a commit comment with
@@ -128,12 +133,18 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          LOG="rust/crates/liminal-game/build.log"
+          LOG="$RUNNER_TEMP/build.log"
           {
             echo "### Rust 0.1 client build failed"
             echo
-            echo '```'
-            grep -n -E "^(error(\[E[0-9]+\])?|warning: unused)" -A 12 "$LOG" | head -n 300 || echo "no compiler errors captured"
+            echo '```text'
+            if [ -f "$LOG" ]; then
+              grep -E "^(error|warning)" -A 10 "$LOG" | head -n 400
+              echo "--- tail ---"
+              tail -n 40 "$LOG"
+            else
+              echo "build.log was not created"
+            fi
             echo '```'
           } > "$RUNNER_TEMP/body.md"
           gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" \
