@@ -1,0 +1,25 @@
+[package]
+name = "liminal-render"
+description = "Bevy presentation layer for Liminal Library Dream — 0.1 Rust Edition (Library only)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+liminal-sim = { path = "../liminal-sim" }
+
+# The graphical client needs Bevy. It is intentionally *not* declared as a
+# dependency of this manifest: the build environment this port was produced in
+# has no crates.io access, and a declared (even optional) dependency would make
+# `cargo metadata`/`cargo test` fail offline for the whole workspace.
+#
+# To build the graphical client, uncomment the line below (and the matching
+# feature in `[features]`), then run `cargo run -p liminal-render --features bevy-app`.
+#
+# bevy = { version = "0.14", default-features = true, features = ["vorbis", "wav"] }
+
+[features]
+default = []
+# Enables `bevy_app`. Requires the `bevy` dependency above to be uncommented.
+bevy-app = []
