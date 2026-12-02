@@ -82,6 +82,15 @@ opens a console, so run `liminal-library.exe` when you want output on the termin
 
 ## Changes since the previous upload of this tag
 
+* **Fixed the crash that closed the window immediately.** The camera was spawned with
+  `Tonemapping` and `Exposure` as extra components, but Bevy 0.14's `Camera3dBundle`
+  already contains both — Bevy panics on duplicate components, so the process aborted
+  on the first frame. The values are now set inside the bundle, and a new CI test spans
+  every bundle the game builds (camera, lights, meshes, markers) in a bare `World`, so
+  this class of bug cannot ship again: it is not a compile error.
+* Corrected the directional light rotation (tilt/spin instead of rolling the horizon).
+
+
 * **The exe now actually plays.** The first upload accidentally shipped the headless
   runner: double-clicking it did nothing (its default action is a self-test that
   prints a report and exits). The archive now contains two binaries, and the game is
