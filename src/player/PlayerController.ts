@@ -231,6 +231,12 @@ export class PlayerController {
   private wallrunShakeTimer = 0;
   private wallrunNodPitch = 0;
 
+  // Smooth sprint acceleration: 0 = walk speed, 1 = full sprint speed (ramps over ~1.5-2s)
+  private sprintLerp = 0;
+
+  // Jump head nod: small downward camera nod on takeoff, recovers smoothly
+  private jumpNodPitch = 0;
+
   // Mantle interpolation state
   private mantleTimer = 0;
   private mantleDuration = 0.36;
@@ -1256,6 +1262,8 @@ export class PlayerController {
 
     // Smoothly decay the small upward head nod after jumping off the wall
     this.wallrunNodPitch = THREE.MathUtils.lerp(this.wallrunNodPitch, 0, clampedDt * 9);
+    // Smoothly decay the downward head nod after taking off from a jump
+    this.jumpNodPitch = THREE.MathUtils.lerp(this.jumpNodPitch, 0, clampedDt * 10);
 
     if (this.forwardSpringBoostTimer > 0) {
       this.forwardSpringBoostTimer = Math.max(0, this.forwardSpringBoostTimer - clampedDt);
@@ -1859,11 +1867,23 @@ export class PlayerController {
       const squatSlowdown = activeSquatOffset > 0.05 ? 0.72 : 1.0;
       const waterDrag = this.inShallowWater ? 0.84 : 1.0;
       const scaleMoveFactor = Math.max(0.32, this.recursionScale);
+
+      // Smooth sprint acceleration: ramp sprintLerp 0->1 over ~1.5-2s when holding Shift + moving forward
+      const sprintTarget = sprinting && forward > 0 && !this.isCrouching ? 1 : 0;
+      const sprintRampSpeed = 0.65; // ~1.5s for full ramp-up
+      if (sprintTarget > this.sprintLerp) {
+        this.sprintLerp = Math.min(1, this.sprintLerp + clampedDt * sprintRampSpeed);
+      } else if (sprintTarget < this.sprintLerp) {
+        this.sprintLerp = Math.max(0, this.sprintLerp - clampedDt * sprintRampSpeed);
+      }
+
+      // Blend walk <-> sprint based on sprintLerp
+      const walkSpeed = WALK_SPEED;
+      const sprintSpeed = SPRINT_SPEED;
       const baseSpeed = this.isCrouching
         ? CROUCH_SPEED
-        : sprinting && forward > 0
-        ? SPRINT_SPEED
-        : WALK_SPEED;
+        : walkSpeed + (sprintSpeed - walkSpeed) * this.sprintLerp;
+
       const targetSpeed = baseSpeed * squatSlowdown * waterDrag * scaleMoveFactor * (wishLen > 0 ? 1 : 0);
       const curHorizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
       const reversingBoost = wishLen > 0 && curHorizSpeed > 0.1 &&
@@ -1944,6 +1964,8 @@ export class PlayerController {
       this.springboardGraceTimer = 0;
       this.springboardGraceCollider = null;
       this.velocity.y = JUMP_VELOCITY;
+      // Head nod downward on takeoff for physical jump feel
+      this.jumpNodPitch = 0.07;
       if (this.isSliding) {
         // Slide-jump preserves forward momentum cleanly!
         this.isSliding = false;
@@ -2657,7 +2679,7 @@ export class PlayerController {
     }
 
     const totalPitch = THREE.MathUtils.clamp(
-      this.pitch + this.springboardView.pitchOffset + this.wallrunNodPitch,
+      this.pitch + this.springboardView.pitchOffset + this.wallrunNodPitch + this.jumpNodPitch,
       -Math.PI * 0.49,
       Math.PI * 0.49
     );
