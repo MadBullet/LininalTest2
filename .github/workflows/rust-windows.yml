@@ -135,6 +135,26 @@ jobs:
             exit $STATUS
           fi
 
+      - name: Bundle tests (compile-checked ECS spawns, no GPU)
+        # These spawn every bundle the game builds -- camera, lights, meshes,
+        # markers -- into a bare `World`. A duplicate component inside a bundle is
+        # not a compile error, so this is the only place a "window opens and
+        # immediately closes" regression can be caught before shipping.
+        working-directory: ${{ env.RUST_GAME }}
+        shell: bash
+        run: |
+          set +e
+          cargo test --release --bins bundle_tests -- --nocapture > "$RUNNER_TEMP/bundle.log" 2>&1
+          STATUS=$?
+          cat "$RUNNER_TEMP/bundle.log"
+          if [ $STATUS -ne 0 ]; then
+            grep -E "duplicate components|panicked at|^error" "$RUNNER_TEMP/bundle.log" | head -n 10 | while IFS= read -r line; do
+              clean=$(printf '%s' "$line" | sed 's/%/%25/g;s/\r//g' | cut -c1-400)
+              echo "::error title=bundle test::${clean}"
+            done
+            exit $STATUS
+          fi
+
       - name: Upload compiler log
         if: always()
         continue-on-error: true

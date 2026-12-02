@@ -385,22 +385,28 @@ fn setup_scene(
     let flashlight = FlashlightStyle::default();
 
     // Camera with tone mapping + bloom, matching `AtmosphereAndPost.ts`.
+    //
+    // `Camera3dBundle` in Bevy 0.14 already carries `Tonemapping` (default
+    // `TonyMcMapface`) and `Exposure`, so they must be set *inside the bundle*.
+    // Listing them as sibling components panics the moment the camera is spawned:
+    // "Bundle (...) has duplicate components: Tonemapping, Exposure" -- which is
+    // exactly how the first 0.1.AR upload died one frame after the window opened.
     commands.spawn((
         Camera3dBundle {
             camera: Camera {
                 hdr: true,
                 ..default()
             },
+            tonemapping: Tonemapping::AcesFitted,
+            exposure: exposure.0,
             transform: Transform::from_xyz(0.0, 1.62, 2.35),
             ..default()
         },
-        Tonemapping::AcesFitted,
         BloomSettings {
             intensity: palette.bloom_strength,
             ..default()
         },
         SpatialListener::new(0.34),
-        exposure.0,
         PlayerCamera,
     ));
 
@@ -412,11 +418,13 @@ fn setup_scene(
             shadows_enabled: false,
             ..default()
         },
+        // A directional light shines along its local -Z: tilt around X, spin around
+        // Y. Rotating around Z would tilt the horizon instead of the light.
         transform: Transform::from_rotation(Quat::from_euler(
             EulerRot::YXZ,
-            0.6,
-            -0.9,
             0.0,
+            -0.9,
+            -0.6,
         )),
         ..default()
     });
@@ -900,5 +908,97 @@ fn update_hud(
         } else {
             String::new()
         };
+    }
+}
+
+#[cfg(test)]
+mod bundle_tests {
+    //! Bundle-shape tests.
+    //!
+    //! `Bundle::component_ids` panics when a bundle tuple contains the same
+    //! component twice, and the panic happens when the entity is *spawned* -- i.e.
+    //! after the window is already open, so the player just sees a flash. It is
+    //! not a compile error, hence these tests: the first 0.1.AR upload shipped
+    //! `Camera3dBundle + Tonemapping + Exposure` (both already inside
+    //! `Camera3dBundle` in Bevy 0.14) and died on the first frame.
+
+    use super::*;
+
+    fn spawn_or_panic<B: Bundle>(label: &str, bundle: B) {
+        let mut world = World::new();
+        // Panics with "Bundle (...) has duplicate components: ..." if malformed.
+        world.spawn(bundle);
+        println!("spawned {label}");
+    }
+
+    #[test]
+    fn camera_bundle_has_no_duplicate_components() {
+        spawn_or_panic(
+            "camera",
+            (
+                Camera3dBundle {
+                    tonemapping: Tonemapping::AcesFitted,
+                    exposure: Exposure { ev100: 12.5 },
+                    ..default()
+                },
+                BloomSettings::default(),
+                SpatialListener::new(0.34),
+                PlayerCamera,
+            ),
+        );
+    }
+
+    #[test]
+    fn camera_override_components_live_inside_the_bundle() {
+        let mut world = World::new();
+        let handle = world
+            .spawn(Camera3dBundle {
+                tonemapping: Tonemapping::AcesFitted,
+                exposure: Exposure { ev100: 12.5 },
+                ..default()
+            })
+            .id();
+
+        let entity = world.entity(handle);
+        assert_eq!(
+            entity.get::<Tonemapping>().copied(),
+            Some(Tonemapping::AcesFitted),
+            "Tonemapping must be set through Camera3dBundle"
+        );
+        let exposure = *entity.get::<Exposure>().expect("Exposure component");
+        assert!((exposure.ev100 - 12.5).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn light_and_mesh_bundles_are_spawnable() {
+        spawn_or_panic("directional light", DirectionalLightBundle::default());
+        spawn_or_panic("point light", PointLightBundle::default());
+        spawn_or_panic("spot light", SpotLightBundle::default());
+        spawn_or_panic("pbr", PbrBundle::default());
+        spawn_or_panic("spatial", SpatialBundle::default());
+    }
+
+    #[test]
+    fn marker_components_spawn_next_to_render_bundles() {
+        // Mirrors the spawns in `stream_world` / `sync_avatars`.
+        spawn_or_panic(
+            "chunk",
+            (
+                PbrBundle::default(),
+                ChunkVisual(ChunkKey::new(0, 0, 0)),
+                ChunkLayer::Solid,
+            ),
+        );
+        spawn_or_panic(
+            "peer avatar root",
+            (
+                SpatialBundle::default(),
+                PeerAvatar(1),
+            ),
+        );
+        spawn_or_panic(
+            "flashlight",
+            (SpotLightBundle::default(), Flashlight),
+        );
     }
 }
