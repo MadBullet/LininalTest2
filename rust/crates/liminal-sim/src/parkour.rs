@@ -195,6 +195,11 @@ pub struct PlayerInput {
     pub quickturn_pressed: bool,
     /// Push-to-talk for voice chat.
     pub talk: bool,
+    /// Toggle the flashlight (F). One-shot, like `flashlight_toggle` in the TS
+    /// controller.
+    pub flashlight_toggle: bool,
+    /// Return to the entrance hall (R): respawns on the balcony.
+    pub return_to_entrance: bool,
 }
 
 impl PlayerInput {
@@ -767,6 +772,16 @@ impl Player {
         if dt <= 0.0 {
             return &self.events;
         }
+        // One-shot actions from the keyboard. Handle them before anything else so
+        // they cannot be swallowed by a phase transition in the same step.
+        if input.flashlight_toggle {
+            self.flashlight_on = !self.flashlight_on;
+        }
+        if input.return_to_entrance && self.phase != MovePhase::DeadBlackout {
+            self.respawn_on_balcony();
+            self.emit(PlayerEvent::Respawn);
+        }
+
         self.update_hold_timers(&input, dt);
         self.update_quickturn(dt);
         self.decay_transient_camera_state(dt);

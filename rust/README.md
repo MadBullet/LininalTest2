@@ -6,14 +6,22 @@ still contains the original TypeScript/three.js build (untouched, `npm test` →
 
 ```
 rust/
-├── Cargo.toml                     workspace (resolver 2)
+├── Cargo.toml                     workspace (resolver 2) — fully offline, no deps
 ├── rust-toolchain.toml            pinned toolchain
 ├── VERSION                        0.1.0
 └── crates/
     ├── liminal-sim/               headless deterministic simulation — NO dependencies
-    ├── liminal-render/            Bevy 0.14 presentation layer
-    └── liminal-library/           CLI + `--game` entry point
+    ├── liminal-render/            render data (meshes, palette, rigs, cues) — NO dependencies
+    ├── liminal-cli/               argument parsing + report formatting — NO dependencies
+    ├── liminal-library/           headless binary (the offline workspace ends here)
+    └── liminal-game/              SEPARATE workspace: Bevy 0.14 client → .exe
 ```
+
+Two workspaces on purpose: `rust/` has zero external dependencies, so it builds and
+tests with no network (`cargo test --workspace --offline`). `rust/crates/liminal-game`
+is its own workspace and is the only thing that needs crates.io, because it is the only
+part that depends on Bevy. That keeps CI honest: the simulation is proven offline, and
+the shell is compiled on a Windows runner (see [Windows build](#windows-build-github-actions)).
 
 **Status of this edition: 0.1 — library only.** The simulation core is complete,
 dependency-free, deterministic and covered by tests. The Bevy presentation layer is
@@ -28,7 +36,7 @@ no system libraries, no GPU, no window:
 
 ```bash
 cd rust
-cargo test --workspace      # 105 tests
+cargo test --workspace      # 106 tests, no network needed
 cargo run -p liminal-library -- --selftest
 ```
 
@@ -100,9 +108,9 @@ Deliberate design points:
   0.65/s, slide `min(8.35, max(speed·1.15, 7.45))`, `FATAL_FALL_HEIGHT 13.8`,
   `SPRINGBOARD_UP_VELOCITY 11.85`, bob amplitude 0.042/0.066 …).
 
-### `liminal-render` — presentation, split in two halves
+### `liminal-render` — render data (Bevy-free)
 
-Always compiled and tested (no Bevy needed):
+Compiled and tested with no dependencies and no GPU:
 
 | Module | Contents |
 | --- | --- |
@@ -113,20 +121,26 @@ Always compiled and tested (no Bevy needed):
 | `audio` | event → `Sound` cue mapping; every path verified to exist in `public/audio` |
 | `hud` | stats/player/headroom lines, FPS smoothing, roster, PCM16 decode + voice bar, title card |
 
-Behind the `bevy-app` feature (see below): `bevy_app` — window, camera + bloom,
-flashlight spotlight parented to the eye, chunk mesh upload/despawn, avatar spawning,
-audio playback (spatial for co-op SFX), HUD text updates.
+### `liminal-cli` + `liminal-library`
 
-### `liminal-library`
+`liminal-cli` is the shared command layer: a hand-written argument parser (no `clap`),
+report formatting with JSON output, and the audio-asset audit. `liminal-library` is the
+headless binary built on it; it also explains how to get the graphical build when
+`--game` is passed.
 
-Hand-written argument parser (no `clap`), report formatting with JSON output, and the
-`--game` hand-off to `liminal_render::bevy_app::run`.
+### `liminal-game` — the Bevy client (separate workspace)
+
+`app.rs` contains the ECS shell: window, camera + bloom + exposure, flashlight
+spotlight glued to the eye, chunk mesh upload/despawn, lamp point lights, avatar
+spawning from the shared unit cube, spatial audio playback and HUD text. `main.rs`
+reuses `liminal-cli` for `--selftest`/`--bench`/`--dump`/`--config`/`--audio-assets`
+and adds `--game`, `--fullscreen` and `--assets <dir>`.
 
 ## What is and is not verified
 
 Verified here, offline, on every `cargo test`:
 
-* 105 unit tests across the three crates (39 sim + 35 render + 31 CLI).
+* 106 unit tests across the four offline crates (41 sim + 35 render + 22 CLI-lib + 8 CLI-bin).
 * Golden noise fixtures against the TypeScript values.
 * Chunk generation invariants (ceiling slab present in every chunk, boundary collider
   queries, books/plaques/lamps emitted, mesh indices in range).
@@ -136,43 +150,52 @@ Verified here, offline, on every `cargo test`:
   missing).
 * CLI: parsing, JSON shape, exit codes, `--dump` matching the generator.
 
-**Not verified:** `bevy_app` has never been compiled. The environment this port was
-produced in has no crates.io access, so Bevy could not be downloaded. The file was
-written against the Bevy 0.14 sources (bundles, `Mesh::new` + `RenderAssetUsages`,
-`PlaybackSettings::with_spatial`, `JustifyText`, `Projection::Perspective`, `AmbientLight`
-fields) and hand-checked, but expect to fix a handful of compile errors on first build —
-most likely in bundle field names and system-signature details, not in the design.
+**Not verified locally:** `crates/liminal-game` has not been compiled here — this
+environment has no crates.io access. It was written against the Bevy 0.14 sources
+(bundles, `Mesh::new` + `RenderAssetUsages`, `PlaybackSettings::with_spatial`,
+`JustifyText`, `Projection::Perspective`, `Exposure`, `AmbientLight` fields, light
+intensity units) and hand-checked. The first real compile is the Windows workflow
+below, which also smoke-tests the built `.exe` headlessly before packaging.
 
-## Building the graphical client
+## Windows build (GitHub Actions)
 
-1. Uncomment the dependency in `crates/liminal-render/Cargo.toml`:
+`.github/workflows/rust-windows.yml` builds the graphical client on `windows-latest`
+and produces `LiminalLibraryRust_<version>_win64.zip` (exe + `audio/` + notices), plus a
+raw `.exe` artifact. It runs on every push that touches `rust/`, on tags matching
+`rust-v*`, and on demand.
 
-   ```toml
-   bevy = { version = "0.14", default-features = true, features = ["vorbis", "wav"] }
-   ```
+To get a downloadable build right now: **Actions → “Rust 0.1 Edition — Windows build” →
+Run workflow** (tick `make_release` to also publish a GitHub release), or
 
-   and make the feature pull it in: `bevy-app = ["dep:bevy"]`.
+```bash
+git tag rust-v0.1.0 && git push origin rust-v0.1.0
+```
 
-2. Build and run:
+The workflow also runs the offline `cargo test --workspace` job first, so a broken
+simulation can never produce a release asset.
 
-   ```bash
-   cd rust
-   cargo run -p liminal-library --features bevy-app -- --game --seed 1337
-   ```
+Building the client locally:
 
-   Assets are read straight from the web build: `AssetPlugin.file_path` points at
-   `<repo>/public`, so `public/audio/*.ogg|wav|mp3` are used as-is. No asset copying,
-   no duplication.
+```bash
+cd rust/crates/liminal-game
+cargo run --release -- --game --seed 1337 --assets ../../../public
+```
 
-3. Controls (matching the TS original): `WASD`/arrows move, mouse looks, `Shift`
-   sprint, `Space` jump (hold in the air over a springboard prop for the upward
-   springboard), `Ctrl`/`C` crouch → slide → landing roll, `E` forward springboard,
-   `Q` wallrun quickturn, `F` flashlight, `V` push-to-talk, `R` return to entrance,
-   `F3` cycles the debug overlay, `Esc` releases the cursor, click re-captures it.
+`--assets` points the asset root at a folder containing `audio/`; it defaults to
+`<repo>/public` during development and is set to the folder next to the exe in the
+packaged build.
+
+Controls (matching the TS original): `WASD`/arrows move, mouse looks, `Shift` sprint,
+`Space` jump (hold in the air over a springboard prop for the upward springboard),
+`Ctrl`/`C` crouch → slide → landing roll, `E` forward springboard, `Q` wallrun
+quickturn, `F` flashlight, `V` push-to-talk, `R` return to entrance, `F3` cycles the
+debug overlay, `Esc` releases the cursor, click re-captures it.
 
 ## Toolchain notes
 
 * `rust-toolchain.toml` pins the edition's toolchain. Any stable ≥ 1.80 works.
+* `rust/crates/liminal-game` is excluded from the offline workspace and has its own
+  `Cargo.lock`; it is the only crate that downloads anything.
 * The workspace has **no external dependencies**, so `cargo build --offline` and
   `cargo test --offline` succeed in a bare container.
 * `cargo build` and `cargo test` emit zero warnings.

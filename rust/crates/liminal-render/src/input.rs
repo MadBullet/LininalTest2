@@ -101,6 +101,8 @@ impl InputState {
             use_held: self.held(Key::E),
             quickturn_pressed: self.quickturn_pressed,
             talk: self.held(Key::V),
+            flashlight_toggle: self.flashlight_toggle,
+            return_to_entrance: self.return_to_entrance,
         }
     }
 

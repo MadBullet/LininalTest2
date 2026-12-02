@@ -3,23 +3,23 @@
 //! Bevy 0.14 presentation layer for *Liminal Library Dream — 0.1 Rust Edition
 //! (Library only)*.
 //!
-//! The crate is split in two halves on purpose:
+//! This crate is deliberately **Bevy-free**: it produces and describes everything
+//! the GPU will receive, and it can be built and tested with no dependencies at
+//! all.
 //!
-//! * **Always compiled, no Bevy required** — [`mesh`] (chunk geometry building),
-//!   [`palette`] (art direction), [`avatar`] (remote reader rigs), [`input`]
-//!   (key mapping), [`audio`] (event → sound cue mapping) and [`hud`] (text
-//!   formatting). These are unit tested against the simulation, so the visual
-//!   data the GPU will receive is verified even without a GPU.
-//! * **Behind the `bevy-app` feature** — [`bevy_app`], the actual ECS shell
-//!   (window, camera, lights, mesh upload, avatars, audio, HUD systems).
+//! * [`mesh`] — chunk geometry (6 quads per box, baked vertical AO, book spines,
+//!   separate emissive layer for lamps).
+//! * [`palette`] — art direction: archive palette, sRGB→linear, flashlight cone,
+//!   post stack values.
+//! * [`avatar`] — remote reader rig and per-animation poses.
+//! * [`input`] — key → `PlayerInput` mapping with hold/press distinction.
+//! * [`audio`] — event → sound cue table (paths verified against `public/audio`).
+//! * [`hud`] — text formatting for the overlay, roster and title card.
 //!
-//! ## Why the split
-//!
-//! This port was produced in an environment without crates.io access, so the
-//! Bevy dependency cannot be downloaded or compiled there. Everything that could
-//! be verified without Bevy *is* verified; the ECS systems were written against
-//! the Bevy 0.14 sources and are hand-checked only. See `rust/README.md` for the
-//! exact steps (and the disclaimer) for building the graphical client.
+//! The Bevy ECS shell lives in the separate `crates/liminal-game` workspace, which
+//! depends on this crate and on `bevy`. Keeping it out of this crate means the
+//! whole simulation/render-data half of the edition stays testable offline, and
+//! only the small shell needs network access to build.
 //!
 //! ## Rendering approach
 //!
@@ -39,9 +39,6 @@ pub mod hud;
 pub mod input;
 pub mod mesh;
 pub mod palette;
-
-#[cfg(feature = "bevy-app")]
-pub mod bevy_app;
 
 /// Degrees → radians, used to feed the sim's FOV into Bevy's perspective camera.
 pub const DEG_TO_RAD: f32 = std::f32::consts::PI / 180.0;

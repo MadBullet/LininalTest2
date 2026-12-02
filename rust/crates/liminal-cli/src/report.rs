@@ -7,6 +7,23 @@ use liminal_sim::config::GameConfig;
 use liminal_sim::sim::{SelfTestReport, SimStats};
 use liminal_sim::world::{self, ChunkKey};
 
+/// Outcome of a command: text to print, plus an exit code.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Output {
+    pub text: String,
+    pub exit_code: i32,
+}
+
+impl Output {
+    /// Successful output (exit code 0).
+    pub fn ok(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            exit_code: 0,
+        }
+    }
+}
+
 /// JSON escaping for the handful of strings we emit (player names).
 pub fn escape_json(text: &str) -> String {
     let mut out = String::with_capacity(text.len());

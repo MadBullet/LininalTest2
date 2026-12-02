@@ -1,0 +1,53 @@
+[package]
+name = "liminal-game"
+description = "Bevy 0.14 client for Liminal Library Dream — 0.1 Rust Edition (Library only)"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "MIT"
+
+# Standalone workspace: this crate is the only member that needs crates.io access
+# (Bevy). Keeping it separate means `cargo test --workspace` at `rust/` stays
+# fully offline, while CI builds this crate on a network-enabled runner.
+[workspace]
+
+[[bin]]
+name = "liminal-library"
+path = "src/main.rs"
+
+[dependencies]
+liminal-sim = { path = "../liminal-sim" }
+liminal-render = { path = "../liminal-render" }
+bevy = { version = "0.14", default-features = false, features = [
+    "bevy_asset",
+    "bevy_audio",
+    "bevy_color",
+    "bevy_core_pipeline",
+    "bevy_gizmos",
+    "bevy_pbr",
+    "bevy_render",
+    "bevy_scene",
+    "bevy_sprite",
+    "bevy_state",
+    "bevy_text",
+    "bevy_ui",
+    "bevy_winit",
+    "default_font",
+    "hdr",
+    "ktx2",
+    "multi_threaded",
+    "png",
+    "smaa_luts",
+    "sysinfo_plugin",
+    "tonemapping_luts",
+    "mp3",
+    "vorbis",
+    "wav",
+    "x11",
+    "zstd",
+] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

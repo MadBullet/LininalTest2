@@ -6,6 +6,15 @@ version = 3
 name = "liminal-library"
 version = "0.1.0"
 dependencies = [
+ "liminal-library-cli",
+ "liminal-render",
+ "liminal-sim",
+]
+
+[[package]]
+name = "liminal-library-cli"
+version = "0.1.0"
+dependencies = [
  "liminal-render",
  "liminal-sim",
 ]

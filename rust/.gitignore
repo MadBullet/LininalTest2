@@ -1,1 +1,2 @@
-/target
+# Both workspaces (rust/ and rust/crates/liminal-game/) build into local target dirs.
+target/

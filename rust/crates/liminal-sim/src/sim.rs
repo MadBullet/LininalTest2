@@ -433,6 +433,8 @@ pub fn run_selftest(config: GameConfig, seconds: f32) -> SelfTestReport {
             use_held: step % 300 < 4,
             quickturn_pressed: step % 500 == 250,
             talk: false,
+            flashlight_toggle: false,
+            return_to_entrance: false,
         };
         simulation.step(input);
         report.steps += 1;
@@ -556,6 +558,44 @@ mod tests {
         assert!(sim.world.loaded_count() > 0);
         let keys = sim.world.loaded_keys();
         assert!(keys.iter().any(|k| k.cx == 0 && k.cz == 0));
+    }
+
+    #[test]
+    fn flashlight_toggles_on_the_f_key() {
+        let mut sim = test_sim();
+        let before = sim.player.flashlight_on;
+        let mut input = PlayerInput {
+            flashlight_toggle: true,
+            ..Default::default()
+        };
+        sim.step(input);
+        assert_ne!(sim.player.flashlight_on, before);
+        // One-shots are not sticky: the next step must not toggle again.
+        input.flashlight_toggle = false;
+        sim.step(input);
+        assert_ne!(sim.player.flashlight_on, before);
+    }
+
+    #[test]
+    fn return_to_entrance_respawns_on_the_balcony() {
+        let mut sim = test_sim();
+        for _ in 0..240 {
+            sim.step(PlayerInput {
+                forward: 1.0,
+                sprint: true,
+                ..Default::default()
+            });
+        }
+        assert!(sim.player.position.z < 0.0, "player should have moved forward");
+        sim.step(PlayerInput {
+            return_to_entrance: true,
+            ..Default::default()
+        });
+        assert!((sim.player.position.z - crate::parkour::SPAWN_POSITION.z).abs() < 1.0);
+        assert!(sim
+            .events
+            .iter()
+            .any(|event| matches!(event, PlayerEvent::Respawn)));
     }
 
     #[test]

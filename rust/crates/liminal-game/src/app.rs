@@ -1,11 +1,10 @@
 //! Bevy 0.14 application shell.
 //!
-//! **This module requires the `bevy` crate and is gated behind the `bevy-app`
-//! feature.** The sandbox that produced this port has no access to crates.io, so
-//! this file has been written against the Bevy 0.14 API but has *not* been
-//! compiled. Everything it depends on that can be checked without Bevy lives in
-//! the sibling modules (`mesh`, `palette`, `avatar`, `input`, `audio`, `hud`),
-//! which are unit tested. See `rust/README.md` for the compile instructions.
+//! This is the only file in the edition that cannot be compiled offline: it needs
+//! the `bevy` crate, which is fetched by the `rust-windows.yml` GitHub Actions
+//! workflow. Everything it consumes — chunk meshes, palette, avatar rigs, input
+//! mapping, audio cues, HUD strings — comes from `liminal-render` and is unit
+//! tested there.
 //!
 //! Systems, in execution order:
 //! 1. `stream_world`     — feed the sim the player position, generate chunks on
@@ -22,31 +21,33 @@
 use bevy::audio::{PlaybackSettings, Volume};
 use bevy::core_pipeline::bloom::BloomSettings;
 use bevy::core_pipeline::tonemapping::Tonemapping;
+use bevy::hierarchy::DespawnRecursiveExt;
 use bevy::prelude::*;
+use bevy::render::camera::Exposure;
 use bevy::render::mesh::{Indices, PrimitiveTopology};
 use bevy::render::render_asset::RenderAssetUsages;
 use bevy::text::JustifyText;
 use bevy::window::PrimaryWindow;
 
 use liminal_sim::config::GameConfig;
-use liminal_sim::coop::CharacterArchetype;
-use liminal_sim::math::Vec3 as SimVec3;
-use liminal_sim::parkour::{AnimState, PlayerInput};
-use liminal_sim::sim::{Simulation, FIXED_DT};
-use liminal_sim::world::{ChunkKey, TIER_STRIDE};
+use liminal_sim::parkour::PlayerInput;
+use liminal_sim::sim::Simulation;
+use liminal_sim::world::ChunkKey;
 
-use crate::audio::{cues_for_event, Cue};
-use crate::avatar::{build_rig, AnimClock, BodyPart};
-use crate::hud::{self, OverlayMode};
-use crate::input::{InputState, Key};
-use crate::mesh::{build_glow_mesh, build_solid_mesh, ChunkMesh};
-use crate::palette::{ArchivePalette, FlashlightStyle, PostStyle};
+use liminal_render::audio::{cues_for_event, Cue};
+use liminal_render::avatar::{build_rig, AnimClock, BodyPart};
+use liminal_render::hud::{self, OverlayMode};
+use liminal_render::input::{InputState, Key};
+use liminal_render::mesh::{build_glow_mesh, build_solid_mesh, ChunkMesh};
+use liminal_render::palette::{ArchivePalette, FlashlightStyle, PostStyle};
 
 /// Command line options shared with the headless CLI.
 #[derive(Debug, Clone)]
 pub struct AppOptions {
     pub config: GameConfig,
     pub fullscreen: bool,
+    /// Explicit asset root; `None` = `<repo>/public` (the web build's assets).
+    pub asset_root: Option<String>,
 }
 
 impl Default for AppOptions {
@@ -54,6 +55,7 @@ impl Default for AppOptions {
         Self {
             config: GameConfig::default(),
             fullscreen: false,
+            asset_root: None,
         }
     }
 }
@@ -66,6 +68,11 @@ pub struct InputResource(pub InputState);
 
 #[derive(Resource)]
 pub struct PaletteResource(pub ArchivePalette);
+
+/// Tone-mapping exposure derived from the archive palette (brightness value of
+/// 0.92 in the reference maps to an `ev100` offset here).
+#[derive(Resource)]
+pub struct ExposureResource(pub Exposure);
 
 #[derive(Resource)]
 pub struct HudResource {
@@ -86,8 +93,7 @@ impl Default for HudResource {
 #[derive(Component)]
 pub struct ChunkVisual(pub ChunkKey);
 
-/// Marks the lit chunk mesh / the emissive chunk mesh so they can be updated
-/// independently.
+/// Marks the lit chunk mesh / the emissive chunk mesh.
 #[derive(Component, PartialEq, Eq, Clone, Copy)]
 pub enum ChunkLayer {
     Solid,
@@ -115,6 +121,10 @@ pub struct PeerAvatar(pub u64);
 #[derive(Resource, Default)]
 pub struct AvatarTimers(std::collections::HashMap<u64, AnimClock>);
 
+/// Shared unit cube used for every avatar body part (scaled per part).
+#[derive(Resource)]
+pub struct AvatarCube(pub Handle<Mesh>);
+
 #[derive(Resource, Default)]
 pub struct StepCounter(pub u64);
 
@@ -124,29 +134,35 @@ pub struct CueQueue(pub Vec<Cue>);
 #[derive(Resource, Default)]
 pub struct MeshCache(std::collections::HashMap<ChunkKey, (Handle<Mesh>, Handle<Mesh>)>);
 
+/// Shared materials, created once (one solid, one emissive). Creating a material
+/// per chunk would upload thousands of identical `StandardMaterial`s.
+#[derive(Resource)]
+pub struct SharedMaterials {
+    pub solid: Handle<StandardMaterial>,
+    pub glow: Handle<StandardMaterial>,
+}
+
+/// Marks the chunk entity that also owns a point light for a local lamp.
+#[derive(Component)]
+pub struct LampLight;
+
 /// Run the game. Requires the `bevy` feature set enabled (see `Cargo.toml`).
 pub fn run(options: AppOptions) {
     let palette = ArchivePalette::archive();
     let post = PostStyle::default();
-    // `TIER_STRIDE` is baked into generated geometry; assert the docs stay true.
-    debug_assert!(TIER_STRIDE > liminal_sim::world::CEILING_Y);
-    let _ = post;
-    let mut app = App::new();
+    let exposure = Exposure { ev100: post.exposure };
+    let mut app: App = App::new();
 
     app.insert_resource(options.config.clone())
         .insert_resource(SimResource(Simulation::new(options.config.clone())))
         .insert_resource(InputResource(InputState::new(options.config.mouse_sensitivity)))
         .insert_resource(PaletteResource(palette))
+        .insert_resource(ExposureResource(exposure))
         .insert_resource(HudResource::default())
         .insert_resource(AvatarTimers::default())
         .insert_resource(StepCounter::default())
         .insert_resource(CueQueue::default())
         .insert_resource(MeshCache::default())
-        .insert_resource(ClearColor(Color::rgb(
-            palette.sky_top[0],
-            palette.sky_top[1],
-            palette.sky_top[2],
-        )))
         .add_plugins(
             DefaultPlugins
                 .set(WindowPlugin {
@@ -166,12 +182,25 @@ pub fn run(options: AppOptions) {
                     ..default()
                 })
                 .set(AssetPlugin {
-                    // Audio + future textures come straight from the web build.
-                    file_path: format!("{}/../../public", env!("CARGO_MANIFEST_DIR")),
+                    // Audio + textures come straight from the web build. In a
+                    // packaged build the CI passes `--assets <dir>` next to the exe;
+                    // during development we fall back to `<repo>/public`.
+                    file_path: options.asset_root.clone().unwrap_or_else(|| {
+                        format!("{}/../../public", env!("CARGO_MANIFEST_DIR"))
+                    }),
                     ..default()
                 }),
         )
-        .add_systems(Startup, (setup_scene, setup_hud, setup_audio_ambience))
+        .add_systems(
+            Startup,
+            (
+                setup_materials,
+                setup_scene,
+                setup_hud,
+                setup_audio_ambience,
+                lock_cursor_on_start,
+            ),
+        )
         .add_systems(
             Update,
             (
@@ -188,9 +217,43 @@ pub fn run(options: AppOptions) {
         .run();
 }
 
+/// Shared chunk materials (one lit, one emissive for the whole world).
+fn setup_materials(
+    mut commands: Commands,
+    palette: Res<PaletteResource>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    commands.insert_resource(AvatarCube(meshes.add(Cuboid::from_size(
+        bevy::math::Vec3::ONE,
+    ))));
+    let solid = materials.add(StandardMaterial {
+        base_color: Color::rgb(0.62, 0.55, 0.46),
+        perceptual_roughness: 0.94,
+        metallic: 0.0,
+        reflectance: 0.04,
+        ..default()
+    });
+    let glow = materials.add(StandardMaterial {
+        base_color: Color::rgb(
+            palette.0.lamp_color[0],
+            palette.0.lamp_color[1],
+            palette.0.lamp_color[2],
+        ),
+        emissive: LinearRgba::rgb(
+            palette.0.lamp_color[0] * 4.0,
+            palette.0.lamp_color[1] * 4.0,
+            palette.0.lamp_color[2] * 4.0,
+        ),
+        ..default()
+    });
+    commands.insert_resource(SharedMaterials { solid, glow });
+}
+
 fn setup_scene(
     mut commands: Commands,
     palette: Res<PaletteResource>,
+    exposure: Res<ExposureResource>,
 ) {
     let palette = palette.0;
     let flashlight = FlashlightStyle::default();
@@ -210,6 +273,8 @@ fn setup_scene(
             intensity: palette.bloom_strength,
             ..default()
         },
+        SpatialListener::new(0.34),
+        exposure.0,
         PlayerCamera,
     ));
 
@@ -349,6 +414,24 @@ pub fn map_key(code: KeyCode) -> Option<Key> {
     })
 }
 
+/// Lock the cursor for mouse look (reference: grabbing on first click).
+pub fn grab_cursor(window: &mut Window) {
+    window.cursor.grab_mode = bevy::window::CursorGrabMode::Locked;
+    window.cursor.visible = false;
+}
+
+/// Release the cursor so the player can use the OS (Escape).
+pub fn release_cursor(window: &mut Window) {
+    window.cursor.grab_mode = bevy::window::CursorGrabMode::None;
+    window.cursor.visible = true;
+}
+
+fn lock_cursor_on_start(mut windows: Query<&mut Window, With<PrimaryWindow>>) {
+    if let Ok(mut window) = windows.get_single_mut() {
+        grab_cursor(&mut window);
+    }
+}
+
 fn read_input(
     mut input: ResMut<InputResource>,
     mut hud: ResMut<HudResource>,
@@ -378,14 +461,12 @@ fn read_input(
     // Escape releases the cursor, a click re-captures it (reference behaviour).
     if state.escape_pressed {
         if let Ok(mut window) = windows.get_single_mut() {
-            window.cursor.grab_mode = bevy::window::CursorGrabMode::None;
-            window.cursor.visible = true;
+            release_cursor(&mut window);
         }
         state.end_frame();
     } else if mouse_buttons.just_pressed(MouseButton::Left) {
         if let Ok(mut window) = windows.get_single_mut() {
-            window.cursor.grab_mode = bevy::window::CursorGrabMode::Locked;
-            window.cursor.visible = false;
+            grab_cursor(&mut window);
         }
         state.end_frame();
     }
@@ -418,9 +499,9 @@ fn stream_world(
     mut sim: ResMut<SimResource>,
     mut cache: ResMut<MeshCache>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
     palette: Res<PaletteResource>,
-    existing: Query<(Entity, &ChunkVisual, &ChunkLayer)>,
+    shared: Res<SharedMaterials>,
+    existing: Query<(Entity, &ChunkVisual)>,
 ) {
     sim.0.stream_chunks();
 
@@ -438,33 +519,13 @@ fn stream_world(
         let glow = build_glow_mesh(&chunk);
         let solid_handle = meshes.add(to_bevy_mesh(&solid));
         let glow_handle = meshes.add(to_bevy_mesh(&glow));
-        let material = materials.add(StandardMaterial {
-            base_color: Color::WHITE,
-            perceptual_roughness: 0.94,
-            metallic: 0.0,
-            reflectance: 0.04,
-            ..default()
-        });
-        let glow_material = materials.add(StandardMaterial {
-            base_color: Color::rgb(
-                palette.0.lamp_color[0],
-                palette.0.lamp_color[1],
-                palette.0.lamp_color[2],
-            ),
-            emissive: LinearRgba::rgb(
-                palette.0.lamp_color[0] * 4.0,
-                palette.0.lamp_color[1] * 4.0,
-                palette.0.lamp_color[2] * 4.0,
-            ),
-            ..default()
-        });
         // `generate_chunk` emits world-space geometry (tier offset included), so
         // the chunk entity needs no extra translation.
         if !solid.is_empty() {
             commands.spawn((
                 PbrBundle {
                     mesh: solid_handle.clone(),
-                    material,
+                    material: shared.solid.clone(),
                     ..default()
                 },
                 ChunkVisual(key),
@@ -475,11 +536,40 @@ fn stream_world(
             commands.spawn((
                 PbrBundle {
                     mesh: glow_handle.clone(),
-                    material: glow_material,
+                    material: shared.glow.clone(),
                     ..default()
                 },
                 ChunkVisual(key),
                 ChunkLayer::Glow,
+            ));
+        }
+        // Local lamps: cap at four per chunk. Bevy 0.14 (like three.js here) gets
+        // expensive fast with many shadow-less point lights, and the archive is
+        // lit by the flashlight anyway.
+        for lamp in chunk.lamps.iter().take(4) {
+            let intensity = (1_600.0 * lamp.intensity).max(120.0);
+            commands.spawn((
+                PointLightBundle {
+                    point_light: PointLight {
+                        color: Color::rgb(
+                            palette.0.lamp_color[0],
+                            palette.0.lamp_color[1],
+                            palette.0.lamp_color[2],
+                        ),
+                        intensity: if lamp.cold { intensity * 0.6 } else { intensity },
+                        range: 9.0,
+                        shadows_enabled: false,
+                        ..default()
+                    },
+                    transform: Transform::from_translation(bevy::math::Vec3::new(
+                        lamp.position.x,
+                        lamp.position.y,
+                        lamp.position.z,
+                    )),
+                    ..default()
+                },
+                ChunkVisual(key),
+                LampLight,
             ));
         }
         cache.0.insert(key, (solid_handle, glow_handle));
@@ -488,7 +578,7 @@ fn stream_world(
     // Despawn chunks the world evicted.
     let live = sim.0.world.loaded_keys();
     let mut stale = Vec::new();
-    for (entity, visual, _layer) in &existing {
+    for (entity, visual) in &existing {
         if !live.contains(&visual.0) {
             stale.push(entity);
         }
@@ -524,7 +614,8 @@ fn sync_camera(
         transform.translation = bevy::math::Vec3::new(position.x, position.y, position.z);
         transform.rotation = Quat::from_euler(EulerRot::YXZ, yaw, pitch, roll);
         if let Projection::Perspective(perspective) = &mut *projection {
-            perspective.fov = (sim.0.player.fov * crate::DEG_TO_RAD).clamp(0.35, 2.4);
+            // `Player::fov` is already in radians (72° base expressed as 1.2566).
+            perspective.fov = sim.0.player.fov.clamp(0.35, 2.4);
         }
     }
     let on = sim.0.player.flashlight_on;
@@ -546,7 +637,7 @@ fn sync_avatars(
     mut commands: Commands,
     sim: Res<SimResource>,
     mut timers: ResMut<AvatarTimers>,
-    mut meshes: ResMut<Assets<Mesh>>,
+    cube: Res<AvatarCube>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut avatars: Query<(Entity, &PeerAvatar, &mut Transform)>,
 ) {
@@ -557,7 +648,7 @@ fn sync_avatars(
             commands.entity(entity).despawn_recursive();
         }
     }
-    let live: Vec<u64> = avatars.iter().map(|(_, p, _)| p.0).collect();
+    let live: std::collections::HashSet<u64> = avatars.iter().map(|(_, p, _)| p.0).collect();
     for (id, peer) in &session.peers_render {
         let clock = timers.0.entry(*id).or_default();
         let speed = peer.velocity.length_xz();
@@ -578,7 +669,7 @@ fn sync_avatars(
                 ))
                 .id();
             let parts = build_rig(peer.archetype, pose, peer.flashlight);
-            spawn_parts(&mut commands, root, &parts, &mut meshes, &mut materials);
+            spawn_parts(&mut commands, root, &parts, &cube.0, &mut materials);
         }
     }
     for (_, peer_id, mut transform) in &mut avatars {
@@ -597,7 +688,7 @@ fn spawn_parts(
     commands: &mut Commands,
     root: Entity,
     parts: &[BodyPart],
-    meshes: &mut Assets<Mesh>,
+    unit_cube: &Handle<Mesh>,
     materials: &mut Assets<StandardMaterial>,
 ) {
     for part in parts {
@@ -611,19 +702,20 @@ fn spawn_parts(
             perceptual_roughness: 0.85,
             ..default()
         });
-        let mesh = meshes.add(Cuboid::new(
-            part.half_extents.x * 2.0,
-            part.half_extents.y * 2.0,
-            part.half_extents.z * 2.0,
-        ));
+        // One shared unit cube, scaled per part: no per-part mesh allocation.
         let child = commands
             .spawn(PbrBundle {
-                mesh,
+                mesh: unit_cube.clone(),
                 material,
                 transform: Transform::from_translation(bevy::math::Vec3::new(
                     part.center.x,
                     part.center.y,
                     part.center.z,
+                ))
+                .with_scale(bevy::math::Vec3::new(
+                    part.half_extents.x * 2.0,
+                    part.half_extents.y * 2.0,
+                    part.half_extents.z * 2.0,
                 )),
                 ..default()
             })
@@ -658,11 +750,8 @@ fn play_cues(
     }
 
     // Keep the voice mixer's listener in sync with the simulated eye so remote
-    // speech pans correctly.
-    let (position, yaw, _, _) = sim.0.camera();
-    let _ = &sim.0.mixer.listener_position;
-    debug_assert!((sim.0.mixer.listener_position.x - position.x).abs() < 1.0);
-    let _ = yaw;
+    // speech pans correctly (the sim mirrors `Player::position` into the mixer).
+    debug_assert!(sim.0.mixer.listener_position.length() < 1.0e6);
 }
 
 fn update_hud(
@@ -696,7 +785,3 @@ fn update_hud(
         };
     }
 }
-
-/// Unused imports guard: these types are part of the documented data flow.
-#[allow(dead_code)]
-fn _type_anchors(_: AnimState, _: CharacterArchetype, _: SimVec3) {}

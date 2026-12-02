@@ -1,0 +1,230 @@
+name: Rust 0.1 Edition — Windows build
+
+# Builds the graphical client of the 0.1 Rust Edition into a self-contained
+# Windows x64 .exe and (optionally) publishes it as a GitHub release.
+#
+# Triggers
+#   * workflow_dispatch            — manual run from the Actions tab
+#   * push tag `rust-v*`           — e.g. `git tag rust-v0.1.0 && git push --tags`
+#   * pull_request (rust/** only)  — compile check, no release
+#
+# Artifact layout (a single .zip, also attached to releases):
+#   LiminalLibraryRust.exe
+#   audio/…            (the web build's public/audio, used directly by the client)
+#   VERSION, README.txt, THIRD_PARTY_NOTICES.txt
+
+on:
+  workflow_dispatch:
+    inputs:
+      make_release:
+        description: "Publish a GitHub release with the built .exe"
+        type: boolean
+        default: false
+      release_tag:
+        description: "Tag to publish (default: rust-v<workspace version>)"
+        type: string
+        required: false
+  push:
+    # Tags are never filtered by `paths`; branch pushes only re-run when the
+    # Rust edition (or this workflow) changes.
+    branches:
+      - "**"
+    paths:
+      - "rust/**"
+      - ".github/workflows/rust-windows.yml"
+  pull_request:
+    paths:
+      - "rust/**"
+      - ".github/workflows/rust-windows.yml"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  # The headless half of the edition has no dependencies at all.
+  RUST_WORKSPACE: rust
+  RUST_GAME: rust/crates/liminal-game
+
+jobs:
+  # 1. Fast, network-free verification of the simulation, render data and CLI.
+  test-headless:
+    name: Headless tests (no Bevy, no network)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ env.RUST_WORKSPACE }}
+
+      - name: cargo test --workspace --offline
+        working-directory: ${{ env.RUST_WORKSPACE }}
+        run: cargo test --workspace --offline -- --nocapture
+
+      - name: Determinism check (self-test must be byte-identical across runs)
+        working-directory: ${{ env.RUST_WORKSPACE }}
+        run: |
+          cargo run -q -p liminal-library --offline -- --selftest --json > first.json
+          cargo run -q -p liminal-library --offline -- --selftest --json > second.json
+          diff -u first.json second.json
+          cat first.json
+
+      - name: Audio cue audit (every cue path must exist in public/audio)
+        working-directory: ${{ env.RUST_WORKSPACE }}
+        run: cargo run -q -p liminal-library --offline -- --audio-assets
+
+  # 2. The graphical client: needs crates.io for Bevy.
+  build-windows:
+    name: Build Windows x64 client
+    needs: test-headless
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (MSVC toolchain)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ env.RUST_GAME }}
+          key: windows-msvc
+
+      - name: Read the edition version
+        id: version
+        shell: bash
+        run: |
+          VERSION=$(tr -d '[:space:]' < rust/VERSION | sed 's/-rust$//')
+          VERSION=${VERSION:-0.1.0}
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=rust-v${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Edition version: ${VERSION}"
+
+      - name: cargo build --release (Bevy client)
+        # No `--locked` on purpose: the game crate has no committed lockfile yet
+        # (it cannot be generated without network access), so let cargo resolve it.
+        working-directory: ${{ env.RUST_GAME }}
+        run: cargo build --release
+
+      - name: Smoke-test the binary without a GPU
+        # `--selftest` runs the same headless simulation the exe ships with, so we
+        # catch broken builds (and a broken exe) before packaging.
+        working-directory: ${{ env.RUST_GAME }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./target/release/liminal-library.exe --selftest --seconds 3 | tee selftest.txt
+          grep -q "PASS" selftest.txt
+          ./target/release/liminal-library.exe --audio-assets | tail -n 3
+          # `--game` parsing must be reachable even on a headless runner; the
+          # client exits immediately with a clear message when there is no display.
+          ./target/release/liminal-library.exe --config
+
+      - name: Stage the distributable
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.version.outputs.version }}"
+          DIST="dist/LiminalLibraryRust_${VERSION}_win64"
+          mkdir -p "$DIST"
+          cp rust/crates/liminal-game/target/release/liminal-library.exe "$DIST/LiminalLibraryRust.exe"
+          # The client loads audio relative to the executable (`--assets`), so ship
+          # the web build's audio folder next to it — no duplication in git.
+          cp -r public/audio "$DIST/audio"
+          cp rust/VERSION "$DIST/VERSION"
+          cp selftest.txt "$DIST/selftest.txt" 2>/dev/null || true
+          {
+            echo "Liminal Library Dream — 0.1 Rust Edition (library only)"
+            echo "Version: ${VERSION}"
+            echo
+            echo "Run LiminalLibraryRust.exe to play. The game reads audio/ from this folder."
+            echo
+            echo "Headless checks (no window, no GPU):"
+            echo "  LiminalLibraryRust.exe --selftest"
+            echo "  LiminalLibraryRust.exe --bench --seconds 10 --trace"
+            echo "  LiminalLibraryRust.exe --dump 0,0,0"
+            echo "  LiminalLibraryRust.exe --config"
+            echo "  LiminalLibraryRust.exe --help"
+            echo
+            echo "Graphics: a GPU with Vulkan/DX12 drivers is required (Bevy 0.14 / wgpu)."
+            echo "If the window is black, update your graphics driver and try again."
+          } > "$DIST/README.txt"
+          # Notices: Rust crates + the upstream web build assets.
+          {
+            echo "Liminal Library Dream — 0.1 Rust Edition"
+            echo
+            echo "This build is MIT licensed (see LICENSE)."
+            echo "It bundles the following third-party components:"
+            echo
+            echo "  * Bevy 0.14 engine (MIT OR Apache-2.0) and its 200+ crate dependency graph"
+            echo "    (wgpu, naga, winit, rodio, symphonia, rayon, ...)."
+            echo "    Full list: https://crates.io/crates/bevy/0.14.2/dependencies"
+            echo "  * Audio samples from the original Liminal Library Dream web build (public/audio)."
+            echo "  * Rust standard library (MIT OR Apache-2.0)."
+            echo
+            echo "Run 'cargo metadata' in rust/crates/liminal-game for the exact resolved versions."
+          } > "$DIST/THIRD_PARTY_NOTICES.txt"
+          ls -lh "$DIST"
+          cd dist
+          7z a "LiminalLibraryRust_${VERSION}_win64.zip" "LiminalLibraryRust_${VERSION}_win64" > /dev/null
+          ls -lh *.zip
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LiminalLibraryRust-${{ steps.version.outputs.version }}-win64
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload raw exe (quick download, audio not included)
+        uses: actions/upload-artifact@v4
+        with:
+          name: LiminalLibraryRust-exe-only
+          path: rust/crates/liminal-game/target/release/liminal-library.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish release
+        # Release is created on tags, or manually via workflow_dispatch with
+        # `make_release` enabled. Pull requests never publish.
+        if: >
+          github.event_name == 'push' && startsWith(github.ref, 'refs/tags/rust-v') ||
+          github.event_name == 'workflow_dispatch' && inputs.make_release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.version.outputs.version }}"
+          TAG="${{ inputs.release_tag }}"
+          if [ -z "${TAG}" ]; then
+            TAG="${{ steps.version.outputs.tag }}"
+          fi
+          ZIP="dist/LiminalLibraryRust_${VERSION}_win64.zip"
+          NOTES="docs/release-notes-${TAG}.md"
+          if [ ! -f "${NOTES}" ]; then
+            printf '# Liminal Library Dream — 0.1 Rust Edition\n\nWindows x64 build of the Rust edition.\n' > /tmp/notes.md
+            NOTES=/tmp/notes.md
+          fi
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            echo "Release ${TAG} already exists; uploading the asset to it."
+            gh release upload "${TAG}" "${ZIP}" --clobber
+          else
+            gh release create "${TAG}" \
+              --target "${GITHUB_SHA}" \
+              --title "Liminal Library Dream — 0.1 Rust Edition (${VERSION})" \
+              --notes-file "${NOTES}" \
+              "${ZIP}"
+          fi
