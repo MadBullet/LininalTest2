@@ -4,3 +4,4 @@ release
 compiled
 .DS_Store
 *.local
+.ci-logs/

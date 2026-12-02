@@ -94,6 +94,8 @@ jobs:
     name: Compile-check Bevy client (linux)
     needs: test-headless
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -143,45 +145,37 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Report compiler errors to the commit
+      - name: Publish the compiler log to the repository
+        # Runner logs, artifacts and commit comments are not reliably reachable from
+        # automation (blob storage is often blocked). Committing the log is ugly but
+        # always readable via git; `.ci-logs/` is excluded from the workspace triggers.
         if: failure()
         continue-on-error: true
         shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          LOG="$RUNNER_TEMP/check.log"
+          mkdir -p .ci-logs
           {
-            echo "### Rust 0.1 client: cargo check failed"
+            echo "# cargo check log"
+            echo "commit: ${GITHUB_SHA}"
+            echo "run: ${GITHUB_RUN_ID}"
             echo
-            echo '```text'
-            if [ -f "$LOG" ]; then
-              grep -E "^error" -A 12 "$LOG" | head -n 300
-              echo "--- tail ---"
-              tail -n 40 "$LOG"
-            else
-              echo "check.log was not created"
-            fi
             echo '```'
-          } > "$RUNNER_TEMP/body.txt"
-          # Commit comments need extra permissions on some token setups; annotations
-          # are always readable through the check-run REST API, so emit them too.
-          SUMMARY=$(grep -E "^error" -A 4 "$LOG" 2>/dev/null | head -n 60 | tr '\n' ' ' | sed 's/%/%25/g;s/\r//g' | cut -c1-6000)
-          if [ -n "$SUMMARY" ]; then
-            echo "::error title=cargo check failed::${SUMMARY}"
-          else
-            echo "::error title=cargo check failed::no errors parsed; see cargo-check-log artifact"
-          fi
-          if ! gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" \
-              -f "body=$(cat "$RUNNER_TEMP/body.txt")" >/dev/null 2>&1; then
-            echo "Could not post a commit comment; see the cargo-check-log artifact."
-          fi
+            cat "$RUNNER_TEMP/check.log" 2>/dev/null || echo "no log"
+            echo '```'
+          } > .ci-logs/cargo-check.md
+          git config user.name "ci-bot"
+          git config user.email "ci-bot@users.noreply.github.com"
+          git add -f .ci-logs/cargo-check.md
+          git commit -m "ci: cargo check log for ${GITHUB_SHA} [skip ci]" || exit 0
+          git push || true
 
   # 3. The graphical client: needs crates.io for Bevy.
   build-windows:
     name: Build Windows x64 client
     needs: check-game
     runs-on: windows-latest
+    permissions:
+      contents: write
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
@@ -236,38 +230,26 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Report compiler errors to the commit
-        # Runner logs are not always reachable from automation; a commit comment with
-        # the first errors makes a failed build debuggable through the REST API.
+      - name: Publish the build log to the repository
         if: failure()
+        continue-on-error: true
         shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          LOG="$RUNNER_TEMP/build.log"
+          mkdir -p .ci-logs
           {
-            echo "### Rust 0.1 client build failed"
+            echo "# cargo build --release log (windows)"
+            echo "commit: ${GITHUB_SHA}"
+            echo "run: ${GITHUB_RUN_ID}"
             echo
-            echo '```text'
-            if [ -f "$LOG" ]; then
-              grep -E "^(error|warning)" -A 10 "$LOG" | head -n 300
-              echo "--- tail ---"
-              tail -n 40 "$LOG"
-            else
-              echo "build.log was not created"
-            fi
             echo '```'
-          } > "$RUNNER_TEMP/body.txt"
-          SUMMARY=$(grep -E "^(error|warning)" -A 4 "$LOG" 2>/dev/null | head -n 60 | tr '\n' ' ' | sed 's/%/%25/g;s/\r//g' | cut -c1-6000)
-          if [ -n "$SUMMARY" ]; then
-            echo "::error title=cargo build failed::${SUMMARY}"
-          else
-            echo "::error title=cargo build failed::no errors parsed; see cargo-build-log-windows artifact"
-          fi
-          if ! gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" \
-              -f "body=$(cat "$RUNNER_TEMP/body.txt")" >/dev/null 2>&1; then
-            echo "Could not post a commit comment; see the cargo-build-log-windows artifact."
-          fi
+            cat "$RUNNER_TEMP/build.log" 2>/dev/null || echo "no log"
+            echo '```'
+          } > .ci-logs/cargo-build-windows.md
+          git config user.name "ci-bot"
+          git config user.email "ci-bot@users.noreply.github.com"
+          git add -f .ci-logs/cargo-build-windows.md
+          git commit -m "ci: windows build log for ${GITHUB_SHA} [skip ci]" || exit 0
+          git push || true
 
       - name: Smoke-test the binary without a GPU
         # `--selftest` runs the same headless simulation the exe ships with, so we
