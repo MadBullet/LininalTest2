@@ -241,6 +241,10 @@ pub struct CueQueue(pub Vec<Cue>);
 #[derive(Resource, Default)]
 pub struct DroppedCues(pub u64);
 
+/// Marks a one-shot audio entity so the cue limiter can count live voices.
+#[derive(Component)]
+pub struct OneShot;
+
 #[derive(Resource, Default)]
 pub struct MeshCache(std::collections::HashMap<ChunkKey, (Handle<Mesh>, Handle<Mesh>)>);
 
@@ -866,7 +870,9 @@ fn play_cues(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
     mut queue: ResMut<CueQueue>,
-    playing: Query<Entity, With<AudioBundle>>,
+    // `AudioSourceBundle` is not a component, so track our own one-shot marker
+    // (despawned automatically with the bundle via `PlaybackSettings::DESPAWN`).
+    playing: Query<Entity, With<OneShot>>,
     mut dropped: ResMut<DroppedCues>,
 ) {
     let live = playing.iter().count();
@@ -891,9 +897,10 @@ fn play_cues(
                     position.x, position.y, position.z,
                 )),
                 GlobalTransform::default(),
+                OneShot,
             ));
         } else {
-            commands.spawn(AudioBundle { source, settings });
+            commands.spawn((AudioBundle { source, settings }, OneShot));
         }
     }
 }
