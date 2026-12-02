@@ -19,6 +19,7 @@
 #![allow(clippy::too_many_arguments, clippy::type_complexity)]
 
 use bevy::audio::{PlaybackSettings, Volume};
+use bevy::input::mouse::MouseMotion;
 use bevy::core_pipeline::bloom::BloomSettings;
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::hierarchy::DespawnRecursiveExt;
@@ -34,6 +35,9 @@ use liminal_sim::parkour::PlayerInput;
 use liminal_sim::sim::Simulation;
 use liminal_sim::world::ChunkKey;
 
+use liminal_sim::coop::CharacterArchetype;
+use liminal_sim::parkour::AnimState;
+use liminal_sim::sim::SimStats;
 use liminal_render::audio::{cues_for_event, Cue};
 use liminal_render::avatar::{build_rig, AnimClock, BodyPart};
 use liminal_render::hud::{self, OverlayMode};
@@ -60,8 +64,18 @@ impl Default for AppOptions {
     }
 }
 
-#[derive(Resource)]
+/// Wraps the simulation for the ECS.
+///
+/// `Simulation` owns a chunk worker pool (mpsc receiver + join handles) and is
+/// deliberately `!Send`: the whole point is that world generation runs on the
+/// threads it owns, not on Bevy's task pool. Bevy's `Res`/`ResMut` require `Send`,
+/// so the sim lives in a `NonSend` resource instead (main thread only, which is
+/// exactly where the fixed-step loop runs).
+#[derive(Default)]
 pub struct SimResource(pub Simulation);
+
+#[derive(Resource, Clone)]
+pub struct ConfigResource(pub GameConfig);
 
 #[derive(Resource)]
 pub struct InputResource(pub InputState);
@@ -121,6 +135,79 @@ pub struct PeerAvatar(pub u64);
 #[derive(Resource, Default)]
 pub struct AvatarTimers(std::collections::HashMap<u64, AnimClock>);
 
+/// Render-side snapshot of the simulation state that Bevy systems need.
+///
+/// The sim itself is a `NonSend` resource (not `Send`), so Bevy cannot read it
+/// from a parallel schedule. Everything the renderer needs is copied here once per
+/// frame by `publish_sim_state`, which runs first in the chain.
+#[derive(Resource, Default)]
+pub struct SimView {
+    pub position: [f32; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub roll: f32,
+    pub fov: f32,
+    pub flashlight_on: bool,
+    pub stats: SimStats,
+    /// Whether the column above the player is a ceiling breach (springboard hole).
+    pub breach: bool,
+    pub loaded_chunks: Vec<ChunkKey>,
+    pub peers: Vec<PeerView>,
+    /// Pre-formatted roster rows (id, name, archetype, speaking).
+    pub roster: Vec<(u64, String, CharacterArchetype, bool)>,
+    pub local_name: String,
+    pub seed: u32,
+}
+
+/// Per-frame copy of one remote reader.
+#[derive(Clone, Default)]
+pub struct PeerView {
+    pub id: u64,
+    pub position: [f32; 3],
+    pub yaw: f32,
+    pub archetype: CharacterArchetype,
+    pub anim: AnimState,
+    pub flashlight: bool,
+    pub speed: f32,
+}
+
+fn publish_sim_state(sim: NonSendMut<SimResource>, mut view: ResMut<SimView>) {
+    let simulation = &sim.0;
+    let (position, yaw, pitch, roll) = simulation.camera();
+    view.position = [position.x, position.y, position.z];
+    view.yaw = yaw;
+    view.pitch = pitch;
+    view.roll = roll;
+    view.fov = simulation.player.fov;
+    view.flashlight_on = simulation.player.flashlight_on;
+    view.stats = simulation.stats().clone();
+    view.breach = simulation
+        .world
+        .is_ceiling_breach(position.x, position.z, simulation.stats().tier);
+    view.loaded_chunks = simulation.world.loaded_keys();
+    view.seed = simulation.config.seed;
+    let mut peers = Vec::with_capacity(simulation.coop.peers_render.len());
+    for peer in simulation.coop.peers_render.values() {
+        peers.push(PeerView {
+            id: peer.id,
+            position: [peer.position.x, peer.position.y, peer.position.z],
+            yaw: peer.yaw,
+            archetype: peer.archetype,
+            anim: peer.anim,
+            flashlight: peer.flashlight,
+            speed: peer.velocity.length_xz(),
+        });
+    }
+    view.peers = peers;
+    view.roster = simulation
+        .coop
+        .peers_render
+        .values()
+        .map(|peer| (peer.id, peer.name.clone(), peer.archetype, peer.speaking))
+        .collect();
+    view.local_name = simulation.coop.nickname.clone();
+}
+
 /// Shared unit cube used for every avatar body part (scaled per part).
 #[derive(Resource)]
 pub struct AvatarCube(pub Handle<Mesh>);
@@ -167,7 +254,7 @@ pub fn run(options: AppOptions) {
     let mut app: App = App::new();
 
     app.insert_resource(options.config.clone())
-        .insert_resource(SimResource(Simulation::new(options.config.clone())))
+        .insert_non_send_resource(SimResource(Simulation::new(options.config.clone())))
         .insert_resource(InputResource(InputState::new(options.config.mouse_sensitivity)))
         .insert_resource(PaletteResource(palette))
         .insert_resource(ExposureResource(exposure))
@@ -176,6 +263,10 @@ pub fn run(options: AppOptions) {
         .insert_resource(StepCounter::default())
         .insert_resource(CueQueue::default())
         .insert_resource(MeshCache::default())
+        .insert_resource(SimView {
+            seed: options.config.seed,
+            ..Default::default()
+        })
         .add_plugins(
             DefaultPlugins
                 .set(WindowPlugin {
@@ -221,6 +312,7 @@ pub fn run(options: AppOptions) {
             (
                 read_input,
                 step_simulation,
+                publish_sim_state,
                 stream_world,
                 sync_camera,
                 sync_avatars,
@@ -397,7 +489,7 @@ fn setup_hud(mut commands: Commands) {
 }
 
 fn setup_audio_ambience(mut commands: Commands, asset_server: Res<AssetServer>) {
-    use crate::audio::Sound;
+    use liminal_render::audio::Sound;
     commands.spawn(AudioBundle {
         source: asset_server.load(Sound::AmbRoomTone.path()),
         settings: PlaybackSettings::LOOP.with_volume(Volume::new(0.22)),
@@ -490,7 +582,7 @@ fn read_input(
 
 fn step_simulation(
     time: Res<Time>,
-    mut sim: ResMut<SimResource>,
+    mut sim: NonSendMut<SimResource>,
     mut input: ResMut<InputResource>,
     mut cues: ResMut<CueQueue>,
     mut title: ResMut<HudResource>,
@@ -511,19 +603,22 @@ fn step_simulation(
 
 fn stream_world(
     mut commands: Commands,
-    mut sim: ResMut<SimResource>,
+    mut sim: NonSendMut<SimResource>,
+    view: Res<SimView>,
     mut cache: ResMut<MeshCache>,
     mut meshes: ResMut<Assets<Mesh>>,
     palette: Res<PaletteResource>,
     shared: Res<SharedMaterials>,
     existing: Query<(Entity, &ChunkVisual)>,
 ) {
+    // Kick the generation pool (the sim owns it and is not `Send`, which is why
+    // this system takes it as a non-send resource).
     sim.0.stream_chunks();
 
     let mut missing = Vec::new();
-    for key in sim.0.world.loaded_keys() {
-        if !cache.0.contains_key(&key) {
-            missing.push(key);
+    for key in &view.loaded_chunks {
+        if !cache.0.contains_key(key) {
+            missing.push(*key);
         }
     }
     for key in missing {
@@ -591,7 +686,7 @@ fn stream_world(
     }
 
     // Despawn chunks the world evicted.
-    let live = sim.0.world.loaded_keys();
+    let live = &view.loaded_chunks;
     let mut stale = Vec::new();
     for (entity, visual) in &existing {
         if !live.contains(&visual.0) {
@@ -619,21 +714,22 @@ pub fn to_bevy_mesh(mesh: &ChunkMesh) -> Mesh {
 }
 
 fn sync_camera(
-    sim: Res<SimResource>,
+    view: Res<SimView>,
     mut camera: Query<(&mut Transform, &mut Projection), With<PlayerCamera>>,
     mut flashlight: Query<&mut SpotLight, (With<Flashlight>, Without<PlayerCamera>)>,
     mut flashlight_transform: Query<&mut Transform, (With<Flashlight>, Without<PlayerCamera>)>,
 ) {
-    let (position, yaw, pitch, roll) = sim.0.camera();
+    let [x, y, z] = view.position;
+    let (yaw, pitch, roll) = (view.yaw, view.pitch, view.roll);
     if let Ok((mut transform, mut projection)) = camera.get_single_mut() {
-        transform.translation = bevy::math::Vec3::new(position.x, position.y, position.z);
+        transform.translation = bevy::math::Vec3::new(x, y, z);
         transform.rotation = Quat::from_euler(EulerRot::YXZ, yaw, pitch, roll);
         if let Projection::Perspective(perspective) = &mut *projection {
             // `Player::fov` is already in radians (72° base expressed as 1.2566).
-            perspective.fov = sim.0.player.fov.clamp(0.35, 2.4);
+            perspective.fov = view.fov.clamp(0.35, 2.4);
         }
     }
-    let on = sim.0.player.flashlight_on;
+    let on = view.flashlight_on;
     if let Ok(mut light) = flashlight.get_single_mut() {
         light.intensity = if on {
             FlashlightStyle::default().intensity
@@ -643,44 +739,39 @@ fn sync_camera(
     }
     // Keep the spot light glued to the eye, pointing where the player looks.
     if let Ok(mut transform) = flashlight_transform.get_single_mut() {
-        transform.translation = bevy::math::Vec3::new(position.x, position.y, position.z);
+        transform.translation = bevy::math::Vec3::new(x, y, z);
         transform.rotation = Quat::from_euler(EulerRot::YXZ, yaw, pitch, 0.0);
     }
 }
 
 fn sync_avatars(
     mut commands: Commands,
-    sim: Res<SimResource>,
+    view: Res<SimView>,
     mut timers: ResMut<AvatarTimers>,
     cube: Res<AvatarCube>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut avatars: Query<(Entity, &PeerAvatar, &mut Transform)>,
 ) {
-    let session = &sim.0.coop;
     // Despawn readers that left.
     for (entity, peer, _) in &avatars {
-        if !session.peers_render.contains_key(&peer.0) {
+        if !view.peers.iter().any(|candidate| candidate.id == peer.0) {
             commands.entity(entity).despawn_recursive();
         }
     }
     let live: std::collections::HashSet<u64> = avatars.iter().map(|(_, p, _)| p.0).collect();
-    for (id, peer) in &session.peers_render {
-        let clock = timers.0.entry(*id).or_default();
-        let speed = peer.velocity.length_xz();
-        clock.advance(1.0 / 60.0, speed);
+    for peer in &view.peers {
+        let clock = timers.0.entry(peer.id).or_default();
+        clock.advance(1.0 / 60.0, peer.speed);
         let pose = clock.pose(peer.anim);
-        if !live.contains(id) {
+        if !live.contains(&peer.id) {
+            let [x, y, z] = peer.position;
             let root = commands
                 .spawn((
                     SpatialBundle {
-                        transform: Transform::from_translation(bevy::math::Vec3::new(
-                            peer.position.x,
-                            peer.position.y,
-                            peer.position.z,
-                        )),
+                        transform: Transform::from_translation(bevy::math::Vec3::new(x, y, z)),
                         ..default()
                     },
-                    PeerAvatar(*id),
+                    PeerAvatar(peer.id),
                 ))
                 .id();
             let parts = build_rig(peer.archetype, pose, peer.flashlight);
@@ -688,12 +779,9 @@ fn sync_avatars(
         }
     }
     for (_, peer_id, mut transform) in &mut avatars {
-        if let Some(peer) = session.peers_render.get(&peer_id.0) {
-            transform.translation = bevy::math::Vec3::new(
-                peer.position.x,
-                peer.position.y,
-                peer.position.z,
-            );
+        if let Some(peer) = view.peers.iter().find(|candidate| candidate.id == peer_id.0) {
+            let [x, y, z] = peer.position;
+            transform.translation = bevy::math::Vec3::new(x, y, z);
             transform.rotation = Quat::from_rotation_y(peer.yaw);
         }
     }
@@ -743,7 +831,6 @@ fn play_cues(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
     mut queue: ResMut<CueQueue>,
-    sim: Res<SimResource>,
 ) {
     for cue in queue.0.drain(..) {
         let settings = PlaybackSettings::DESPAWN
@@ -763,20 +850,16 @@ fn play_cues(
             commands.spawn(AudioBundle { source, settings });
         }
     }
-
-    // Keep the voice mixer's listener in sync with the simulated eye so remote
-    // speech pans correctly (the sim mirrors `Player::position` into the mixer).
-    debug_assert!(sim.0.mixer.listener_position.length() < 1.0e6);
 }
 
 fn update_hud(
-    sim: Res<SimResource>,
+    view: Res<SimView>,
     hud: Res<HudResource>,
     mut text: Query<&mut Text, With<HudText>>,
     mut roster: Query<&mut Text, (With<RosterText>, Without<HudText>)>,
     mut title: Query<&mut Text, (With<TitleCard>, Without<HudText>, Without<RosterText>)>,
 ) {
-    let stats = sim.0.stats();
+    let stats = &view.stats;
     if let Ok(mut line) = text.get_single_mut() {
         line.sections[0].value = match hud.mode {
             OverlayMode::Hidden => String::new(),
@@ -785,16 +868,16 @@ fn update_hud(
                 "{}\n{}\n{}",
                 hud::stats_line(stats),
                 hud::player_line(stats),
-                hud::headroom_line(&sim.0.world, stats),
+                hud::headroom_line_from(view.stats.tier, view.position[1], view.breach),
             ),
         };
     }
     if let Ok(mut line) = roster.get_single_mut() {
-        line.sections[0].value = hud::roster_lines(&sim.0.coop).join("\n");
+        line.sections[0].value = hud::roster_lines_from(&view.local_name, &view.roster).join("\n");
     }
     if let Ok(mut line) = title.get_single_mut() {
         line.sections[0].value = if hud.title_timer > 0.0 {
-            hud::title_card(sim.0.config.seed, stats.tier)
+            hud::title_card(view.seed, stats.tier)
         } else {
             String::new()
         };

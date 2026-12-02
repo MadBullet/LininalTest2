@@ -18,6 +18,7 @@ path = "src/main.rs"
 [dependencies]
 liminal-sim = { path = "../liminal-sim" }
 liminal-render = { path = "../liminal-render" }
+liminal-library-cli = { path = "../liminal-cli" }
 bevy = { version = "0.14", default-features = false, features = [
     "bevy_asset",
     "bevy_audio",

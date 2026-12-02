@@ -4,7 +4,7 @@
 //! Pure string formatting so it can be tested without Bevy; the app attaches the
 //! result to a `TextBundle`.
 
-use liminal_sim::coop::{CoopSession, VoiceFrame};
+use liminal_sim::coop::{CharacterArchetype, CoopSession, VoiceFrame};
 use liminal_sim::sim::SimStats;
 use liminal_sim::world::World;
 
@@ -47,6 +47,18 @@ pub fn player_line(stats: &SimStats) -> String {
         stats.player_position.y,
         stats.player_position.z,
         stats.speed,
+    )
+}
+
+/// Breathing-room indicator, from a precomputed breach flag (the renderer holds a
+/// snapshot of the sim, not the world itself).
+pub fn headroom_line_from(tier: i32, y: f32, breach: bool) -> String {
+    let local_y = y - tier as f32 * liminal_sim::world::TIER_STRIDE;
+    let headroom = (liminal_sim::world::CEILING_Y - local_y).max(0.0);
+    format!(
+        "headroom {:.2} m  ceiling {}",
+        headroom,
+        if breach { "BREACH" } else { "sealed" },
     )
 }
 
@@ -97,6 +109,25 @@ pub fn roster_lines(session: &CoopSession) -> Vec<String> {
             peer.archetype.name(),
             talking
         ));
+    }
+    lines
+}
+
+/// A single roster entry, independent of the network struct.
+pub fn roster_entry(id: u64, name: &str, archetype: CharacterArchetype, speaking: bool) -> String {
+    format!(
+        "{id}  {name}  {}{}",
+        archetype.name(),
+        if speaking { " talking" } else { "" },
+    )
+}
+
+/// Roster rows built from render-side snapshots (`(id, name, archetype, speaking)`).
+pub fn roster_lines_from(host: &str, peers: &[(u64, String, CharacterArchetype, bool)]) -> Vec<String> {
+    let mut lines = Vec::with_capacity(peers.len() + 1);
+    lines.push(format!("{host} (host)"));
+    for (id, name, archetype, speaking) in peers {
+        lines.push(roster_entry(*id, name, *archetype, *speaking));
     }
     lines
 }
