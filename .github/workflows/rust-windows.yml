@@ -151,6 +151,14 @@ jobs:
             fi
             echo '```'
           } > "$RUNNER_TEMP/body.txt"
+          # Commit comments need extra permissions on some token setups; annotations
+          # are always readable through the check-run REST API, so emit them too.
+          SUMMARY=$(grep -E "^error" -A 4 "$LOG" 2>/dev/null | head -n 60 | tr '\n' ' ' | sed 's/%/%25/g;s/\r//g' | cut -c1-6000)
+          if [ -n "$SUMMARY" ]; then
+            echo "::error title=cargo check failed::${SUMMARY}"
+          else
+            echo "::error title=cargo check failed::no errors parsed; see cargo-check-log artifact"
+          fi
           if ! gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" \
               -f "body=$(cat "$RUNNER_TEMP/body.txt")" >/dev/null 2>&1; then
             echo "Could not post a commit comment; see the cargo-check-log artifact."
@@ -236,6 +244,12 @@ jobs:
             fi
             echo '```'
           } > "$RUNNER_TEMP/body.txt"
+          SUMMARY=$(grep -E "^(error|warning)" -A 4 "$LOG" 2>/dev/null | head -n 60 | tr '\n' ' ' | sed 's/%/%25/g;s/\r//g' | cut -c1-6000)
+          if [ -n "$SUMMARY" ]; then
+            echo "::error title=cargo build failed::${SUMMARY}"
+          else
+            echo "::error title=cargo build failed::no errors parsed; see cargo-build-log-windows artifact"
+          fi
           if ! gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" \
               -f "body=$(cat "$RUNNER_TEMP/body.txt")" >/dev/null 2>&1; then
             echo "Could not post a commit comment; see the cargo-build-log-windows artifact."
