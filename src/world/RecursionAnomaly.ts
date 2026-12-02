@@ -104,6 +104,8 @@ export class RecursionAnomalyController {
   private readonly scratchDir = new THREE.Vector3();
   private readonly scratchProj = new THREE.Vector3();
   private readonly scratchCamPos = new THREE.Vector3();
+  // Scratch CRT collapse info — переиспользуется каждый кадр вместо аллокации (GC паузы)
+  private crtCollapseScratch: CrtCollapseScreenInfo = { active: false, uvX: 0.5, uvY: 0.5, progress: 0 };
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -738,28 +740,26 @@ export class RecursionAnomalyController {
     }
 
     // 3. Project collapsing anomaly position to screen UV for transparent CRT-TV horizontal collapse shader
-    const crtCollapse: CrtCollapseScreenInfo = {
-      active: false,
-      uvX: 0.5,
-      uvY: 0.5,
-      progress: 0,
-    };
+    this.crtCollapseScratch.active = false;
+    this.crtCollapseScratch.uvX = 0.5;
+    this.crtCollapseScratch.uvY = 0.5;
+    this.crtCollapseScratch.progress = 0;
     if (collapsingNode) {
       this.scratchDir.copy(collapsingNode.position).sub(camera.position);
       const fwd = this.scratchVec;
       camera.getWorldDirection(fwd);
       if (this.scratchDir.dot(fwd) > 0.05) {
         this.scratchProj.copy(collapsingNode.position).project(camera);
-        crtCollapse.active = true;
-        crtCollapse.uvX = THREE.MathUtils.clamp(this.scratchProj.x * 0.5 + 0.5, 0.05, 0.95);
-        crtCollapse.uvY = THREE.MathUtils.clamp(this.scratchProj.y * 0.5 + 0.5, 0.05, 0.95);
-        crtCollapse.progress = Math.min(1, collapsingNode.collapseTimer / COLLAPSE_DURATION);
+        this.crtCollapseScratch.active = true;
+        this.crtCollapseScratch.uvX = THREE.MathUtils.clamp(this.scratchProj.x * 0.5 + 0.5, 0.05, 0.95);
+        this.crtCollapseScratch.uvY = THREE.MathUtils.clamp(this.scratchProj.y * 0.5 + 0.5, 0.05, 0.95);
+        this.crtCollapseScratch.progress = Math.min(1, collapsingNode.collapseTimer / COLLAPSE_DURATION);
       } else {
         // Even if player crossed straight through so the point is right behind them, keep centered collapse shimmer
-        crtCollapse.active = true;
-        crtCollapse.uvX = 0.5;
-        crtCollapse.uvY = 0.5;
-        crtCollapse.progress = Math.min(1, collapsingNode.collapseTimer / COLLAPSE_DURATION);
+        this.crtCollapseScratch.active = true;
+        this.crtCollapseScratch.uvX = 0.5;
+        this.crtCollapseScratch.uvY = 0.5;
+        this.crtCollapseScratch.progress = Math.min(1, collapsingNode.collapseTimer / COLLAPSE_DURATION);
       }
     }
 
@@ -770,7 +770,7 @@ export class RecursionAnomalyController {
       anomalyCenter: this.engagedNode ? this.engagedNode.position : null,
       cycleReturnPos,
       justCollapsed,
-      crtCollapse,
+      crtCollapse: this.crtCollapseScratch,
       nearestActiveDist: nearestDist,
     };
   }

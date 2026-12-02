@@ -59,10 +59,11 @@ function computeSpatialFieldForCell(cx: number, cz: number, tier: number, seed: 
   };
 }
 
-export function nearbySpatialFields(x: number, y: number, z: number, seed: number, roomLayout = false): SpatialField[] {
+export function nearbySpatialFields(x: number, y: number, z: number, seed: number, roomLayout = false, out?: SpatialField[]): SpatialField[] {
   const tier = Math.floor((y - TIER_BOTTOM) / TIER_STRIDE);
   const cx = Math.floor(x / CELL_SIZE), cz = Math.floor(z / CELL_SIZE);
-  const result: SpatialField[] = [];
+  const result = out ?? [];
+  result.length = 0;
   for (let dt = -1; dt <= 1; dt++) for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
     const field = spatialFieldForCell(cx + dx, cz + dz, tier + dt, seed, roomLayout);
     if (field && Math.abs(y - field.y) < 8 && Math.hypot(x - field.x, z - field.z) < 18) result.push(field);
@@ -74,32 +75,51 @@ export function nearbySpatialFields(x: number, y: number, z: number, seed: numbe
  * entering their outer radius plays a spatial cue before the 5m effect zone. */
 export class SpatialFieldWarnings {
   private nearby = new Set<string>();
-  public reset(): void { this.nearby.clear(); }
+  private nearby2 = new Set<string>();
+  // Scratch warnings array — переиспользуется вместо new [] каждый кадр (GC паузы!)
+  private warningsScratch: SpatialField[] = [];
+  public reset(): void { this.nearby.clear(); this.nearby2.clear(); this.warningsScratch.length = 0; }
   public update(fields: readonly SpatialField[], x: number, y: number, z: number): SpatialField[] {
-    const next = new Set<string>();
-    const warnings: SpatialField[] = [];
+    // Два преаллокированных Sets, меняемся местами каждый кадр — zero allocation (GC паузы!)
+    const warnings = this.warningsScratch;
+    warnings.length = 0;
+    const oldNearby = this.nearby;
+    this.nearby = this.nearby2;
+    this.nearby2 = oldNearby;
+    this.nearby.clear();
     for (const field of fields) {
       const d = Math.hypot(x - field.x, z - field.z);
       if (d >= 18 || Math.abs(y - field.y) >= 8) continue;
-      next.add(field.id);
-      if (!this.nearby.has(field.id) && d > 5) warnings.push(field);
+      this.nearby.add(field.id);
+      if (!oldNearby.has(field.id) && d > 5) warnings.push(field);
     }
-    this.nearby = next;
     return warnings;
   }
 }
 
-export function spatialFieldEffect(field: SpatialField, x: number, y: number, z: number): { windX: number; windZ: number; gravityScale: number; speedScale: number; mist: number } {
-  const neutral = { windX: 0, windZ: 0, gravityScale: 1, speedScale: 1, mist: 0 };
+export interface SpatialFieldEffect {
+  windX: number;
+  windZ: number;
+  gravityScale: number;
+  speedScale: number;
+  mist: number;
+}
+
+export function spatialFieldEffect(field: SpatialField, x: number, y: number, z: number, out: SpatialFieldEffect): void {
+  out.windX = 0; out.windZ = 0; out.gravityScale = 1; out.speedScale = 1; out.mist = 0;
   const dx = field.x - x, dz = field.z - z, distance = Math.hypot(dx, dz);
-  if (distance >= 5 || Math.abs(y - field.y) >= 7) return neutral;
-  if (field.kind === 'reverse_gravity') return { ...neutral, gravityScale: -0.45 };
-  if (field.kind === 'frozen_time') return { ...neutral, speedScale: 0.42 };
+  if (distance >= 5 || Math.abs(y - field.y) >= 7) return;
+  if (field.kind === 'reverse_gravity') { out.gravityScale = -0.45; return; }
+  if (field.kind === 'frozen_time') { out.speedScale = 0.42; return; }
   if (field.kind === 'ash_flow') {
     const [tier, cx, cz] = field.id.split(':').map(Number);
     const angle = hash3i(cx, tier, cz, 7751) * Math.PI * 2;
-    return { ...neutral, windX: Math.cos(angle) * 3.2, windZ: Math.sin(angle) * 3.2, mist: 0.5 };
+    out.windX = Math.cos(angle) * 3.2;
+    out.windZ = Math.sin(angle) * 3.2;
+    out.mist = 0.5;
+    return;
   }
   const strength = 2 + 3 * (1 - distance / 5);
-  return { ...neutral, windX: dx / Math.max(distance, 0.01) * strength, windZ: dz / Math.max(distance, 0.01) * strength };
+  out.windX = dx / Math.max(distance, 0.01) * strength;
+  out.windZ = dz / Math.max(distance, 0.01) * strength;
 }

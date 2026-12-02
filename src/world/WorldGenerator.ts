@@ -203,6 +203,16 @@ export class WorldGenerator {
   private readonly scratchVecA = new THREE.Vector3();
   private readonly scratchVecB = new THREE.Vector3();
   private readonly scratchVecC = new THREE.Vector3();
+  // Scratch chunk build params — переиспользуется вместо new {…} каждый кадр в updateAroundPlayer (GC паузы!)
+  private chunkBuildParamsScratch: ChunkBuildParams = {
+    worldSeed: 0,
+    sectorOffsetX: 0,
+    sectorOffsetZ: 0,
+    isAlternateAbyssRealm: false,
+    plaqueVariantCount: 1,
+    worldTheme: 'archive',
+    stairwellVariant: 'ruined_overgrown',
+  };
   private readonly nearestLampSlots: Array<{ lp: LampInstance | null; idx: number; d2: number }> = [];
   private readonly nearestAnomalySlots: Array<{ ac: AnomalyChamberInstance | null; d2: number }> = [];
   private readonly collapseDestroyedCache = new Map<string, boolean>();
@@ -501,15 +511,15 @@ export class WorldGenerator {
   }
 
   private getChunkBuildParams(): ChunkBuildParams {
-    return {
-      worldSeed: this.worldSeed,
-      sectorOffsetX: this.sectorOffsetX,
-      sectorOffsetZ: this.sectorOffsetZ,
-      isAlternateAbyssRealm: this.isAlternateAbyssRealm,
-      plaqueVariantCount: Math.max(1, this.textures.plaqueMaps.length),
-      worldTheme: this.worldTheme,
-      stairwellVariant: this.stairwellVariant,
-    };
+    const p = this.chunkBuildParamsScratch;
+    p.worldSeed = this.worldSeed;
+    p.sectorOffsetX = this.sectorOffsetX;
+    p.sectorOffsetZ = this.sectorOffsetZ;
+    p.isAlternateAbyssRealm = this.isAlternateAbyssRealm;
+    p.plaqueVariantCount = Math.max(1, this.textures.plaqueMaps.length);
+    p.worldTheme = this.worldTheme;
+    p.stairwellVariant = this.stairwellVariant;
+    return p;
   }
 
   /** Adjusts circular chunk render distance (2–6 chunks) and aligns distance fog uniformly. */
@@ -2156,7 +2166,9 @@ export class WorldGenerator {
 
     let coreChanged = false;
     let unloadedAny = false;
-    const useWorkerPool = !force && poolAvailable;
+    // Workers всегда используются, даже при force — иначе смена мира (смерть/биом)
+    // generaррит все ~195 чанков синхронно и вызывает фриз 2-3 секунды!
+    const useWorkerPool = poolAvailable;
 
     if (centerMoved) {
       this.lastCenterChunkX = cx;
@@ -2164,10 +2176,11 @@ export class WorldGenerator {
       this.lastCenterTier = centerTier;
       this.pendingChunkQueue.length = 0;
       this.pendingChunkSet.clear();
-      if (useWorkerPool) {
-        this.chunkPool.pruneOutside(cx, cz, centerTier, unloadRadiusSq);
-      } else if (force) {
+      if (force) {
+        // Новый мир/сеед — сбрасываем все воркеры!
         this.chunkPool.resetGeneration();
+      } else if (useWorkerPool) {
+        this.chunkPool.pruneOutside(cx, cz, centerTier, unloadRadiusSq);
       }
       const buildParams = this.getChunkBuildParams();
 
@@ -2187,7 +2200,9 @@ export class WorldGenerator {
             const isImmediateCore =
               (dt === 0 && horizDistSq <= 2) ||
               (Math.abs(dt) === 1 && horizDistSq <= 1);
-            if (force || isImmediateCore) {
+            if (isImmediateCore && !force) {
+              // Ядро generaррируется синхронно — нужно сразу для игры!
+              // При force (смена мира/смерть) всё идёт через воркеры, чтобы не фризить главный поток!
               this.chunks.set(key, this.generateChunk(ncx, ncz, t));
               this.regionBatcher.markChunkRegionDirty(ncx, ncz, t);
               coreChanged = true;
@@ -2587,11 +2602,15 @@ export class WorldGenerator {
   /**
    * Returns screen-space heat-haze distortion around nearby Anomaly Chambers (`upward_ash` / `vortex`).
    */
+  // Scratch for anomaly chamber distortion — переиспользуется вместо аллокации нового объекта каждый вызов (GC паузы!)
+  private anomalyChamberScratch = { strength: 0, ndcX: 0.5, ndcY: 0.5 };
+
   public getAnomalyChamberDistortion(camera: THREE.Camera): {
     strength: number;
     ndcX: number;
     ndcY: number;
   } {
+    const out = this.anomalyChamberScratch;
     let bestD2 = 13 * 13;
     let bestAC: AnomalyChamberInstance | null = null;
     for (let i = 0; i < this.activeAnomalyChambers.length; i++) {
@@ -2605,7 +2624,12 @@ export class WorldGenerator {
         bestAC = ac;
       }
     }
-    if (!bestAC) return { strength: 0, ndcX: 0.5, ndcY: 0.5 };
+    if (!bestAC) {
+      out.strength = 0;
+      out.ndcX = 0.5;
+      out.ndcY = 0.5;
+      return out;
+    }
 
     const worldPt = this.scratchVecA.set(bestAC.cx, bestAC.cy + 2.2, bestAC.cz);
     const toPt = this.scratchVecB.copy(worldPt).sub(camera.position);
@@ -2613,7 +2637,12 @@ export class WorldGenerator {
     const fwd = this.scratchVecC;
     camera.getWorldDirection(fwd);
     const dot = toPt.divideScalar(dist).dot(fwd);
-    if (dot <= 0.15) return { strength: 0, ndcX: 0.5, ndcY: 0.5 };
+    if (dot <= 0.15) {
+      out.strength = 0;
+      out.ndcX = 0.5;
+      out.ndcY = 0.5;
+      return out;
+    }
     if (
       this.computeAcousticOcclusion(
         camera.position.x,
@@ -2624,17 +2653,19 @@ export class WorldGenerator {
         worldPt.z
       ) > 0
     ) {
-      return { strength: 0, ndcX: 0.5, ndcY: 0.5 };
+      out.strength = 0;
+      out.ndcX = 0.5;
+      out.ndcY = 0.5;
+      return out;
     }
 
     const proj = worldPt.project(camera);
     const prox = 1.0 - Math.min(1.0, dist / 13.0);
     const baseStr = bestAC.kind === 'upward_ash' ? 0.85 : 0.45;
-    return {
-      strength: prox * Math.min(1.0, (dot - 0.15) * 1.6) * baseStr,
-      ndcX: Math.max(0, Math.min(1, proj.x * 0.5 + 0.5)),
-      ndcY: Math.max(0, Math.min(1, proj.y * 0.5 + 0.5)),
-    };
+    out.strength = prox * Math.min(1.0, (dot - 0.15) * 1.6) * baseStr;
+    out.ndcX = Math.max(0, Math.min(1, proj.x * 0.5 + 0.5));
+    out.ndcY = Math.max(0, Math.min(1, proj.y * 0.5 + 0.5));
+    return out;
   }
 
   /** Update persistent collapse damage and the temporary, traversable-around obstruction. */

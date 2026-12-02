@@ -194,6 +194,21 @@ class LiminalLibraryGame {
   private scratchFieldPoint = new THREE.Vector3();
   private scratchFieldDir = new THREE.Vector3();
   private scratchYellowDummy = new THREE.Object3D();
+  // Scratch hint objects — переиспользуются каждый кадр вместо аллокации новых (GC паузы!)
+  private wakeHintScratch = { kind: null as string | null, text: '' as string };
+  private portalHintScratch = { kind: null as string | null, text: '' as string };
+  // Scratch spatial field effect — переиспользуется вместо аллокации нового объекта каждый кадр (GC паузы!)
+  private spatialEffectScratch = { windX: 0, windZ: 0, gravityScale: 1, speedScale: 1, mist: 0 };
+  // Scratch hazard effects — переиспользуется каждый кадр вместо new {windX, ...} (GC паузы!)
+  private hazardEffectsScratch = { windX: 0, windZ: 0, speedScale: 1, gravityScale: 1, mist: 0 };
+  // Scratch anomaly objects — переиспользуются каждый кадр вместо аллокации новых (GC паузы!)
+  private chamberAnomalyScratch = { strength: 0, ndcX: 0.5, ndcY: 0.5 };
+  private anomalyScratch = { active: false, strength: 0, uvX: 0.5, uvY: 0.5, radius: 0.25 };
+  private anomalyActiveScratch = { active: true, strength: 0, uvX: 0.5, uvY: 0.5, radius: 0.25 };
+  private crtCollapseScratch = { active: false, uvX: 0.5, uvY: 0.5, progress: 0 };
+  private anomalyBedroomScratch = { active: false, strength: 0, uvX: 0.5, uvY: 0.5, radius: 0.25 };
+  // Scratch avatar state — переиспользуется вместо new {skinId, animState, …} каждый кадр (GC паузы!)
+  private avatarStateScratch: any = { skinId: '', animState: '', flashlightOn: false, pitch: 0, vx: 0, vy: 0, vz: 0 };
   private frameSpatialFields: ReturnType<typeof nearbySpatialFields> = [];
   private frameSpatialOrigin = new THREE.Vector3(NaN, NaN, NaN);
   private hudLastCycleText = '';
@@ -1652,8 +1667,15 @@ class LiminalLibraryGame {
     this.updateRecordEvent(dt);
     const { x, y, z } = this.player.position;
     const trialWind = this.eyeTrial.update(dt);
-    const effects = { windX: trialWind.windX, windZ: trialWind.windZ, speedScale: 1, gravityScale: 1, mist: 0 };
-    const fields = this.eyeTrial.isActive() ? [] : nearbySpatialFields(x, y, z, this.world.getSeed(), true);
+    const effects = this.hazardEffectsScratch;
+    effects.windX = trialWind.windX;
+    effects.windZ = trialWind.windZ;
+    effects.speedScale = 1;
+    effects.gravityScale = 1;
+    effects.mist = 0;
+    const fields = this.eyeTrial.isActive()
+      ? (this.frameSpatialFields.length = 0, this.frameSpatialFields)
+      : nearbySpatialFields(x, y, z, this.world.getSeed(), true, this.frameSpatialFields);
     this.frameSpatialFields = fields;
     this.frameSpatialOrigin.set(x, y, z);
     if (this.player.isPlaying && this.player.phase !== 'dead_blackout') {
@@ -1666,12 +1688,18 @@ class LiminalLibraryGame {
     for (const field of fields) {
       if (Math.hypot(x - field.x, z - field.z) < 5 &&
           this.world.computeAcousticOcclusion(x, y + 1.6, z, field.x, field.y + 0.6, field.z) > 0) continue;
-      const force = spatialFieldEffect(field, x, y, z);
-      effects.windX += force.windX;
-      effects.windZ += force.windZ;
-      if (force.gravityScale < 0) effects.gravityScale = force.gravityScale;
-      effects.speedScale = Math.min(effects.speedScale, force.speedScale);
-      effects.mist = Math.max(effects.mist, force.mist);
+      // Переиспользуем scratch эффект вместо аллокации нового объекта каждый кадр (GC паузы!)
+      this.spatialEffectScratch.windX = 0;
+      this.spatialEffectScratch.windZ = 0;
+      this.spatialEffectScratch.gravityScale = 1;
+      this.spatialEffectScratch.speedScale = 1;
+      this.spatialEffectScratch.mist = 0;
+      spatialFieldEffect(field, x, y, z, this.spatialEffectScratch);
+      effects.windX += this.spatialEffectScratch.windX;
+      effects.windZ += this.spatialEffectScratch.windZ;
+      if (this.spatialEffectScratch.gravityScale < 0) effects.gravityScale = this.spatialEffectScratch.gravityScale;
+      effects.speedScale = Math.min(effects.speedScale, this.spatialEffectScratch.speedScale);
+      effects.mist = Math.max(effects.mist, this.spatialEffectScratch.mist);
     }
     if (this.yellow.remaining(this.coop.getLocalPlayerId()) > 0 && effects.gravityScale > 0) effects.gravityScale *= YELLOW_GRAVITY;
     this.player.setHazardEffects(effects);
@@ -1762,15 +1790,14 @@ class LiminalLibraryGame {
     }
 
     // Portal Doors #37 (live 512x512 RTT), Working Elevators (4 Stairwell variants), & Hidden Cross-Biome Transitions
-    const avatarState = {
-      skinId: this.coop.getLocalModelId(),
-      animState: this.player.getAnimState(),
-      flashlightOn: this.player.flashlightOn,
-      pitch: this.player.pitch,
-      vx: this.player.velocity.x,
-      vy: this.player.velocity.y,
-      vz: this.player.velocity.z,
-    };
+    const avatarState = this.avatarStateScratch;
+    avatarState.skinId = this.coop.getLocalModelId();
+    avatarState.animState = this.player.getAnimState();
+    avatarState.flashlightOn = this.player.flashlightOn;
+    avatarState.pitch = this.player.pitch;
+    avatarState.vx = this.player.velocity.x;
+    avatarState.vy = this.player.velocity.y;
+    avatarState.vz = this.player.velocity.z;
     if (this.portalSystem && !closedInsideBedroom) {
       this.portalSystem.syncWithWorldAnchors(
         this.player.position,
@@ -1926,13 +1953,18 @@ class LiminalLibraryGame {
     if (this.player.isPlaying && !this.hudHidden) {
       const canMantle = !playerInsideBedroom && this.player.canMantleAhead();
       this.scratchCamDir.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
+      // Переиспользуем scratch-хинты вместо аллокации новых объектов каждый кадр (GC паузы!)
+      this.wakeHintScratch.kind = null;
+      this.wakeHintScratch.text = '';
       const wakeHint = wakeupAttached
         ? this.wakeupRoom.queryInteractionHint(this.player.position, this.camera)
-        : { kind: null, text: '' };
+        : this.wakeHintScratch;
+      this.portalHintScratch.kind = null;
+      this.portalHintScratch.text = '';
       const portalHint =
         wakeHint.kind === null && this.portalSystem && !playerInsideBedroom
           ? this.portalSystem.queryHint(this.player.position, this.camera)
-          : { kind: null, text: '' };
+          : this.portalHintScratch;
       const plaque =
         wakeHint.kind === null && portalHint.kind === null && !playerInsideBedroom
           ? this.world.findFocusedPlaque(this.camera.position, this.scratchCamDir)
@@ -2004,14 +2036,24 @@ class LiminalLibraryGame {
       }
     }
 
-    const chamberAnomaly = this.eyeTrial.isActive() ? { strength: 0, ndcX: 0.5, ndcY: 0.5 } : this.world.getAnomalyChamberDistortion(this.camera);
-    let anomaly = { active: chamberAnomaly.strength > 0, strength: chamberAnomaly.strength, uvX: chamberAnomaly.ndcX, uvY: chamberAnomaly.ndcY, radius: 0.25 };
+    const chamberAnomaly = this.eyeTrial.isActive()
+      ? this.chamberAnomalyScratch
+      : this.world.getAnomalyChamberDistortion(this.camera);
+    this.chamberAnomalyScratch.strength = chamberAnomaly.strength;
+    this.chamberAnomalyScratch.ndcX = chamberAnomaly.ndcX;
+    this.chamberAnomalyScratch.ndcY = chamberAnomaly.ndcY;
+    let anomaly = this.anomalyScratch;
+    anomaly.active = chamberAnomaly.strength > 0;
+    anomaly.strength = chamberAnomaly.strength;
+    anomaly.uvX = chamberAnomaly.ndcX;
+    anomaly.uvY = chamberAnomaly.ndcY;
+    anomaly.radius = 0.25;
     // Reuse this frame's spatial fields from updateHazards unless the player teleported > 1m during player.update().
     const visibleFields = this.eyeTrial.isActive()
-      ? []
+      ? (this.frameSpatialFields.length = 0, this.frameSpatialFields)
       : this.player.position.distanceToSquared(this.frameSpatialOrigin) <= 1.0
         ? this.frameSpatialFields
-        : nearbySpatialFields(this.player.position.x, this.player.position.y, this.player.position.z, this.world.getSeed(), true);
+        : nearbySpatialFields(this.player.position.x, this.player.position.y, this.player.position.z, this.world.getSeed(), true, this.frameSpatialFields);
     if (visibleFields.length > 0) {
       this.camera.getWorldDirection(this.scratchCamDir);
       for (const field of visibleFields) {
@@ -2024,7 +2066,12 @@ class LiminalLibraryGame {
         this.scratchFieldPoint.project(this.camera);
         const strength = Math.max(0, 1 - distance / 18) * 0.9;
         if (strength > anomaly.strength && Math.abs(this.scratchFieldPoint.x) < 1.5 && Math.abs(this.scratchFieldPoint.y) < 1.5) {
-          anomaly = { active: true, strength, uvX: this.scratchFieldPoint.x * 0.5 + 0.5, uvY: this.scratchFieldPoint.y * 0.5 + 0.5, radius: THREE.MathUtils.clamp(4 / Math.max(distance, 1), 0.08, 0.4) };
+          this.anomalyActiveScratch.active = true;
+          this.anomalyActiveScratch.strength = strength;
+          this.anomalyActiveScratch.uvX = this.scratchFieldPoint.x * 0.5 + 0.5;
+          this.anomalyActiveScratch.uvY = this.scratchFieldPoint.y * 0.5 + 0.5;
+          this.anomalyActiveScratch.radius = THREE.MathUtils.clamp(4 / Math.max(distance, 1), 0.08, 0.4);
+          anomaly = this.anomalyActiveScratch;
         }
       }
     }
@@ -2085,7 +2132,7 @@ class LiminalLibraryGame {
       this.player.impactFlash,
       effectiveBlackout,
       playerInsideBedroom ? 0 : this.presence.getDreadLevel(),
-      playerInsideBedroom ? { active: false, strength: 0, uvX: 0.5, uvY: 0.5, radius: 0.25 } : anomaly,
+      this.anomalyBedroomScratch,
       desolationBlend,
       this.player.isPlaying && this.player.flashlightOn,
       this.player.isPlaying,
