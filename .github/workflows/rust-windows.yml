@@ -318,8 +318,10 @@ jobs:
 
           if (Test-Path $gui) {
             $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $gui))
+            # e_lfanew (0x3C) -> "PE\0\0" signature; the optional header follows the
+            # 20-byte COFF header, and Subsystem sits at offset 68 inside it.
             $pe = [BitConverter]::ToInt32($bytes, 0x3C)
-            $subsystem = [BitConverter]::ToUInt16($bytes, $pe + 68)
+            $subsystem = [BitConverter]::ToUInt16($bytes, $pe + 24 + 68)
             Check "PE subsystem is GUI (2)" ($subsystem -eq 2) "got $subsystem"
             $bytes = $null
           }
