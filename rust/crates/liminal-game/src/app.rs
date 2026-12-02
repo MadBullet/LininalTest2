@@ -146,7 +146,20 @@ pub struct SharedMaterials {
 #[derive(Component)]
 pub struct LampLight;
 
-/// Run the game. Requires the `bevy` feature set enabled (see `Cargo.toml`).
+/// Default asset root: the folder next to the executable, so the packaged
+/// `LiminalLibraryRust.exe` finds its bundled `audio/` directory without flags.
+/// Returns `None` when the exe sits in a build directory (cargo run), falling back
+/// to the repository's `public/`.
+fn default_asset_root() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    if dir.join("audio").is_dir() {
+        return Some(dir.to_string_lossy().into_owned());
+    }
+    None
+}
+
+/// Run the game. Requires the `bevy` crate (this crate's workspace).
 pub fn run(options: AppOptions) {
     let palette = ArchivePalette::archive();
     let post = PostStyle::default();
@@ -185,9 +198,11 @@ pub fn run(options: AppOptions) {
                     // Audio + textures come straight from the web build. In a
                     // packaged build the CI passes `--assets <dir>` next to the exe;
                     // during development we fall back to `<repo>/public`.
-                    file_path: options.asset_root.clone().unwrap_or_else(|| {
-                        format!("{}/../../public", env!("CARGO_MANIFEST_DIR"))
-                    }),
+                    file_path: options
+                        .asset_root
+                        .clone()
+                        .or_else(default_asset_root)
+                        .unwrap_or_else(|| format!("{}/../../public", env!("CARGO_MANIFEST_DIR"))),
                     ..default()
                 }),
         )

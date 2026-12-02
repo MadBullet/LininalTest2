@@ -1,12 +1,15 @@
-# Liminal Library Dream — 0.1 Rust Edition (library only)
+# Liminal Library Dream — 0.1.AR Rust Edition
 
-Windows x64 build of the Rust edition. This is the **first playable Rust build**: the
-whole simulation is a faithful port of the TypeScript original, while the renderer is a
-new Bevy 0.14 client rather than a line-by-line port of the three.js scene.
+Windows x64 build of the Rust edition, published under its own version line **0.1.AR**
+(tag `rust-v0.1.AR`) so it never collides with the web build's `v1.2.9` release.
+
+This is the **first playable Rust build**: the whole simulation is a faithful port of the
+TypeScript original, while the renderer is a new Bevy 0.14 client rather than a
+line-by-line port of the three.js scene.
 
 ## Download
 
-`LiminalLibraryRust_0.1.0_win64.zip` contains:
+`LiminalLibraryRust_0.1.AR_win64.zip` contains:
 
 | File | Contents |
 | --- | --- |
@@ -14,7 +17,8 @@ new Bevy 0.14 client rather than a line-by-line port of the three.js scene.
 | `audio/` | the original soundtrack/SFX, loaded directly from this folder |
 | `README.txt` | controls and headless commands |
 | `THIRD_PARTY_NOTICES.txt` | licences |
-| `VERSION` | edition version |
+| `VERSION` | `0.1.AR` |
+| `selftest.txt` | output of the build's own `--selftest` run |
 
 Unzip anywhere and run `LiminalLibraryRust.exe`. No installer, no runtime, no
 .NET/Visual C++ redistributable — a single statically linked Rust binary.

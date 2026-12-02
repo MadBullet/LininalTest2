@@ -5,8 +5,17 @@ name: Rust 0.1 Edition — Windows build
 #
 # Triggers
 #   * workflow_dispatch            — manual run from the Actions tab
-#   * push tag `rust-v*`           — e.g. `git tag rust-v0.1.0 && git push --tags`
+#   * push tag `rust-v*`           — e.g. `git tag rust-v0.1.AR && git push --tags`
 #   * pull_request (rust/** only)  — compile check, no release
+#
+# The Rust edition has its OWN version line (0.1.AR) and its OWN release tag
+# (`rust-v0.1.AR`), so it can never collide with the web build's `v1.2.9`
+# releases produced by `publish-releases.yml`.
+#
+# Versioning: the edition is published as 0.1.AR under the tag `rust-v0.1.AR`,
+# independent of the web build's package.json version. Cargo keeps the semver
+# package version (0.1.0) because 0.1.AR is not valid semver; the public name,
+# tag, archive and release title all use 0.1.AR.
 #
 # Artifact layout (a single .zip, also attached to releases):
 #   LiminalLibraryRust.exe
@@ -21,7 +30,7 @@ on:
         type: boolean
         default: false
       release_tag:
-        description: "Tag to publish (default: rust-v<workspace version>)"
+        description: "Tag to publish (default: rust-v0.1.AR; must start with rust-v)"
         type: string
         required: false
   push:
@@ -79,10 +88,67 @@ jobs:
         working-directory: ${{ env.RUST_WORKSPACE }}
         run: cargo run -q -p liminal-library --offline -- --audio-assets
 
-  # 2. The graphical client: needs crates.io for Bevy.
+  # 2. Fast compile check of the Bevy shell (Linux, no GPU): catches API misuse in
+  #    ~5 minutes instead of waiting for a full Windows release build.
+  check-game:
+    name: Compile-check Bevy client (linux)
+    needs: test-headless
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Bevy's Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libudev-dev pkg-config libx11-dev libxi-dev \
+            libxcursor-dev libxrandr-dev libxinerama-dev mesa-vulkan-drivers
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ env.RUST_GAME }}
+          key: linux-check
+
+      - name: cargo check (client crate)
+        working-directory: ${{ env.RUST_GAME }}
+        shell: bash
+        run: |
+          cargo check --all-targets > "$RUNNER_TEMP/check.log" 2>&1 || {
+            tail -n 200 "$RUNNER_TEMP/check.log"
+            exit 1
+          }
+
+      - name: Report compiler errors to the commit
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          LOG="$RUNNER_TEMP/check.log"
+          {
+            echo "### Rust 0.1 client: \`cargo check\` failed"
+            echo
+            echo '```text'
+            if [ -f "$LOG" ]; then
+              grep -E "^error" -A 12 "$LOG" | head -n 400
+              echo "--- tail ---"
+              tail -n 40 "$LOG"
+            else
+              echo "check.log was not created"
+            fi
+            echo '```'
+          } > "$RUNNER_TEMP/body.md"
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" \
+            -F body=@"$RUNNER_TEMP/body.md" || true
+
+  # 3. The graphical client: needs crates.io for Bevy.
   build-windows:
     name: Build Windows x64 client
-    needs: test-headless
+    needs: check-game
     runs-on: windows-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -105,8 +171,11 @@ jobs:
         id: version
         shell: bash
         run: |
-          VERSION=$(tr -d '[:space:]' < rust/VERSION | sed 's/-rust$//')
-          VERSION=${VERSION:-0.1.0}
+          # The Rust edition has its own version line: 0.1.AR. It is intentionally
+          # unrelated to the web build's package.json version, and the release tag
+          # is namespaced (`rust-v0.1.AR`) so the two release lines never collide.
+          VERSION=$(tr -d '[:space:]' < rust/VERSION)
+          VERSION=${VERSION:-0.1.AR}
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=rust-v${VERSION}" >> "$GITHUB_OUTPUT"
           echo "Edition version: ${VERSION}"
@@ -180,6 +249,9 @@ jobs:
           {
             echo "Liminal Library Dream — 0.1 Rust Edition (library only)"
             echo "Version: ${VERSION}"
+            echo "Commit: ${GITHUB_SHA}"
+            echo "Seed: 1337 (pass --seed N to change)"
+            echo "Commit: ${GITHUB_SHA}"
             echo
             echo "Run LiminalLibraryRust.exe to play. The game reads audio/ from this folder."
             echo
@@ -189,6 +261,8 @@ jobs:
             echo "  LiminalLibraryRust.exe --dump 0,0,0"
             echo "  LiminalLibraryRust.exe --config"
             echo "  LiminalLibraryRust.exe --help"
+            echo
+            echo "Audio is loaded from the audio/ folder next to this file."
             echo
             echo "Graphics: a GPU with Vulkan/DX12 drivers is required (Bevy 0.14 / wgpu)."
             echo "If the window is black, update your graphics driver and try again."
@@ -245,14 +319,24 @@ jobs:
           if [ -z "${TAG}" ]; then
             TAG="${{ steps.version.outputs.tag }}"
           fi
+          # Guard rail: the Rust edition must never publish into the web build's
+          # version namespace (`v1.2.9`, ...). That collision is what made the old
+          # release workflow fail with "release already exists".
+          case "${TAG}" in
+            rust-v*) ;;
+            *)
+              echo "Refusing to publish '${TAG}': the Rust edition only publishes rust-v* tags." >&2
+              exit 1
+              ;;
+          esac
           ZIP="dist/LiminalLibraryRust_${VERSION}_win64.zip"
           NOTES="docs/release-notes-${TAG}.md"
           if [ ! -f "${NOTES}" ]; then
-            printf '# Liminal Library Dream — 0.1 Rust Edition\n\nWindows x64 build of the Rust edition.\n' > /tmp/notes.md
+            printf '# Liminal Library Dream — 0.1 Rust Edition (%s)\n\nWindows x64 build of the Rust edition.\n' "${VERSION}" > /tmp/notes.md
             NOTES=/tmp/notes.md
           fi
           if gh release view "${TAG}" >/dev/null 2>&1; then
-            echo "Release ${TAG} already exists; uploading the asset to it."
+            echo "Release ${TAG} already exists for the Rust edition; re-uploading the asset."
             gh release upload "${TAG}" "${ZIP}" --clobber
           else
             gh release create "${TAG}" \
