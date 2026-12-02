@@ -1884,15 +1884,15 @@ export class PlayerController {
         }
       }
 
-      // Blend walk <-> run based on sprintLerp (sprintLerp only matters when grounded)
+      // Blend walk <-> run based on sprintLerp.
+      // sprintLerp only updates on the ground, so in the air it keeps the
+      // takeoff speed — jump doesn't slow you down, wall run length is preserved!
       const runSpeed = RUN_SPEED;
       const baseSpeed = this.isCrouching
         ? CROUCH_SPEED
         : walking
         ? WALK_SPEED
-        : this.grounded
-        ? WALK_SPEED + (runSpeed - WALK_SPEED) * this.sprintLerp
-        : WALK_SPEED;
+        : WALK_SPEED + (runSpeed - WALK_SPEED) * this.sprintLerp;
 
       const targetSpeed = baseSpeed * squatSlowdown * waterDrag * scaleMoveFactor * (wishLen > 0 ? 1 : 0);
       const curHorizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
@@ -1976,14 +1976,6 @@ export class PlayerController {
       this.velocity.y = JUMP_VELOCITY;
       // Head nod downward on takeoff for physical jump feel
       this.jumpNodPitch = 0.05;
-      // Небольшой физический импульс вперёд при прыжке из бега — как в реальности,
-      // отталкивание ногами добавляет горизонтальную скорость. Пропорционально sprintLerp,
-      // чтобы при ходьбе импульса не было, а при полном беге давался небольшой толчок.
-      if (this.sprintLerp > 0.15) {
-        const jumpBoost = 0.4 * this.sprintLerp; // до +0.4 при полном беге
-        this.velocity.x += wishX * jumpBoost;
-        this.velocity.z += wishZ * jumpBoost;
-      }
       if (this.isSliding) {
         // Slide-jump preserves forward momentum cleanly!
         this.isSliding = false;
