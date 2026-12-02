@@ -13,7 +13,8 @@ line-by-line port of the three.js scene.
 
 | File | Contents |
 | --- | --- |
-| `LiminalLibraryRust.exe` | the game |
+| `LiminalLibraryRust.exe` | **the game** — double-click it |
+| `liminal-library.exe` | headless diagnostics (`--selftest`, `--bench`, ...) |
 | `audio/` | the original soundtrack/SFX, loaded directly from this folder |
 | `README.txt` | controls and headless commands |
 | `THIRD_PARTY_NOTICES.txt` | licences |
@@ -22,6 +23,18 @@ line-by-line port of the three.js scene.
 
 Unzip anywhere and run `LiminalLibraryRust.exe`. No installer, no runtime, no
 .NET/Visual C++ redistributable — a single statically linked Rust binary.
+
+## If the game does not start
+
+The game window opens without a console window. If anything goes wrong you get a
+native error dialog **and** a `liminal-rust.log` file next to the exe with the full
+Rust backtrace — please send that file. The dialogue covers the common cases:
+
+* *"Graphics adapter not found"* — the GPU does not expose Vulkan/DX12 (very old
+  hardware, a remote-desktop session, or a VM without GPU passthrough).
+* Audio: if there is no usable output device the game still starts, silently.
+* The window opens but is black for a few seconds: the archive is generated on a
+  thread pool; a full tier can take a moment on a slow disk.
 
 ## Controls
 
@@ -53,17 +66,30 @@ return to the entrance · `F3` debug overlay · `Esc` release cursor, click to r
 ## Headless modes (no window needed)
 
 ```bat
-LiminalLibraryRust.exe --selftest          :: 8 s parkour smoke test, PASS/FAIL
-LiminalLibraryRust.exe --selftest --json   :: machine-readable
-LiminalLibraryRust.exe --bench --trace     :: throughput + per-second trace
-LiminalLibraryRust.exe --dump 0,0,0        :: inspect one generated chunk
-LiminalLibraryRust.exe --config            :: resolved settings
-LiminalLibraryRust.exe --audio-assets      :: verify the audio folder
-LiminalLibraryRust.exe --seed 42 --game    :: start with another seed
+liminal-library.exe --selftest          :: 8 s parkour smoke test, PASS/FAIL
+liminal-library.exe --selftest --json   :: machine-readable
+liminal-library.exe --bench --trace     :: throughput + per-second trace
+liminal-library.exe --dump 0,0,0        :: inspect one generated chunk
+liminal-library.exe --config            :: resolved settings
+liminal-library.exe --audio-assets      :: verify the audio folder
 ```
 
-Exit codes: `0` healthy, `1` self-test failed, `2` bad arguments, `3` `--game`
-requested from the headless build.
+Exit codes: `0` healthy, `1` self-test failed, `2` bad arguments.
+
+The game binary takes the same flags for flipping settings (`--seed 42`,
+`--fullscreen`, `--assets <dir>`) and prints them to `liminal-rust.log`; it never
+opens a console, so run `liminal-library.exe` when you want output on the terminal.
+
+## Changes since the previous upload of this tag
+
+* **The exe now actually plays.** The first upload accidentally shipped the headless
+  runner: double-clicking it did nothing (its default action is a self-test that
+  prints a report and exits). The archive now contains two binaries, and the game is
+  `LiminalLibraryRust.exe` — a windowed build with no console at all.
+* Errors are reported: a panic or a graphics failure shows a dialog and is written to
+  `liminal-rust.log`, instead of the process vanishing.
+* `--version` / `--help` print to the log instead of opening a blocking dialog.
+* CI verifies the executable's PE subsystem, so a console build cannot ship again.
 
 ## Known limitations of 0.1
 

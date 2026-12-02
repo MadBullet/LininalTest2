@@ -71,17 +71,29 @@ fn main() {
 
     install_panic_hook();
     append_log(&format!(
-        "--- LiminalLibrary {} starting (seed {}, assets {:?}) ---",
+        "--- LiminalLibrary {} starting (seed {}, fullscreen {}, assets {:?}) ---",
         liminal_render::VERSION,
         invocation.config.seed,
+        args.iter().any(|arg| arg == "--fullscreen"),
         asset_root,
     ));
 
-    app::run(app::AppOptions {
-        config: invocation.config,
-        fullscreen: args.iter().any(|arg| arg == "--fullscreen"),
-        asset_root,
-    });
+    append_log("initialising Bevy (window + renderer)...");
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        app::run(app::AppOptions {
+            config: invocation.config,
+            fullscreen: args.iter().any(|arg| arg == "--fullscreen"),
+            asset_root,
+        })
+    }));
+
+    match result {
+        Ok(()) => append_log("window closed, exiting normally"),
+        Err(_) => {
+            // The panic hook already logged the details and showed the dialog.
+            append_log("startup failed; see the panic message above");
+        }
+    }
 }
 
 fn log_path() -> std::path::PathBuf {
