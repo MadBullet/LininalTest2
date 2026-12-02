@@ -205,6 +205,17 @@ class LiminalLibraryGame {
   private anomalyActiveScratch = { active: true, strength: 0, uvX: 0.5, uvY: 0.5, radius: 0.25 };
   private crtCollapseScratch = { active: false, uvX: 0.5, uvY: 0.5, progress: 0 };
   private anomalyBedroomScratch = { active: false, strength: 0, uvX: 0.5, uvY: 0.5, radius: 0.25 };
+  // Scratch Recursion state — переиспользуется вместо new {…} каждый кадр в animate() (GC паузы!)
+  private recStateScratch = {
+    playerScale: 1.0,
+    inRecursion: false,
+    recursionDepth: 0,
+    anomalyCenter: null,
+    cycleReturnPos: null,
+    justCollapsed: false,
+    crtCollapse: { active: false, uvX: 0.5, uvY: 0.5, progress: 0 },
+    nearestActiveDist: Infinity,
+  };
   // Scratch avatar state — переиспользуется вместо new {skinId, animState, …} каждый кадр (GC паузы!)
   private avatarStateScratch: any = { skinId: '', animState: '', flashlightOn: false, pitch: 0, vx: 0, vy: 0, vz: 0 };
   private frameSpatialFields: ReturnType<typeof nearbySpatialFields> = [];
@@ -1705,7 +1716,10 @@ class LiminalLibraryGame {
 
     if (wakeupAttached) {
       const wakeStep = this.wakeupRoom.update(dt, this.elapsed, this.player.position);
-      closedInsideBedroom = wakeStep.audioMix.playerInside && wakeStep.audioMix.worldGain < 0.04;
+      // wakeStep.audioMix — scratch-объект SovietWakeupRoom, копируем значения сразу!
+      const wmRoomGain = wakeStep.audioMix.roomGain;
+      const wmWorldGain = wakeStep.audioMix.worldGain;
+      closedInsideBedroom = wakeStep.audioMix.playerInside && wmWorldGain < 0.04;
       if (wakeStep.justAutoClosedDoor) {
         this.audio.playDoorClose();
       }
@@ -1727,7 +1741,7 @@ class LiminalLibraryGame {
           this.player.isPlaying = true;
         }
       }
-      this.audio.setWakeupAudioMix(wakeStep.audioMix.roomGain, wakeStep.audioMix.worldGain);
+      this.audio.setWakeupAudioMix(wmRoomGain, wmWorldGain);
     } else {
       this.wakeupEyelidBlackout = 0;
       this.audio.setWakeupAudioMix(0.0, 1.0);
@@ -2067,18 +2081,20 @@ class LiminalLibraryGame {
       }
     }
 
-    // Distance-driven Recursion anomaly (512x512 floor-anchored RTT + contact shadow + CRT collapse)
     // Recursion anomaly removed — default state (no recursion effects)
-    const recState = {
-      playerScale: 1.0,
-      inRecursion: false,
-      recursionDepth: 0,
-      anomalyCenter: null,
-      cycleReturnPos: null,
-      justCollapsed: false,
-      crtCollapse: { active: false, uvX: 0.5, uvY: 0.5, progress: 0 },
-      nearestActiveDist: Infinity,
-    };
+    // recStateScratch переиспользуется каждый кадр — нет аллокации в animate()
+    const recState = this.recStateScratch;
+    recState.playerScale = 1.0;
+    recState.inRecursion = false;
+    recState.recursionDepth = 0;
+    recState.anomalyCenter = null;
+    recState.cycleReturnPos = null;
+    recState.justCollapsed = false;
+    recState.crtCollapse.active = false;
+    recState.crtCollapse.uvX = 0.5;
+    recState.crtCollapse.uvY = 0.5;
+    recState.crtCollapse.progress = 0;
+    recState.nearestActiveDist = Infinity;
     this.player.recursionScale = recState.playerScale;
 
     // Underwater low-pass filter & ambient waterfall sound

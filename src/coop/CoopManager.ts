@@ -90,6 +90,8 @@ export class CoopManager {
 
   private peerHeadScratch = new Map<string, THREE.Vector3>();
   private listenerPosScratch = new THREE.Vector3();
+  // Scratch isolated-peer set — переиспользуется вместо new Set<string>() каждый кадр в update() (GC паузы в коопе!)
+  private isolatedScratch = new Set<string>();
   private stateSendAccum = 0;
   private rosterRefreshAccum = 0;
   private shelfSendAccum = 0;
@@ -798,9 +800,9 @@ export class CoopManager {
     }
 
     // 3. Update 3D HRTF + Wall Occlusion + Concrete/Chasm Reverb & Echo on incoming voices
-    const isolated = new Set<string>();
-    for (const [id, peer] of this.peers) if (this.world.isEyeTrialActive() || peer.eyeTrial) isolated.add(id);
-    this.voice.updateAcoustics(this.player.camera.position, this.peerHeadScratch, isolated);
+    this.isolatedScratch.clear();
+    for (const [id, peer] of this.peers) if (this.world.isEyeTrialActive() || peer.eyeTrial) this.isolatedScratch.add(id);
+    this.voice.updateAcoustics(this.player.camera.position, this.peerHeadScratch, this.isolatedScratch);
 
     // 4. Refresh HUD roster distances & speaking badges ~4 times/sec
     this.rosterRefreshAccum += dt;

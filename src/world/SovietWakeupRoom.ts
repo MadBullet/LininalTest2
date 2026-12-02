@@ -123,6 +123,17 @@ export class SovietWakeupRoom {
     standYaw: -1.18,
     standPitch: -0.04,
   };
+  // Scratch audio mix — переиспользуется вместо new {roomGain, worldGain, playerInside} каждый вызов computeAudioMix (GC паузы!)
+  private readonly scratchAudioMix: WakeupRoomAudioMix = { roomGain: 0, worldGain: 0, playerInside: false };
+  // Scratch update result — переиспользуется вместо new {pose, justOpenedDoor, …} каждый кадр в update() (GC паузы!)
+  private readonly scratchUpdateResult: WakeupRoomUpdateResult = {
+    pose: this.scratchPose,
+    justOpenedDoor: false,
+    justSteppedOutIntoWorld: false,
+    justAutoClosedDoor: false,
+    exitTransitionReady: false,
+    audioMix: this.scratchAudioMix,
+  };
 
   constructor(scene: THREE.Scene, textures: LibraryTextureSet) {
     this.group.name = 'SovietWakeupRoom';
@@ -500,31 +511,34 @@ export class SovietWakeupRoom {
    * - Door swings open => outside sound bleeds smoothly into the bedroom!
    * - Player steps out => full world ambient, room audio fades smoothly with distance!
    */
-  public computeAudioMix(playerPos: THREE.Vector3): WakeupRoomAudioMix {
+  public computeAudioMixInto(playerPos: THREE.Vector3, out: WakeupRoomAudioMix): void {
     if (!this.active) {
-      return { roomGain: 0, worldGain: 1, playerInside: false };
+      out.roomGain = 0;
+      out.worldGain = 1;
+      out.playerInside = false;
+      return;
     }
     const inside = this.isPlayerInsideRoom(playerPos);
     if (inside) {
       if (this.doorOpenProgress <= 0.02) {
-        return { roomGain: 1.0, worldGain: 0.0, playerInside: true };
+        out.roomGain = 1.0;
+        out.worldGain = 0.0;
+        out.playerInside = true;
+        return;
       }
       // Door open while still inside: outside world leaks cleanly through the open doorway
       const bleed = Math.min(0.72, this.doorOpenProgress * 0.72);
-      return {
-        roomGain: Math.max(0.35, 1.0 - bleed * 0.45),
-        worldGain: bleed,
-        playerInside: true,
-      };
+      out.roomGain = Math.max(0.35, 1.0 - bleed * 0.45);
+      out.worldGain = bleed;
+      out.playerInside = true;
+      return;
     }
     // Player is outside in the dream world
     const distFromDoor = Math.hypot(playerPos.x - this.doorPos.x, playerPos.z - this.doorPos.z);
     const openLeak = this.doorOpenProgress * Math.max(0, 1 - distFromDoor / 8.5) * 0.45;
-    return {
-      roomGain: openLeak,
-      worldGain: 1.0,
-      playerInside: false,
-    };
+    out.roomGain = openLeak;
+    out.worldGain = 1.0;
+    out.playerInside = false;
   }
 
   /**
@@ -646,17 +660,17 @@ export class SovietWakeupRoom {
     pose.eyelidOpen = 1;
 
     const pPos = playerPos ?? this.standFeetPos;
-    const emptyAudio = this.computeAudioMix(pPos);
+    this.computeAudioMixInto(pPos, this.scratchAudioMix);
 
     if (!this.active) {
-      return {
-        pose,
-        justOpenedDoor: false,
-        justSteppedOutIntoWorld: false,
-        justAutoClosedDoor: false,
-        exitTransitionReady: false,
-        audioMix: emptyAudio,
-      };
+      const r = this.scratchUpdateResult;
+      r.pose = pose;
+      r.justOpenedDoor = false;
+      r.justSteppedOutIntoWorld = false;
+      r.justAutoClosedDoor = false;
+      r.exitTransitionReady = false;
+      r.audioMix = this.scratchAudioMix;
+      return r;
     }
 
     if (this.windowSecretCooldown > 0) {
@@ -813,14 +827,15 @@ export class SovietWakeupRoom {
       }
     }
 
-    return {
-      pose,
-      justOpenedDoor,
-      justSteppedOutIntoWorld,
-      justAutoClosedDoor,
-      exitTransitionReady: this.doorOpenProgress >= 0.99 && this.doorTargetOpen,
-      audioMix: this.computeAudioMix(pPos),
-    };
+    const r = this.scratchUpdateResult;
+    r.pose = pose;
+    r.justOpenedDoor = justOpenedDoor;
+    r.justSteppedOutIntoWorld = justSteppedOutIntoWorld;
+    r.justAutoClosedDoor = justAutoClosedDoor;
+    r.exitTransitionReady = this.doorOpenProgress >= 0.99 && this.doorTargetOpen;
+    this.computeAudioMixInto(pPos, this.scratchAudioMix);
+    r.audioMix = this.scratchAudioMix;
+    return r;
   }
 
   public dispose(): void {
