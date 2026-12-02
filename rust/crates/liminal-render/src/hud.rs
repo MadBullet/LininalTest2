@@ -39,6 +39,19 @@ pub fn stats_line(stats: &SimStats) -> String {
     )
 }
 
+/// Frame-budget line: real frame time, worst frame in the window, and how many
+/// audio cues were dropped by the mixer limiter. Shown in the full debug overlay so a
+/// "it gets slow when I walk away" report can be told apart from a render stall.
+pub fn budget_line(stats: &SimStats, cues_dropped: u64) -> String {
+    format!(
+        "frame {:.1} ms (peak {:.1})  sim {:.0} Hz  cues dropped {}",
+        stats.frame_ms,
+        stats.frame_ms_peak,
+        stats.fps,
+        cues_dropped,
+    )
+}
+
 pub fn player_line(stats: &SimStats) -> String {
     format!(
         "{}  x {:.1}  y {:.1}  z {:.1}  {:.2} m/s",
@@ -172,6 +185,15 @@ mod tests {
         for token in ["fps", "steps", "chunks", "pending", "workers", "tier"] {
             assert!(line.contains(token), "{line}");
         }
+    }
+
+    #[test]
+    fn budget_line_reports_frame_time_and_dropped_cues() {
+        let line = budget_line(&stats(), 7);
+        assert!(line.contains("ms"), "{line}");
+        assert!(line.contains("peak"), "{line}");
+        assert!(line.contains("cues dropped 7"), "{line}");
+        assert!(!line.contains('\n'));
     }
 
     #[test]

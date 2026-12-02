@@ -1519,6 +1519,14 @@ impl World {
         self.pending.lock().map(|p| p.len()).unwrap_or(0)
     }
 
+    pub fn chunk_of_position(&self, position: Vec3) -> (i32, i32) {
+        chunk_of(position)
+    }
+
+    pub fn tier_of_position(&self, position: Vec3) -> i32 {
+        tier_of(position)
+    }
+
     /// Drop chunks beyond `render_distance + 1`.
     pub fn evict_far(&self, center: Vec3) {
         let (ccx, ccz) = chunk_of(center);

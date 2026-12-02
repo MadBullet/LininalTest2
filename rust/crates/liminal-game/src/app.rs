@@ -237,6 +237,10 @@ pub struct StepCounter(pub u64);
 #[derive(Resource, Default)]
 pub struct CueQueue(pub Vec<Cue>);
 
+/// Counts cues discarded by the concurrency limiter (shown in the debug overlay).
+#[derive(Resource, Default)]
+pub struct DroppedCues(pub u64);
+
 #[derive(Resource, Default)]
 pub struct MeshCache(std::collections::HashMap<ChunkKey, (Handle<Mesh>, Handle<Mesh>)>);
 
@@ -281,6 +285,7 @@ pub fn run(options: AppOptions) {
         .insert_resource(AvatarTimers::default())
         .insert_resource(StepCounter::default())
         .insert_resource(CueQueue::default())
+        .insert_resource(DroppedCues::default())
         .insert_resource(MeshCache::default())
         .insert_resource(SimView {
             seed: options.config.seed,
@@ -723,6 +728,9 @@ fn stream_world(
     for entity in stale {
         commands.entity(entity).despawn_recursive();
     }
+    // Lamp entities carry the same `ChunkVisual` marker, so the query above already
+    // despawns them with their chunk. Keeping separate meshes per chunk in `MeshCache`
+    // while dropping them from the asset server only leaks GPU memory, so evict both.
     cache.0.retain(|key, _| live.contains(key));
 }
 
@@ -858,8 +866,19 @@ fn play_cues(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
     mut queue: ResMut<CueQueue>,
+    playing: Query<Entity, With<AudioBundle>>,
+    mut dropped: ResMut<DroppedCues>,
 ) {
-    for cue in queue.0.drain(..) {
+    let live = playing.iter().count();
+    let batch = std::mem::take(&mut queue.0);
+    let total = batch.len();
+    let cues = liminal_render::audio::limit_cues(batch, live);
+    // Every cue is its own `AudioBundle` with its own decoded sample. Letting the
+    // count grow without bound (a cue storm, or a stream stall delivering dozens of
+    // footsteps in one frame) exhausts the mixer's channels and the *whole* output
+    // goes silent -- reported as "the jump sound loops, then all audio dies".
+    dropped.0 += total.saturating_sub(cues.len());
+    for cue in cues {
         let settings = PlaybackSettings::DESPAWN
             .with_volume(Volume::new(cue.volume))
             .with_spatial(cue.position.is_some());
@@ -882,6 +901,7 @@ fn play_cues(
 fn update_hud(
     view: Res<SimView>,
     hud: Res<HudResource>,
+    dropped: Res<DroppedCues>,
     mut text: Query<&mut Text, With<HudText>>,
     mut roster: Query<&mut Text, (With<RosterText>, Without<HudText>)>,
     mut title: Query<&mut Text, (With<TitleCard>, Without<HudText>, Without<RosterText>)>,
@@ -892,9 +912,10 @@ fn update_hud(
             OverlayMode::Hidden => String::new(),
             OverlayMode::Minimal => format!("{}", hud::stats_line(stats)),
             OverlayMode::Full => format!(
-                "{}\n{}\n{}",
+                "{}\n{}\n{}\n{}",
                 hud::stats_line(stats),
                 hud::player_line(stats),
+                hud::budget_line(stats, dropped.0),
                 hud::headroom_line_from(view.stats.tier, view.position[1], view.breach),
             ),
         };

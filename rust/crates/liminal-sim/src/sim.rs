@@ -41,6 +41,13 @@ pub struct SimStats {
     pub peers: usize,
     pub seed: u32,
     pub tier: i32,
+    /// Real frame delta handed to `advance`, in milliseconds. `fps` above is the
+    /// *simulation* tick rate, so these two must be read together when diagnosing a
+    /// frame-rate drop.
+    pub frame_ms: f32,
+    /// Worst frame delta seen in the last reporting window (catches stalls that an
+    /// averaged fps hides).
+    pub frame_ms_peak: f32,
 }
 
 struct ChunkWorker {
@@ -131,6 +138,11 @@ pub struct Simulation {
     fps_accumulator: f32,
     fps_frames: u32,
     pub frame_time: f32,
+    /// Worst frame delta since the last stats window (seconds).
+    peak_frame_time: f32,
+    /// Cached `(centre chunk, tier, desired keys, radius limit)`; refreshed only when
+    /// the player crosses a chunk boundary.
+    desired_cache: Option<((i32, i32), i32, Vec<ChunkKey>, i32)>,
     /// Disable generation threads for single-threaded tests.
     synchronous_chunks: bool,
 }
@@ -159,6 +171,8 @@ impl Simulation {
             fps_accumulator: 0.0,
             fps_frames: 0,
             frame_time: 0.0,
+            peak_frame_time: 0.0,
+            desired_cache: None,
             synchronous_chunks: false,
         };
         simulation.stream_chunks();
@@ -177,7 +191,28 @@ impl Simulation {
 
     /// Submit missing chunk jobs around the player and collect finished ones.
     pub fn stream_chunks(&mut self) {
-        let desired = self.world.desired_chunks(self.player.position);
+        // `desired_chunks` is a pure function of the chunk coordinate, so it only
+        // has to be recomputed when the player crosses a chunk boundary (or
+        // changes tier). Recomputing + sorting it every tick at 120 Hz showed up
+        // in profiles as steady frame cost with nothing to show for it.
+        let cache_stale = match self.desired_cache {
+            Some((centre, tier, _, _)) => {
+                centre != self.world.chunk_of_position(self.player.position)
+                    || tier != self.world.tier_of_position(self.player.position)
+            }
+            None => true,
+        };
+        if cache_stale {
+            let centre = self.world.chunk_of_position(self.player.position);
+            let tier = self.world.tier_of_position(self.player.position);
+            let keys = self.world.desired_chunks(self.player.position);
+            let limit = (self.world.render_distance + 1) * (self.world.render_distance + 1);
+            self.desired_cache = Some((centre, tier, keys, limit));
+        }
+        let desired = match &self.desired_cache {
+            Some((_, _, keys, _)) => keys.clone(),
+            None => Vec::new(),
+        };
         for key in &desired {
             if self.world.chunk(*key).is_some() {
                 continue;
@@ -226,9 +261,13 @@ impl Simulation {
         if self.fps_accumulator >= 0.25 {
             self.stats.fps = self.fps_frames as f32 / self.fps_accumulator;
             self.frame_time = self.fps_accumulator / self.fps_frames as f32;
+            self.stats.frame_ms = self.frame_time * 1000.0;
+            self.stats.frame_ms_peak = self.peak_frame_time * 1000.0;
+            self.peak_frame_time = 0.0;
             self.fps_accumulator = 0.0;
             self.fps_frames = 0;
         }
+        self.peak_frame_time = self.peak_frame_time.max(dt);
 
         self.accumulator += dt;
         let mut steps = 0;
