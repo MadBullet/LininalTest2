@@ -1594,7 +1594,10 @@ export class PlayerController {
       this.fallPeakY = Math.max(this.fallPeakY, this.position.y);
 
       // Camera tilt away from the wall (+roll when wall is on RIGHT, -roll when wall is on LEFT!)
-      this.targetCameraRoll = this.wallQuickturned ? 0 : (this.wallOnRight ? 0.23 : -0.23);
+      // Плавный накат наклона за первые 0.25с вместо мгновенного «прилипания» к стене!
+      const wallRollEntryT = Math.min(1, this.wallTimer / 0.25);
+      const targetRoll = this.wallQuickturned ? 0 : (this.wallOnRight ? 0.23 : -0.23);
+      this.targetCameraRoll = targetRoll * wallRollEntryT;
       this.cameraRoll = THREE.MathUtils.lerp(this.cameraRoll, this.targetCameraRoll, clampedDt * 13);
 
       // Subtle physical camera buffet shake during wallrun — realistic tactile feel of running along the surface!

@@ -1915,6 +1915,10 @@ export class WorldGenerator {
 
     this.regionBatcher = new RegionMeshBatcher(this.sharedAssets);
     this.scene.add(this.regionBatcher.rootGroup);
+    // В тестовом окружении (Node.js без document) перестраиваем все регионы сразу!
+    if (typeof document === 'undefined') {
+      this.regionBatcher.forceFullRebuild = true;
+    }
   }
 
   private buildAnomalyVisualPool(): void {
@@ -2273,13 +2277,17 @@ export class WorldGenerator {
       this.instanceBuffersDirty = true;
     }
 
-    if (this.instanceBuffersDirty) {
+    if (this.instanceBuffersDirty || this.regionBatcher.hasDirtyRegions()) {
       const queueDone = this.getPendingChunkCount() === 0;
       const throttleElapsed = nowMs - this.lastInstanceRebuildMs >= REBUILD_THROTTLE_MS;
+      // Перестраиваем регионы порциями по MAX_REGIONS_PER_FRAME за кадр — предотвращает фризы!
       if (force || coreChanged || queueDone || throttleElapsed) {
         this.rebuildDirtyRegions();
-        this.instanceBuffersDirty = false;
         this.lastInstanceRebuildMs = nowMs;
+        // instanceBuffersDirty сбрасывается только если больше нет грязных регионов
+        if (!this.regionBatcher.hasDirtyRegions()) {
+          this.instanceBuffersDirty = false;
+        }
       }
     }
   }

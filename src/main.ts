@@ -325,8 +325,8 @@ class LiminalLibraryGame {
         this.player.blackoutProgress = 0;
         this.player.impactFlash = 0;
         this.deathOverlay.classList.add('hidden');
-        // Sharp panicked wake-up animation + frightened male gasp/exhales after death!
-        this.enterSovietWakeupRoom(true, true, false, true);
+        // Возрождаемся в комнате пробуждения с тем же миром (без смены биома/сееда)!
+        this.enterSovietWakeupRoom(true, false, false, true);
         return true;
       }
       return false;

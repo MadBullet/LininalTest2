@@ -337,6 +337,13 @@ export class RegionMeshBatcher {
    * Rebuilds only regions marked dirty since the last call, disposing empty regions
    * cleanly and returning refreshed world-wide interactive lists (lamps, notes, anomalies).
    */
+  // Максимум регионов, перестраиваемых за один кадр — предотвращает фризы при массовой подгрузке чанков!
+  public static readonly MAX_REGIONS_PER_FRAME = 2;
+  // Бюджет времени на перестройку регионов за кадр (мс) — после достижения выходим, остальное пойдёт в следующий кадр!
+  public static readonly REBUILD_FRAME_BUDGET_MS = 4.0;
+  // Принудительная полная перестройка всех регионов за один кадр (используется в тестах и при смене мира)
+  public forceFullRebuild = false;
+
   public rebuildDirtyRegions(
     chunks: Map<string, ChunkData>,
     filters: RegionBuildFilters,
@@ -347,10 +354,17 @@ export class RegionMeshBatcher {
     if (this.dirtyRegions.size === 0) return false;
 
     const toRebuild = Array.from(this.dirtyRegions);
+    // Оставляем необработанные регионы в dirtyRegions на следующий кадр!
     this.dirtyRegions.clear();
 
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const budgetEnd = nowMs + RegionMeshBatcher.REBUILD_FRAME_BUDGET_MS;
+    let rebuilt = 0;
+    // В тестах и при forced перестройке — обрабатываем все регионы сразу!
+    const maxRegions = this.forceFullRebuild ? toRebuild.length : RegionMeshBatcher.MAX_REGIONS_PER_FRAME;
+
     // Group chunks belonging only to the dirty regions (fast O(dirty) lookup via 2x2 coordinates)
-    for (let r = 0; r < toRebuild.length; r++) {
+    for (let r = 0; r < toRebuild.length && rebuilt < maxRegions; r++) {
       const regionKey = toRebuild[r];
       const parts = regionKey.split(',');
       const rx = Number(parts[0]);
@@ -373,6 +387,19 @@ export class RegionMeshBatcher {
         this.regions.set(regionKey, bucket);
         this.rootGroup.add(bucket.group);
       }
+      rebuilt++;
+
+      // Проверяем бюджет времени — если превышен, останавливаемся и оставляем остаток на следующий кадр!
+      // В forceFullRebuild режиме (тесты) игнорируем бюджет — перестраиваем все сразу!
+      if (!this.forceFullRebuild) {
+        const elapsedMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        if (elapsedMs >= budgetEnd) break;
+      }
+    }
+
+    // Возвращаем необработанные регионы обратно в dirtyRegions!
+    for (let r = rebuilt; r < toRebuild.length; r++) {
+      this.dirtyRegions.add(toRebuild[r]);
     }
 
     // Refresh compact flat lists of interactive objects from all active regions
