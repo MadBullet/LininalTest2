@@ -1898,9 +1898,10 @@ export class PlayerController {
       const curHorizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
       const reversingBoost = wishLen > 0 && curHorizSpeed > 0.1 &&
         ((this.velocity.x * wishX + this.velocity.z * wishZ) / curHorizSpeed) < -0.25;
-      const preserveForwardBoost = !this.grounded && this.forwardSpringBoostTimer > 0 &&
-        curHorizSpeed > targetSpeed && !reversingBoost;
-      const accel = this.grounded ? 26.0 : (preserveForwardBoost ? 1.35 : 8.5);
+      // Сохраняем импульс бега в прыжке: в воздухе, если текущая скорость выше целевой
+      // и игрок hält движение, почти не тормозим — скорость отталкивания сохраняется.
+      const preserveForwardSpeed = !this.grounded && curHorizSpeed > targetSpeed && wishLen > 0;
+      const accel = this.grounded ? 26.0 : (preserveForwardSpeed ? 1.35 : 8.5);
 
       this.velocity.x = THREE.MathUtils.lerp(
         this.velocity.x,
@@ -1976,6 +1977,14 @@ export class PlayerController {
       this.velocity.y = JUMP_VELOCITY;
       // Head nod downward on takeoff for physical jump feel
       this.jumpNodPitch = 0.05;
+      // Небольшой физический импульс вперёд при прыжке из бега — отталкивание ногами
+      // добавляет горизонтальную скорость, пропорциональную степени бега (sprintLerp).
+      // Физически верно: прыжок из бега должен давать небольшой толчок, а не замедлять.
+      if (this.sprintLerp > 0.2 && wishLen > 0) {
+        const jumpBoost = 0.35 * this.sprintLerp; // до +0.35 при полном беге
+        this.velocity.x += wishX * jumpBoost;
+        this.velocity.z += wishZ * jumpBoost;
+      }
       if (this.isSliding) {
         // Slide-jump preserves forward momentum cleanly!
         this.isSliding = false;
