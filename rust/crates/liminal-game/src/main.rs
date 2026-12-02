@@ -25,7 +25,6 @@
 mod app;
 
 use liminal_library_cli::cli;
-use liminal_sim::config::GameConfig;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -71,18 +70,18 @@ fn main() {
         .cloned();
 
     install_panic_hook();
+    append_log(&format!(
+        "--- LiminalLibrary {} starting (seed {}, assets {:?}) ---",
+        liminal_render::VERSION,
+        invocation.config.seed,
+        asset_root,
+    ));
 
     app::run(app::AppOptions {
         config: invocation.config,
         fullscreen: args.iter().any(|arg| arg == "--fullscreen"),
         asset_root,
     });
-}
-
-/// Default configuration used when `--seed` is not passed (mirrors the web build).
-#[allow(dead_code)]
-fn default_config() -> GameConfig {
-    GameConfig::default()
 }
 
 fn log_path() -> std::path::PathBuf {
@@ -158,7 +157,10 @@ fn show_error(message: &str) {
     eprintln!("{message}");
 }
 
+/// Text output from a windowless binary: goes to stdout when a console is attached
+/// (e.g. `LiminalLibrary.exe --version` from cmd) and always to `liminal-rust.log`.
+/// No message box -- that would block scripted/automated runs forever.
 fn show_text(text: &str) {
+    println!("{text}");
     append_log(text);
-    show_error(text);
 }

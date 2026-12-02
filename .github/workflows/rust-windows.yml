@@ -265,8 +265,20 @@ jobs:
           grep -q "PASS" selftest.txt
           ./target/release/liminal-library.exe --audio-assets | tail -n 3
           ./target/release/liminal-library.exe --config
-          ./target/release/LiminalLibrary.exe --version > gui-version.txt 2>&1 || true
-          head -n 2 gui-version.txt
+          # The GUI binary must exist and must be a Windows-subsystem (no console)
+          # build. It is NOT launched here: window/graphics init on a headless
+          # runner would block or fail; its headless twin above covers the code.
+          # PE subsystem 2 == WINDOWS_GUI, 3 == WINDOWS_CUI.
+          test -s target/release/LiminalLibrary.exe
+          cat > pe_subsystem.py <<'PY'
+import sys
+data = open(sys.argv[1], "rb").read(4096)
+pe = int.from_bytes(data[0x3C:0x40], "little")
+subsystem = int.from_bytes(data[pe + 0x5C: pe + 0x60], "little")
+print(f"{sys.argv[1]}: PE subsystem {subsystem} (2 = GUI, no console)")
+sys.exit(0 if subsystem == 2 else 1)
+PY
+          python pe_subsystem.py target/release/LiminalLibrary.exe
 
       - name: Stage the distributable
         shell: bash
