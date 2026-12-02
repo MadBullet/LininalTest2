@@ -270,15 +270,11 @@ jobs:
           # runner would block or fail; its headless twin above covers the code.
           # PE subsystem 2 == WINDOWS_GUI, 3 == WINDOWS_CUI.
           test -s target/release/LiminalLibrary.exe
-          cat > pe_subsystem.py <<'PY'
-import sys
-data = open(sys.argv[1], "rb").read(4096)
-pe = int.from_bytes(data[0x3C:0x40], "little")
-subsystem = int.from_bytes(data[pe + 0x5C: pe + 0x60], "little")
-print(f"{sys.argv[1]}: PE subsystem {subsystem} (2 = GUI, no console)")
-sys.exit(0 if subsystem == 2 else 1)
-PY
-          python pe_subsystem.py target/release/LiminalLibrary.exe
+          # e_lfanew at 0x3C, then optional-header offset 68 (0x44) holds Subsystem.
+          E_LFANEW=$(od -An -t u4 -j 60 -N 4 target/release/LiminalLibrary.exe | tr -d ' ')
+          SUBSYSTEM=$(od -An -t u2 -j $(( E_LFANEW + 68 )) -N 2 target/release/LiminalLibrary.exe | tr -d ' ')
+          echo "LiminalLibrary.exe PE subsystem: ${SUBSYSTEM} (2 = GUI, no console)"
+          test "${SUBSYSTEM}" = "2"
 
       - name: Stage the distributable
         shell: bash
