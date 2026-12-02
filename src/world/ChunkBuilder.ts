@@ -109,6 +109,8 @@ export interface ChunkData {
   cz: number;
   tier: number;
   key: string;
+  /** LOD уровня чанка: 0 = только коллайдеры/полки (физика готова мгновенно), 1 = полная деталь (лампы, плакаты,ランドмарки и т.д.). */
+  lod: number;
   colliders: AABBCollider[];
   colliderMinY: number;
   colliderMaxY: number;
@@ -1138,12 +1140,19 @@ function appendArchitectureCell(
   }
 }
 
-export function buildChunkData(cx: number, cz: number, tier: number, params: ChunkBuildParams): ChunkData {
+export function buildChunkData(
+  cx: number,
+  cz: number,
+  tier: number,
+  params: ChunkBuildParams,
+  lod = 1
+): ChunkData {
   const chunk: ChunkData = {
     cx,
     cz,
     tier,
     key: `${cx},${cz},${tier}`,
+    lod,
     colliders: [],
     colliderMinY: Infinity,
     colliderMaxY: -Infinity,
@@ -1167,29 +1176,12 @@ export function buildChunkData(cx: number, cz: number, tier: number, params: Chu
     biomeAnomalies: [],
   };
 
-  if (cx === 0 && cz === 0 && tier === 0 && !params.isAlternateAbyssRealm) {
-    const introLoreIdx = INTRO_LORE_INDEX;
-    const [codeText, subText] = PLAQUE_INSCRIPTIONS[introLoreIdx];
-    chunk.plaques.push({
-      noteId: `${params.worldSeed}:balcony:intro`,
-      loreIdx: introLoreIdx,
-      x: 1.42,
-      y: 0.0,
-      z: 0.92,
-      rotY: -0.35,
-      variant: 0,
-      codeText,
-      subText,
-    });
-  }
-
   const startGX = cx * CHUNK_CELLS;
   const startGZ = cz * CHUNK_CELLS;
   const theme: WorldBiomeTheme = params.worldTheme ?? 'archive';
 
+  // === LOD 0 и LOD 1: всегда строим коллайдеры + полки (физика должна быть готова мгновенно) ===
   if (theme !== 'archive') {
-    // v1.3: Mega-Atrium, Flooded Sluices & Stairwell #37 each use 100% bespoke non-bookshelf
-    // architectural generators with dedicated biome spawns, mandatory parkour, and full colliders!
     buildDedicatedBiomeChunk(
       chunk,
       theme,
@@ -1207,7 +1199,27 @@ export function buildChunkData(cx: number, cz: number, tier: number, params: Chu
         appendArchitectureCell(chunk, gx, gz, tier, params);
       }
     }
+  }
 
+  // Intro plaque только для стартового чанка (LOD 1, так как это декорация)
+  if (cx === 0 && cz === 0 && tier === 0 && !params.isAlternateAbyssRealm && lod >= 1) {
+    const introLoreIdx = INTRO_LORE_INDEX;
+    const [codeText, subText] = PLAQUE_INSCRIPTIONS[introLoreIdx];
+    chunk.plaques.push({
+      noteId: `${params.worldSeed}:balcony:intro`,
+      loreIdx: introLoreIdx,
+      x: 1.42,
+      y: 0.0,
+      z: 0.92,
+      rotY: -0.35,
+      variant: 0,
+      codeText,
+      subText,
+    });
+  }
+
+  if (lod >= 1) {
+    // === LOD 1: полная деталь (лампы, плакаты,ランドмарки, аномалии, переходы и т.д.) ===
     // Subtle archive parkour wall-markers & hidden cross-biome transitions deep inside Archive
     if (params.worldSeed !== 1337 && Math.abs(cx) + Math.abs(cz) >= 3) {
       const hTr = hash3i(cx, tier, cz, params.worldSeed + 9377);

@@ -167,7 +167,7 @@ export class WorldGenerator {
   private lastCenterChunkZ = 999999;
   private lastCenterTier = 999999;
   private renderDistanceChunks = DEFAULT_RENDER_DISTANCE;
-  private pendingChunkQueue: Array<{ key: string; cx: number; cz: number; tier: number; distSq: number }> = [];
+  private pendingChunkQueue: Array<{ key: string; cx: number; cz: number; tier: number; distSq: number; lod?: number }> = [];
   private pendingChunkSet = new Set<string>();
   private chunkPool = new ChunkWorkerPool();
   private lastPoolAvailable = this.chunkPool.isAvailable();
@@ -176,6 +176,9 @@ export class WorldGenerator {
   private lastStreamTickMs = -1000;
   // Предотвращает múltiples вызовы rebuildDirtyRegions за один кадр — избегает накопления работы и фризов!
   private rebuildDoneThisFrame = false;
+  // Отслеживание позиции игрока для предсказательной генерации чанков впереди по вектору движения
+  private _lastPlayerChunkX: number | null = null;
+  private _lastPlayerChunkZ: number | null = null;
 
   private entranceGroup = new THREE.Group();
   private entranceColliders: AABBCollider[] = [];
@@ -2118,11 +2121,19 @@ export class WorldGenerator {
     }
   }
 
-  private generateChunk(cx: number, cz: number, tier: number): ChunkData {
-    return buildChunkData(cx, cz, tier, this.getChunkBuildParams());
+  private generateChunk(cx: number, cz: number, tier: number, lod = 1): ChunkData {
+    return buildChunkData(cx, cz, tier, this.getChunkBuildParams(), lod);
   }
 
-  public updateAroundPlayer(playerX: number, playerYOrZ: number, maybeZ?: number | boolean, maybeForce = false): void {
+  public updateAroundPlayer(
+    playerX: number,
+    playerYOrZ: number,
+    maybeZ?: number | boolean,
+    maybeForce = false,
+    playerVx = 0,
+    playerVz = 0,
+    playerYaw = 0
+  ): void {
     if (this.trialStage) return;
     let playerY = 0;
     let playerZ: number;
@@ -2145,6 +2156,20 @@ export class WorldGenerator {
 
     const cx = Math.floor(playerX / (CHUNK_CELLS * GRID_PITCH));
     const cz = Math.floor(playerZ / (CHUNK_CELLS * GRID_PITCH));
+
+    // Отслеживаем позицию игрока для предсказательной генерации чанков впереди по вектору движения
+    const prevCx = this._lastPlayerChunkX ?? cx;
+    const prevCz = this._lastPlayerChunkZ ?? cz;
+    const moveDX = cx - prevCx;
+    const moveDZ = cz - prevCz;
+    this._lastPlayerChunkX = cx;
+    this._lastPlayerChunkZ = cz;
+    // Направление движения/взгляда в мировых координатах (нормализованное)
+    const moveLen = Math.hypot(moveDX, moveDZ);
+    const moveDirX = moveLen > 0 ? moveDX / moveLen : Math.sin(playerYaw);
+    const moveDirZ = moveLen > 0 ? moveDZ / moveLen : Math.cos(playerYaw);
+    const lookDirX = moveLen > 0.001 ? moveDirX : Math.sin(playerYaw);
+    const lookDirZ = moveLen > 0.001 ? moveDirZ : Math.cos(playerYaw);
 
     const poolAvailable = this.chunkPool.isAvailable();
     const poolDroppedToFallback = this.lastPoolAvailable && !poolAvailable;
@@ -2201,17 +2226,27 @@ export class WorldGenerator {
               (dt === 0 && horizDistSq <= 2) ||
               (Math.abs(dt) === 1 && horizDistSq <= 1);
             if (isImmediateCore && !force) {
-              // Ядро generaррируется синхронно — нужно сразу для игры!
-              // При force (смена мира/смерть) всё идёт через воркеры, чтобы не фризить главный поток!
-              this.chunks.set(key, this.generateChunk(ncx, ncz, t));
+              // Ядро generaррируется синхронно с полной деталью (LOD 1) — нужно сразу для игры!
+              this.chunks.set(key, this.generateChunk(ncx, ncz, t, 1));
               this.regionBatcher.markChunkRegionDirty(ncx, ncz, t);
               coreChanged = true;
             } else {
-              const priority = horizDistSq + dt * dt * 3.5;
-              if (useWorkerPool) {
-                this.chunkPool.enqueue(key, ncx, ncz, t, priority, buildParams);
+              // Предсказательный приоритет: чанки впереди по вектору движения получают boost
+              const forwardDot = dx * lookDirX + dz * lookDirZ;
+              const predictiveBias = -Math.max(0, forwardDot) * 6.0;
+              const priority = horizDistSq + dt * dt * 3.5 + predictiveBias;
+              if (force && isImmediateCore) {
+                // При force (смена мира/смерть): ядро через воркеры с LOD 0 (только коллайдеры, мгновенная физика)
+                if (useWorkerPool) {
+                  this.chunkPool.enqueue(key, ncx, ncz, t, priority, buildParams, 0);
+                } else {
+                  this.pendingChunkQueue.push({ key, cx: ncx, cz: ncz, tier: t, distSq: priority, lod: 0 });
+                  this.pendingChunkSet.add(key);
+                }
+              } else if (useWorkerPool) {
+                this.chunkPool.enqueue(key, ncx, ncz, t, priority, buildParams, 1);
               } else {
-                this.pendingChunkQueue.push({ key, cx: ncx, cz: ncz, tier: t, distSq: priority });
+                this.pendingChunkQueue.push({ key, cx: ncx, cz: ncz, tier: t, distSq: priority, lod: 1 });
                 this.pendingChunkSet.add(key);
               }
             }
@@ -2289,7 +2324,7 @@ export class WorldGenerator {
         const next = this.pendingChunkQueue.shift()!;
         this.pendingChunkSet.delete(next.key);
         if (!this.chunks.has(next.key)) {
-          this.chunks.set(next.key, this.generateChunk(next.cx, next.cz, next.tier));
+          this.chunks.set(next.key, this.generateChunk(next.cx, next.cz, next.tier, next.lod ?? 1));
           this.regionBatcher.markChunkRegionDirty(next.cx, next.cz, next.tier);
           streamedAny = true;
           built++;

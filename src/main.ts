@@ -19,7 +19,6 @@ import { RecordPlayerVisuals, isLookingAtEye } from './world/RecordPlayerVisuals
 import { EyeEncounter } from './world/EyeEncounter';
 import { EyeTrialSession, type CaptureLocation } from './world/EyeTrialSession';
 import { EchoShelfDirector } from './world/EchoShelfDirector';
-import { RecursionAnomalyController } from './world/RecursionAnomaly';
 import { SovietWakeupRoom } from './world/SovietWakeupRoom';
 import { PortalDoorAndElevatorSystem } from './world/PortalDoorAndElevator';
 import { BiomeAnomalySystem } from './world/BiomeAnomalySystem';
@@ -75,7 +74,6 @@ class LiminalLibraryGame {
   private presence!: PresenceSystem;
   private atmosphere!: AtmosphereAndPost;
   private flashlightBounce!: FlashlightBounce;
-  private recursionAnomaly!: RecursionAnomalyController;
   private wakeupRoom!: SovietWakeupRoom;
   private portalSystem!: PortalDoorAndElevatorSystem;
   private biomeAnomalies!: BiomeAnomalySystem;
@@ -307,7 +305,6 @@ class LiminalLibraryGame {
     this.atmosphere = new AtmosphereAndPost(this.renderer, this.scene, this.camera, textures);
     this.atmosphere.setWorldTheme(this.world.getWorldTheme(), this.world.getStairwellVariant());
     this.audio.setWorldTheme(this.world.getWorldTheme());
-    this.recursionAnomaly = new RecursionAnomalyController(this.scene);
     this.wakeupRoom = new SovietWakeupRoom(this.scene, textures);
     this.portalSystem = new PortalDoorAndElevatorSystem(this.scene, textures);
     this.biomeAnomalies = new BiomeAnomalySystem(this.scene);
@@ -1202,7 +1199,6 @@ class LiminalLibraryGame {
       this.syncRecordAudio(null);
       this.spatialWarnings.reset();
       this.world.setCollapseState([], null);
-      this.recursionAnomaly?.resetForNewRealm();
       if (this.atmosphere && this.world) {
         const theme = this.world.getWorldTheme();
         this.atmosphere.setWorldTheme(theme, this.world.getStairwellVariant());
@@ -1236,7 +1232,6 @@ class LiminalLibraryGame {
       this.world.switchRealm(false, nextSeed, 0, 2.35, nextTheme, nextVariant);
       this.atmosphere.setWorldTheme(nextTheme, nextVariant);
       this.audio.setWorldTheme(nextTheme);
-      this.recursionAnomaly.resetForNewRealm();
       this.portalSystem?.resetForNewRealm();
       this.biomeAnomalies?.clear();
       this.lastAnnouncedBiomeAnomaly = '';
@@ -1289,7 +1284,6 @@ class LiminalLibraryGame {
     this.world.switchRealm(false, newSeed, 0, 2.35, targetTheme, variant);
     this.atmosphere.setWorldTheme(targetTheme, variant);
     this.audio.setWorldTheme(targetTheme);
-    this.recursionAnomaly.resetForNewRealm();
     this.portalSystem?.resetForNewRealm();
     this.biomeAnomalies?.clear();
     this.lastAnnouncedBiomeAnomaly = '';
@@ -1373,7 +1367,7 @@ class LiminalLibraryGame {
       );
       if (anchor) {
         this.player.teleportTo(new THREE.Vector3(anchor.x, anchor.y, anchor.z), 0, 0);
-        this.world.updateAroundPlayer(anchor.x, anchor.y, anchor.z, true);
+        this.world.updateAroundPlayer(anchor.x, anchor.y, anchor.z, true, 0, 0, 0);
         if (statusEl) statusEl.textContent = `Телепорт: ${anchor.labelRu}`;
         this.showBannerText(anchor.labelRu.toUpperCase());
         this.setF4DebugMenuOpen(false);
@@ -1382,19 +1376,6 @@ class LiminalLibraryGame {
       }
     });
 
-    spawnBtn?.addEventListener('click', () => {
-      if (!this.archiveReady) return;
-      const res = this.recursionAnomaly.spawnNearPlayer(
-        this.player.position,
-        this.player.yaw,
-        this.world
-      );
-      if (statusEl) statusEl.textContent = res.messageRu;
-      if (res.ok) {
-        this.showBannerText('АНОМАЛИЯ · РЕКУРСИЯ');
-        this.setF4DebugMenuOpen(false);
-      }
-    });
   }
 
   private syncF4ThemeLabel(): void {
@@ -1445,7 +1426,6 @@ class LiminalLibraryGame {
     this.world.switchRealm(false, newSeed, 0, 2.35, theme, variant);
     this.atmosphere.setWorldTheme(theme, variant);
     this.audio.setWorldTheme(theme);
-    this.recursionAnomaly.resetForNewRealm();
     this.portalSystem?.resetForNewRealm();
     this.biomeAnomalies?.clear();
     this.lastAnnouncedBiomeAnomaly = '';
@@ -1761,7 +1741,11 @@ class LiminalLibraryGame {
       this.world.updateAroundPlayer(
         this.player.position.x,
         this.player.position.y,
-        this.player.position.z
+        this.player.position.z,
+        false,
+        this.player.velocity.x,
+        this.player.velocity.z,
+        this.player.yaw
       );
 
       if (this.player.phase !== 'dead_blackout' && !this.eyeTrial.isActive()) {
@@ -1772,7 +1756,11 @@ class LiminalLibraryGame {
         this.world.updateAroundPlayer(
           this.player.position.x,
           this.player.position.y,
-          this.player.position.z
+          this.player.position.z,
+          false,
+          0,
+          0,
+          this.player.yaw
         );
       }
       const idleBaseY = this.player.position.y;
@@ -1865,7 +1853,10 @@ class LiminalLibraryGame {
           portalStep.teleportTo.pos.x,
           portalStep.teleportTo.pos.y,
           portalStep.teleportTo.pos.z,
-          true
+          true,
+          0,
+          0,
+          portalStep.teleportTo.yaw
         );
         this.player.veilMistPulse = Math.max(this.player.veilMistPulse, 0.28);
       }
@@ -2077,35 +2068,18 @@ class LiminalLibraryGame {
     }
 
     // Distance-driven Recursion anomaly (512x512 floor-anchored RTT + contact shadow + CRT collapse)
-    const recState = playerInsideBedroom
-      ? {
-          playerScale: 1.0,
-          inRecursion: false,
-          recursionDepth: 0,
-          anomalyCenter: null,
-          cycleReturnPos: null,
-          justCollapsed: false,
-          crtCollapse: { active: false, uvX: 0.5, uvY: 0.5, progress: 0 },
-          nearestActiveDist: Infinity,
-        }
-      : this.recursionAnomaly.update(
-          dt,
-          this.elapsed,
-          this.player.position,
-          this.player.yaw,
-          this.camera,
-          this.world,
-          this.player.isPlaying ? this.renderer : undefined,
-          avatarState
-        );
+    // Recursion anomaly removed — default state (no recursion effects)
+    const recState = {
+      playerScale: 1.0,
+      inRecursion: false,
+      recursionDepth: 0,
+      anomalyCenter: null,
+      cycleReturnPos: null,
+      justCollapsed: false,
+      crtCollapse: { active: false, uvX: 0.5, uvY: 0.5, progress: 0 },
+      nearestActiveDist: Infinity,
+    };
     this.player.recursionScale = recState.playerScale;
-    if (recState.cycleReturnPos) {
-      this.player.position.copy(recState.cycleReturnPos);
-    }
-    if (recState.justCollapsed) {
-      this.audio.playRecursionCollapse();
-      this.showBannerText('РЕКУРСИЯ · СХЛОПЫВАНИЕ');
-    }
 
     // Underwater low-pass filter & ambient waterfall sound
     this.audio.setUnderwaterState(!playerInsideBedroom && this.player.isPlaying && this.player.isUnderwater);

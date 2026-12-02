@@ -9,6 +9,7 @@ interface QueuedChunkTask {
   tier: number;
   distSq: number;
   params: ChunkBuildParams;
+  lod?: number;
 }
 
 interface WorkerSlot {
@@ -79,11 +80,12 @@ export class ChunkWorkerPool {
     cz: number,
     tier: number,
     distSq: number,
-    params: ChunkBuildParams
+    params: ChunkBuildParams,
+    lod = 1
   ): void {
     if (!this.available || this.hasKey(key)) return;
     this.queuedKeys.add(key);
-    this.queue.push({ key, cx, cz, tier, distSq, params });
+    this.queue.push({ key, cx, cz, tier, distSq, params, lod });
   }
 
   /** Sort queued chunks nearest-first and dispatch across all idle CPU worker slots. */
@@ -191,6 +193,7 @@ export class ChunkWorkerPool {
         cz: task.cz,
         tier: task.tier,
         params: task.params,
+        lod: task.lod,
       };
       slot.worker.postMessage(request);
     }
