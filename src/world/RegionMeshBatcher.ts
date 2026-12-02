@@ -218,6 +218,78 @@ export class RegionMeshBatcher {
   private readonly pendingShaderCompile: THREE.Group[] = [];
   // Сколько групп компилировать за один кадр — предотвращает большой единовременный фриз!
   public static readonly MAX_SHADER_COMPILE_PER_FRAME = 1;
+  // Scratch-объект итогов — переиспользуется вместо emptyTotals() каждый вызов (GC паузы!)
+  private readonly scratchTotals: RegionRenderTotals = {
+    shelfBody: 0,
+    shelfTopCap: 0,
+    shelfCornice: 0,
+    shelfPilaster: 0,
+    desolShelfBody: 0,
+    desolTopCap: 0,
+    desolCornice: 0,
+    desolPilaster: 0,
+    woodSlab: 0,
+    concreteSlab: 0,
+    bridgeParts: 0,
+    bridgeSupports: 0,
+    rootTendril: 0,
+    sandDrift: 0,
+    sandStream: 0,
+    lampBase: 0,
+    folio: 0,
+    page: 0,
+    plaque: 0,
+    landmarks: 0,
+    waters: 0,
+  };
+  private resetTotals(out: RegionRenderTotals): void {
+    out.shelfBody = 0;
+    out.shelfTopCap = 0;
+    out.shelfCornice = 0;
+    out.shelfPilaster = 0;
+    out.desolShelfBody = 0;
+    out.desolTopCap = 0;
+    out.desolCornice = 0;
+    out.desolPilaster = 0;
+    out.woodSlab = 0;
+    out.concreteSlab = 0;
+    out.bridgeParts = 0;
+    out.bridgeSupports = 0;
+    out.rootTendril = 0;
+    out.sandDrift = 0;
+    out.sandStream = 0;
+    out.lampBase = 0;
+    out.folio = 0;
+    out.page = 0;
+    out.plaque = 0;
+    out.landmarks = 0;
+    out.waters = 0;
+  }
+  // Второй scratch для накопления итогов по всем регионам в rebuildDirtyRegions
+  // (buildRegionBucket использует scratchTotals, они не пересекаются по времени!)
+  private readonly regionTotalsScratch: RegionRenderTotals = {
+    shelfBody: 0,
+    shelfTopCap: 0,
+    shelfCornice: 0,
+    shelfPilaster: 0,
+    desolShelfBody: 0,
+    desolTopCap: 0,
+    desolCornice: 0,
+    desolPilaster: 0,
+    woodSlab: 0,
+    concreteSlab: 0,
+    bridgeParts: 0,
+    bridgeSupports: 0,
+    rootTendril: 0,
+    sandDrift: 0,
+    sandStream: 0,
+    lampBase: 0,
+    folio: 0,
+    page: 0,
+    plaque: 0,
+    landmarks: 0,
+    waters: 0,
+  };
 
   constructor(private readonly assets: RegionSharedAssets) {
     this.rootGroup.name = 'WorldRegionsRoot';
@@ -278,7 +350,8 @@ export class RegionMeshBatcher {
   }
 
   public getRenderTotals(): RegionRenderTotals {
-    const sum = emptyTotals();
+    const sum = this.regionTotalsScratch;
+    this.resetTotals(sum);
     for (const bucket of this.regions.values()) {
       const t = bucket.totals;
       sum.shelfBody += t.shelfBody;
@@ -480,7 +553,8 @@ export class RegionMeshBatcher {
     filters: RegionBuildFilters
   ): RegionBucket {
     // Pass 1: count exact visible instances per category & compute tight world bounds
-    const totals = emptyTotals();
+    const totals = this.scratchTotals;
+    this.resetTotals(totals);
     const plateCounts = new Array<number>(this.assets.plaqueMats.length).fill(0);
     const lamps: LampInstance[] = [];
     const plaques: PlaqueInstance[] = [];

@@ -97,6 +97,8 @@ export class CoopManager {
   private shelfSendAccum = 0;
   private shelfHistoryAccum = 0;
   private shelfRequests = new Map<string, number>();
+  // Scratch для getIdentifiedPlayerLocations() — переиспользуется вместо new массива каждый вызов (GC паузы в коопе!)
+  private readonly identifiedLocationsScratch: Array<{ id: string; x: number; y: number; z: number }> = [];
 
   public onStatusChanged?: (snapshot: CoopStatusSnapshot) => void;
   /** Transport hooks for host-authoritative world features (not simulation by themselves). */
@@ -816,18 +818,17 @@ export class CoopManager {
 
   /** Identified active positions used by host-authoritative area effects. */
   public getIdentifiedPlayerLocations(): Array<{ id: string; x: number; y: number; z: number }> {
-    const result: Array<{ id: string; x: number; y: number; z: number }> = [];
+    this.identifiedLocationsScratch.length = 0;
     if (this.player.isPlaying && this.player.phase !== 'dead_blackout' && !this.world.isEyeTrialActive()) {
-      result.push({ id: this.getLocalPlayerId(), x: this.player.position.x, y: this.player.position.y, z: this.player.position.z });
+      this.identifiedLocationsScratch.push({ id: this.getLocalPlayerId(), x: this.player.position.x, y: this.player.position.y, z: this.player.position.z });
     }
     if (this.roomCode) for (const peer of this.peers.values()) {
       if (peer.playing && !peer.eyeTrial && [peer.position.x, peer.position.y, peer.position.z].every(Number.isFinite)) {
-        result.push({ id: peer.id, x: peer.position.x, y: peer.position.y, z: peer.position.z });
+        this.identifiedLocationsScratch.push({ id: peer.id, x: peer.position.x, y: peer.position.y, z: peer.position.z });
       }
     }
-    return result;
+    return this.identifiedLocationsScratch;
   }
-
   public getSharedPlayerLocations(activeOnly = true): Array<{ x: number; y: number; z: number; yaw: number }> {
     const locations = (!activeOnly || this.player.isPlaying) && !this.world.isEyeTrialActive()
       ? [{ x: this.player.position.x, y: this.player.position.y, z: this.player.position.z, yaw: this.player.yaw }]
