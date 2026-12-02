@@ -1004,6 +1004,13 @@ class LiminalLibraryGame {
 
       if (e.code === 'F11' && !e.repeat && this.archiveReady) {
         e.preventDefault();
+        this.hudHidden = !this.hudHidden;
+        this.hud.style.opacity = this.hudHidden ? '0' : '1';
+        return;
+      }
+
+      if (e.code === 'F10' && !e.repeat && this.archiveReady) {
+        e.preventDefault();
         this.toggleFullscreen();
         return;
       }
@@ -1083,11 +1090,14 @@ class LiminalLibraryGame {
     }
   }
 
-  /** Переключение полноэкранного режима по F11. */
+  /** Переключение полноэкранного режима по F10. */
   private toggleFullscreen(): void {
-    const canvas = this.renderer.domElement;
     if (!document.fullscreenElement) {
-      canvas.requestFullscreen().catch(() => {
+      // Выходим из pointer lock перед полноэкранным режимом, иначе браузер может заблокировать запрос
+      if (document.pointerLockElement) {
+        document.exitPointerLock();
+      }
+      document.body.requestFullscreen().catch(() => {
         // Fullscreen may be blocked by browser policy — silently ignore.
       });
     } else {
