@@ -252,24 +252,46 @@ jobs:
           git push || true
 
       - name: Smoke-test the binaries without a GPU
-        # `--selftest` runs the same headless simulation the game ships with, so we
-        # catch broken builds (and a broken exe) before packaging. The GUI binary is
-        # also started with `--help`, which must exit immediately instead of opening
-        # a window (a message box appears only on failure, and this step would hang).
+        # `--selftest` runs the same headless simulation the game ships with, so a
+        # broken exe is caught before packaging. The GUI binary is only inspected
+        # (PE subsystem 2 = WINDOWS_GUI, i.e. no console window), never launched:
+        # window creation on a headless runner would block or fail.
         working-directory: ${{ env.RUST_GAME }}
-        shell: bash
+        shell: pwsh
         run: |
-          set -euo pipefail
-          ls -lh target/release/LiminalLibrary.exe target/release/liminal-library.exe
-          ./target/release/liminal-library.exe --selftest --seconds 3 | tee selftest.txt
-          grep -q "PASS" selftest.txt
-          ./target/release/liminal-library.exe --audio-assets | tail -n 3
-          ./target/release/liminal-library.exe --config
-          # The GUI binary must exist and be a Windows-subsystem (no console) build.
-          # It is NOT launched here: window/graphics init on a headless runner would
-          # block or fail; its headless twin above covers the runtime behaviour.
-          test -s target/release/LiminalLibrary.exe
-          python -c "import sys; d=open('target/release/LiminalLibrary.exe','rb').read(4096); pe=int.from_bytes(d[0x3C:0x40],'little'); sub=int.from_bytes(d[pe+68:pe+70],'little'); print(f'PE subsystem {sub} (2 = GUI, no console)'); sys.exit(0 if sub==2 else 1)"
+          $ErrorActionPreference = 'Stop'
+          function Check($name, $ok, $detail) {
+            if ($ok) { Write-Host "PASS  $name  $detail" }
+            else { Write-Host "FAIL  $name  $detail"; $script:failed = $true }
+          }
+          $failed = $false
+          $headless = "target/release/liminal-library.exe"
+          $gui = "target/release/LiminalLibrary.exe"
+
+          Check "headless binary exists" (Test-Path $headless) $headless
+          Check "gui binary exists" (Test-Path $gui) $gui
+          if (-not $failed) {
+            Get-ChildItem $headless, $gui | ForEach-Object { Write-Host ("      {0} {1:N1} MB" -f $_.Name, ($_.Length / 1MB)) }
+          }
+
+          if (Test-Path $headless) {
+            ./$headless --selftest --seconds 3 2>&1 | Tee-Object -FilePath selftest.txt
+            $selftest = Get-Content selftest.txt -Raw
+            Check "selftest verdict" ($selftest -match 'PASS') "PASS/FAIL line"
+            ./$headless --audio-assets 2>&1 | Select-Object -Last 3 | Write-Host
+            Check "config" ((./$headless --config 2>&1 | Out-String) -match 'seed') "seed line"
+          }
+
+          if (Test-Path $gui) {
+            $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $gui))
+            $pe = [BitConverter]::ToInt32($bytes, 0x3C)
+            $subsystem = [BitConverter]::ToUInt16($bytes, $pe + 68)
+            Check "PE subsystem is GUI (2)" ($subsystem -eq 2) "got $subsystem"
+            $bytes = $null
+          }
+
+          if ($failed) { throw "smoke test failed (see FAIL lines above)" }
+          Write-Host "smoke test OK"
 
       - name: Stage the distributable
         shell: bash
