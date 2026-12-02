@@ -359,7 +359,6 @@ jobs:
             echo "Version: ${VERSION}"
             echo "Commit: ${GITHUB_SHA}"
             echo "Seed: 1337 (pass --seed N to change)"
-            echo "Commit: ${GITHUB_SHA}"
             echo
             echo "Run LiminalLibraryRust.exe to play. It opens without a console window"
             echo "and reads audio/ from this folder."
