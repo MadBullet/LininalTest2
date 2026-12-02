@@ -122,6 +122,15 @@ jobs:
             exit 1
           }
 
+      - name: Upload compiler log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-check-log
+          path: ${{ runner.temp }}/check.log
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Report compiler errors to the commit
         if: failure()
         shell: bash
@@ -130,20 +139,22 @@ jobs:
         run: |
           LOG="$RUNNER_TEMP/check.log"
           {
-            echo "### Rust 0.1 client: \`cargo check\` failed"
+            echo "### Rust 0.1 client: cargo check failed"
             echo
             echo '```text'
             if [ -f "$LOG" ]; then
-              grep -E "^error" -A 12 "$LOG" | head -n 400
+              grep -E "^error" -A 12 "$LOG" | head -n 300
               echo "--- tail ---"
               tail -n 40 "$LOG"
             else
               echo "check.log was not created"
             fi
             echo '```'
-          } > "$RUNNER_TEMP/body.md"
-          gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" \
-            -F body=@"$RUNNER_TEMP/body.md" || true
+          } > "$RUNNER_TEMP/body.txt"
+          if ! gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" \
+              -f "body=$(cat "$RUNNER_TEMP/body.txt")" >/dev/null 2>&1; then
+            echo "Could not post a commit comment; see the cargo-check-log artifact."
+          fi
 
   # 3. The graphical client: needs crates.io for Bevy.
   build-windows:
@@ -194,6 +205,15 @@ jobs:
             exit 1
           }
 
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-build-log-windows
+          path: ${{ runner.temp }}/build.log
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Report compiler errors to the commit
         # Runner logs are not always reachable from automation; a commit comment with
         # the first errors makes a failed build debuggable through the REST API.
@@ -208,16 +228,18 @@ jobs:
             echo
             echo '```text'
             if [ -f "$LOG" ]; then
-              grep -E "^(error|warning)" -A 10 "$LOG" | head -n 400
+              grep -E "^(error|warning)" -A 10 "$LOG" | head -n 300
               echo "--- tail ---"
               tail -n 40 "$LOG"
             else
               echo "build.log was not created"
             fi
             echo '```'
-          } > "$RUNNER_TEMP/body.md"
-          gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" \
-            -F body=@"$RUNNER_TEMP/body.md" || true
+          } > "$RUNNER_TEMP/body.txt"
+          if ! gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" \
+              -f "body=$(cat "$RUNNER_TEMP/body.txt")" >/dev/null 2>&1; then
+            echo "Could not post a commit comment; see the cargo-build-log-windows artifact."
+          fi
 
       - name: Smoke-test the binary without a GPU
         # `--selftest` runs the same headless simulation the exe ships with, so we
