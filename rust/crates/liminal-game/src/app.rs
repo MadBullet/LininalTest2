@@ -883,7 +883,7 @@ fn play_cues(
     // count grow without bound (a cue storm, or a stream stall delivering dozens of
     // footsteps in one frame) exhausts the mixer's channels and the *whole* output
     // goes silent -- reported as "the jump sound loops, then all audio dies".
-    dropped.0 += total.saturating_sub(cues.len());
+    dropped.0 += total.saturating_sub(cues.len()) as u64;
     for cue in cues {
         let settings = PlaybackSettings::DESPAWN
             .with_volume(Volume::new(cue.volume))
