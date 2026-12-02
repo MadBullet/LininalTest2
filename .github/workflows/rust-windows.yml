@@ -265,16 +265,11 @@ jobs:
           grep -q "PASS" selftest.txt
           ./target/release/liminal-library.exe --audio-assets | tail -n 3
           ./target/release/liminal-library.exe --config
-          # The GUI binary must exist and must be a Windows-subsystem (no console)
-          # build. It is NOT launched here: window/graphics init on a headless
-          # runner would block or fail; its headless twin above covers the code.
-          # PE subsystem 2 == WINDOWS_GUI, 3 == WINDOWS_CUI.
+          # The GUI binary must exist and be a Windows-subsystem (no console) build.
+          # It is NOT launched here: window/graphics init on a headless runner would
+          # block or fail; its headless twin above covers the runtime behaviour.
           test -s target/release/LiminalLibrary.exe
-          # e_lfanew at 0x3C, then optional-header offset 68 (0x44) holds Subsystem.
-          E_LFANEW=$(od -An -t u4 -j 60 -N 4 target/release/LiminalLibrary.exe | tr -d ' ')
-          SUBSYSTEM=$(od -An -t u2 -j $(( E_LFANEW + 68 )) -N 2 target/release/LiminalLibrary.exe | tr -d ' ')
-          echo "LiminalLibrary.exe PE subsystem: ${SUBSYSTEM} (2 = GUI, no console)"
-          test "${SUBSYSTEM}" = "2"
+          python -c "import sys; d=open('target/release/LiminalLibrary.exe','rb').read(4096); pe=int.from_bytes(d[0x3C:0x40],'little'); sub=int.from_bytes(d[pe+68:pe+70],'little'); print(f'PE subsystem {sub} (2 = GUI, no console)'); sys.exit(0 if sub==2 else 1)"
 
       - name: Stage the distributable
         shell: bash
