@@ -80,6 +80,7 @@ class LiminalLibraryGame {
   private biomeAnomalySyncTimer = 0;
   private lastAnnouncedBiomeAnomaly = '';
   private wakeupEyelidBlackout = 0;
+  private coopWakeupEntered = false; // вошли ли уже в комнату пробуждения в текущей кооп-сессии
   private attachedCollidersScratch: AABBCollider[] = [];
   private lastSubzoneKey = '';
   private lastBannerBiomeKey = '';
@@ -181,6 +182,7 @@ class LiminalLibraryGame {
   private btnModeRadio = document.getElementById('btn-mode-radio') as HTMLButtonElement;
   private btnVoiceMute = document.getElementById('btn-voice-mute') as HTMLButtonElement;
   private micMeterFill = document.getElementById('mic-meter-fill')!;
+  private optRadioVol = document.getElementById('opt-radio-vol') as HTMLInputElement;
 
   private bannerTimeout: number | null = null;
   private hudHidden = false;
@@ -342,17 +344,16 @@ class LiminalLibraryGame {
     // Every death in solo mode wakes the player back up in bed inside the Soviet Wakeup Room!
     this.player.onRespawnOverride = (incrementCycle?: boolean) => {
       if (this.eyeTrial.isActive()) return false;
-      if (incrementCycle && !this.coop.getStatusSnapshot().inRoom) {
-        this.player.cycleCount++;
-        this.player.phase = 'normal';
-        this.player.blackoutProgress = 0;
-        this.player.impactFlash = 0;
-        this.deathOverlay.classList.add('hidden');
-        // Возрождаемся в комнате пробуждения с тем же миром (без смены биома/сееда)!
-        this.enterSovietWakeupRoom(true, false, false, true);
-        return true;
-      }
-      return false;
+      this.player.phase = 'normal';
+      this.player.blackoutProgress = 0;
+      this.player.impactFlash = 0;
+      this.deathOverlay.classList.add('hidden');
+      // Возрождаемся В КРОВАТИ комнаты пробуждения (даже в коопе!), а не рядом с дверью.
+      // В коопе мир общий — не меняем сид/биом, не инкрементим цикл.
+      const inCoop = this.coop.getStatusSnapshot().inRoom;
+      if (!inCoop && incrementCycle) this.player.cycleCount++;
+      this.enterSovietWakeupRoom(true, false, false, true);
+      return true;
     };
     this.coop.onWorldEvent = payload => {
       if (!payload.data || typeof payload.data !== 'object') return;
@@ -400,6 +401,14 @@ class LiminalLibraryGame {
 
     this.coop.onStatusChanged = (snap) => {
       this.renderCoopStatus(snap);
+      // Подключившийся игрок заходит в комнату пробуждения после применения shared world state.
+      if (snap.inRoom && !this.coopWakeupEntered && this.player.coopSharedWorldMode) {
+        this.coopWakeupEntered = true;
+        this.enterSovietWakeupRoom(true, false);
+      }
+      if (!snap.inRoom) {
+        this.coopWakeupEntered = false;
+      }
     };
 
     this.buildCoopUI();
@@ -611,6 +620,9 @@ class LiminalLibraryGame {
 
     optVoiceVol.addEventListener('input', () => {
       this.coop.voice.setIncomingVolume(parseFloat(optVoiceVol.value));
+    });
+    this.optRadioVol.addEventListener('input', () => {
+      this.coop.voice.setRadioGain(parseFloat(this.optRadioVol.value));
     });
     optMicGain.addEventListener('input', () => {
       this.coop.voice.setMicGain(parseFloat(optMicGain.value));
@@ -895,9 +907,10 @@ class LiminalLibraryGame {
           // The world is ALREADY generated behind the closed doorway.
           this.enterSovietWakeupRoom(true, false);
         } else {
-          this.player.isPlaying = true;
-          this.audio.setWorldTheme(this.world.getWorldTheme());
-          this.updateSubzoneStatusQuiet(true);
+          // Co-op: все игроки просыпаются в кровати комнаты пробуждения, а не в пустом мире.
+          // Сид мира уже синхронизирован через room_joined / applySharedWorldState.
+          this.coopWakeupEntered = true;
+          this.enterSovietWakeupRoom(true, false);
         }
       } else {
         this.player.isPlaying = !this.wakeupRoom.isWakeupAnimationPlaying();

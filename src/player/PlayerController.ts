@@ -421,7 +421,9 @@ export class PlayerController {
     const spawnOffsets = [-1.25, -0.42, 0.42, 1.25];
     const spawnX = spawnOffsets[this.coopSpawnSlot] ?? 0;
 
-    if (this.world.getSeed() !== seed || this.world.getIsAlternateAbyssRealm() !== isAbyss) {
+    // В коопе мир ВСЕГДА перегенерируется под хоста, даже если сид совпал по случайности.
+    // Иначе игрок может остаться на своих старых чанках из соло-сессии — видимая десинхронизация генерации.
+    if (this.world.getSeed() !== seed || this.world.getIsAlternateAbyssRealm() !== isAbyss || this.coopSharedWorldMode) {
       this.world.switchRealm(isAbyss, seed, spawnX, 2.35);
     }
 

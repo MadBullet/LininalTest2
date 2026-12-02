@@ -122,6 +122,7 @@ export class VoiceChat {
   private selectedDeviceId = 'default';
   private micGainValue = 1.15;
   private incomingVolumeValue = 1.15;
+  private radioGainValue = 1.15; // отдельный регулятор громкости режима «Рация»
 
   private mediaStream: MediaStream | null = null;
   private microphoneGeneration = 0;
@@ -243,6 +244,11 @@ export class VoiceChat {
     if (this.incomingMasterGain && ctx) {
       this.incomingMasterGain.gain.setTargetAtTime(this.incomingVolumeValue, ctx.currentTime, 0.04);
     }
+  }
+
+  /** Регулятор громкости только для режима «Рация» — действует на всех удалённых собеседников. */
+  public setRadioGain(val: number): void {
+    this.radioGainValue = Math.max(0, Math.min(2.5, val));
   }
 
   public isTransmittingNow(): boolean {
@@ -752,10 +758,10 @@ export class VoiceChat {
 
       // The direct radio path bypasses distance attenuation and occlusion so
       // distant speech remains intelligible. The user's volume control still applies.
-      const targetRadioGain = chain.isRadioPacket
-        ? THREE.MathUtils.clamp((dist - 10) / 32, 0.09, 0.60) + occlusion * 0.16
+      const baseRadioGain = chain.isRadioPacket
+        ? THREE.MathUtils.clamp((dist - 10) / 24, 0.15, 1.10) + occlusion * 0.20
         : 0.0;
-      chain.radioGain.gain.setTargetAtTime(targetRadioGain, now, 0.08);
+      chain.radioGain.gain.setTargetAtTime(baseRadioGain * this.radioGainValue, now, 0.08);
     }
   }
 

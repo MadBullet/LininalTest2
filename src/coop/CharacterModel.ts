@@ -325,7 +325,7 @@ export class RemoteCharacterAvatar {
       map: this.nameTex,
       transparent: true,
       depthWrite: false,
-      depthTest: true,
+      depthTest: false, // ники видны сквозь стены на любом расстоянии
     });
     this.nameSprite = new THREE.Sprite(mat);
     this.nameSprite.scale.set(1.45, 0.30, 1);
@@ -422,7 +422,8 @@ export class RemoteCharacterAvatar {
     this.flashlightOn = flashlight;
     this.speaking = speaking;
 
-    if (snapImmediately || this.currentPos.distanceToSquared(this.targetPos) > 144) {
+    if (snapImmediately || this.currentPos.distanceToSquared(this.targetPos) > 4) {
+      // При малом расхождении (<2 м) моментный snap, чтобы избежать джиттера аватара
       this.currentPos.copy(this.targetPos);
       this.currentYaw = yaw;
       this.currentPitch = pitch;
@@ -482,9 +483,10 @@ export class RemoteCharacterAvatar {
   public update(dt: number): void {
     const clampedDt = Math.min(0.05, dt);
 
-    // Dead-reckoning + smooth exponential blend
-    this.targetPos.addScaledVector(this.targetVel, clampedDt * 0.35);
-    const posBlend = 1 - Math.exp(-16 * clampedDt);
+    // Dead-reckoning только по горизонтали — по Y доверяем сети (иначе призрачный полёт при гравитации)
+    this.targetPos.addScaledVector(new THREE.Vector3(this.targetVel.x, 0, this.targetVel.z), clampedDt * 0.5);
+    // Более быстрая интерполяция позиции — меньше заметного лага между пакетами сети (20 Hz)
+    const posBlend = 1 - Math.exp(-28 * clampedDt);
     this.currentPos.lerp(this.targetPos, posBlend);
     this.root.position.copy(this.currentPos);
 
