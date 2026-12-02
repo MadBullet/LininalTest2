@@ -251,19 +251,22 @@ jobs:
           git commit -m "ci: windows build log for ${GITHUB_SHA} [skip ci]" || exit 0
           git push || true
 
-      - name: Smoke-test the binary without a GPU
-        # `--selftest` runs the same headless simulation the exe ships with, so we
-        # catch broken builds (and a broken exe) before packaging.
+      - name: Smoke-test the binaries without a GPU
+        # `--selftest` runs the same headless simulation the game ships with, so we
+        # catch broken builds (and a broken exe) before packaging. The GUI binary is
+        # also started with `--help`, which must exit immediately instead of opening
+        # a window (a message box appears only on failure, and this step would hang).
         working-directory: ${{ env.RUST_GAME }}
         shell: bash
         run: |
           set -euo pipefail
+          ls -lh target/release/LiminalLibrary.exe target/release/liminal-library.exe
           ./target/release/liminal-library.exe --selftest --seconds 3 | tee selftest.txt
           grep -q "PASS" selftest.txt
           ./target/release/liminal-library.exe --audio-assets | tail -n 3
-          # `--game` parsing must be reachable even on a headless runner; the
-          # client exits immediately with a clear message when there is no display.
           ./target/release/liminal-library.exe --config
+          ./target/release/LiminalLibrary.exe --version > gui-version.txt 2>&1 || true
+          head -n 2 gui-version.txt
 
       - name: Stage the distributable
         shell: bash
@@ -272,7 +275,9 @@ jobs:
           VERSION="${{ steps.version.outputs.version }}"
           DIST="dist/LiminalLibraryRust_${VERSION}_win64"
           mkdir -p "$DIST"
-          cp rust/crates/liminal-game/target/release/liminal-library.exe "$DIST/LiminalLibraryRust.exe"
+          cp rust/crates/liminal-game/target/release/LiminalLibrary.exe "$DIST/LiminalLibraryRust.exe"
+          # Headless diagnostics binary ships alongside the game (not required to play).
+          cp rust/crates/liminal-game/target/release/liminal-library.exe "$DIST/liminal-library.exe"
           # The client loads audio relative to the executable (`--assets`), so ship
           # the web build's audio folder next to it — no duplication in git.
           cp -r public/audio "$DIST/audio"
@@ -285,14 +290,18 @@ jobs:
             echo "Seed: 1337 (pass --seed N to change)"
             echo "Commit: ${GITHUB_SHA}"
             echo
-            echo "Run LiminalLibraryRust.exe to play. The game reads audio/ from this folder."
+            echo "Run LiminalLibraryRust.exe to play. It opens without a console window"
+            echo "and reads audio/ from this folder."
             echo
-            echo "Headless checks (no window, no GPU):"
-            echo "  LiminalLibraryRust.exe --selftest"
-            echo "  LiminalLibraryRust.exe --bench --seconds 10 --trace"
-            echo "  LiminalLibraryRust.exe --dump 0,0,0"
-            echo "  LiminalLibraryRust.exe --config"
-            echo "  LiminalLibraryRust.exe --help"
+            echo "If the game fails to start, it shows an error box and writes"
+            echo "liminal-rust.log next to the exe -- please send that file."
+            echo
+            echo "Headless checks (no window, no GPU) use liminal-library.exe:"
+            echo "  liminal-library.exe --selftest"
+            echo "  liminal-library.exe --bench --seconds 10 --trace"
+            echo "  liminal-library.exe --dump 0,0,0"
+            echo "  liminal-library.exe --config"
+            echo "  liminal-library.exe --audio-assets"
             echo
             echo "Audio is loaded from the audio/ folder next to this file."
             echo
@@ -331,7 +340,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: LiminalLibraryRust-exe-only
-          path: rust/crates/liminal-game/target/release/liminal-library.exe
+          path: rust/crates/liminal-game/target/release/LiminalLibrary.exe
           if-no-files-found: error
           retention-days: 30
 

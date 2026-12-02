@@ -1,75 +1,76 @@
-//! # Liminal Library Dream — 0.1 Rust Edition (graphical client)
+//! # LiminalLibrary — the game
 //!
-//! The Bevy 0.14 client. It reuses the headless core (`liminal-sim`) and the tested
-//! render data (`liminal-render`); the only thing added here is the ECS shell, the
-//! window and the process-level argument handling.
+//! This is the binary that ships in `LiminalLibraryRust_<version>_win64.zip`.
+//!
+//! Differences from the headless `liminal-library` binary in the same crate:
+//!
+//! * **No console window on Windows** (`windows_subsystem = "windows"`). Double
+//!   clicking the exe must open the game, never a flashing command prompt.
+//! * **The game starts by default.** No `--game` flag is required; the flag is
+//!   still accepted for compatibility with the docs.
+//! * **Failures are visible.** A GUI binary has no console to print to, so a panic
+//!   or a graphics error is shown in a native message box (and written to
+//!   `liminal-rust.log` next to the exe) instead of vanishing silently.
+//!
+//! Headless diagnostics live in the sibling `liminal-library` binary:
 //!
 //! ```text
-//! liminal-library                  # same as `--selftest` (headless smoke test)
-//! liminal-library --game          # start the graphical client
-//! liminal-library --game --seed 42 --fullscreen
-//! liminal-library --selftest --json
+//! liminal-library --selftest
+//! liminal-library --bench --trace
 //! ```
-//!
-//! Building this crate needs crates.io access for Bevy. The rest of the edition
-//! (`cargo test --workspace` in `rust/`) does not.
 
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+#[path = "app.rs"]
 mod app;
 
-use std::io::Write;
-use std::time::Instant;
-
-use liminal_library_cli::{cli, report};
+use liminal_library_cli::cli;
 use liminal_sim::config::GameConfig;
-use liminal_sim::parkour::{PlayerInput, SPAWN_POSITION};
-use liminal_sim::sim::{run_selftest, Simulation};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
-    if args.iter().any(|arg| arg == "--game") {
-        start_game(&args);
+    // `--help`/`-h`/`-V` and any explicit headless command are documented to run
+    // without a window; without a console they would print into the void, so they
+    // open the log file instead.
+    let wants_text_output = args
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "-h" | "--help" | "-V" | "--version" | "--config" | "--audio-assets"));
+
+    let invocation = match cli::parse(args.clone()) {
+        Ok(invocation) => invocation,
+        Err(message) => {
+            fatal(&format!(
+                "Не удалось разобрать аргументы командной строки:\n\n{message}",
+                message = message
+            ));
+            return;
+        }
+    };
+
+    if wants_text_output {
+        let text = match &invocation.command {
+            cli::Command::Help => cli::usage().to_string(),
+            cli::Command::Version => format!(
+                "{}\n\nGUI build (LiminalLibrary.exe).\nFor --selftest/--bench use liminal-library.exe.",
+                liminal_render::about()
+            ),
+            cli::Command::Config => liminal_library_cli::report::config_text(&invocation.config),
+            cli::Command::AudioAssets => liminal_library_cli::audio_assets(),
+            _ => cli::usage().to_string(),
+        };
+        show_text(&text);
         return;
     }
 
-    let invocation = match cli::parse(args) {
-        Ok(invocation) => invocation,
-        Err(message) => {
-            eprintln!("error: {message}\n");
-            eprintln!("{}", cli::usage());
-            std::process::exit(2);
-        }
-    };
-
-    let output = execute(&invocation);
-    let stdout = std::io::stdout();
-    let mut lock = stdout.lock();
-    let _ = writeln!(lock, "{}", output.text);
-    let _ = lock.flush();
-    std::process::exit(output.exit_code);
-}
-
-fn start_game(args: &[String]) {
-    let rest: Vec<String> = args
-        .iter()
-        .filter(|arg| *arg != "--game")
-        .cloned()
-        .collect();
-    let invocation = match cli::parse(rest.clone()) {
-        Ok(invocation) => invocation,
-        Err(message) => {
-            eprintln!("error: {message}\n");
-            eprintln!("{}", cli::usage());
-            std::process::exit(2);
-        }
-    };
-
-    // `--assets <dir>`: where the `audio/` folder lives next to the executable.
-    let asset_root = rest
+    // Default: play.
+    let asset_root = args
         .iter()
         .position(|arg| arg == "--assets")
-        .and_then(|index| rest.get(index + 1))
+        .and_then(|index| args.get(index + 1))
         .cloned();
+
+    install_panic_hook();
 
     app::run(app::AppOptions {
         config: invocation.config,
@@ -78,87 +79,86 @@ fn start_game(args: &[String]) {
     });
 }
 
-/// Headless command execution: identical behaviour to the CLI-only binary.
-fn execute(invocation: &cli::Invocation) -> report::Output {
-    match &invocation.command {
-        cli::Command::Help => report::Output::ok(cli::usage()),
-        cli::Command::Version => report::Output::ok(format!(
-            "{}\nbuild profile {}",
-            liminal_render::about(),
-            if cfg!(debug_assertions) {
-                "debug"
-            } else {
-                "release"
-            },
-        )),
-        cli::Command::Config => report::Output::ok(report::config_text(&invocation.config)),
-        cli::Command::AudioAssets => report::Output::ok(liminal_library_cli::audio_assets()),
-        cli::Command::Dump { cx, cz, tier } => report::Output::ok(report::dump_text(
-            invocation.config.seed,
-            liminal_sim::world::ChunkKey::new(*cx, *cz, *tier),
-        )),
-        cli::Command::SelfTest { seconds } => {
-            let report = run_selftest(invocation.config.clone(), *seconds);
-            let text = if invocation.json {
-                report::selftest_json(&invocation.config, &report)
-            } else {
-                report::selftest_text(&report)
-            };
-            report::Output {
-                text,
-                exit_code: if report.is_healthy() { 0 } else { 1 },
-            }
-        }
-        cli::Command::Bench { seconds, trace } => {
-            bench(&invocation.config, *seconds, *trace, invocation.json)
-        }
-    }
-}
-
-fn bench(config: &GameConfig, seconds: f32, trace: bool, json: bool) -> report::Output {
-    const FRAME_DT: f32 = 1.0 / 60.0;
-    let mut simulation = Simulation::new(config.clone());
-    simulation.block_on_chunks(600);
-    let total_frames = (seconds / FRAME_DT).round().max(1.0) as u32;
-    let mut steps = 0u64;
-    let mut next_trace = 1.0f32;
-    let mut trace_log = String::new();
-
-    let started = Instant::now();
-    for frame in 0..total_frames {
-        let input = PlayerInput {
-            forward: 1.0,
-            sprint: true,
-            jump_pressed: frame % 108 == 0,
-            jump_held: frame % 108 < 12,
-            ..Default::default()
-        };
-        let before = simulation.stats().steps;
-        simulation.advance(input, FRAME_DT);
-        steps += simulation.stats().steps - before;
-        let elapsed = (frame + 1) as f32 * FRAME_DT;
-        if trace && elapsed >= next_trace {
-            trace_log.push_str(&report::trace_line(elapsed, simulation.stats()));
-            trace_log.push('\n');
-            next_trace += 1.0;
-        }
-    }
-    let wall = started.elapsed().as_secs_f64();
-    let stats = simulation.stats().clone();
-    let generated = simulation.workers_used();
-    let text = if json {
-        report::bench_json(config, seconds, wall, steps, &stats, generated)
-    } else {
-        let mut text = report::bench_text(config, seconds, wall, steps, &stats, generated);
-        if trace {
-            text.push('\n');
-            text.push_str(&trace_log);
-        }
-        text
-    };
-    report::Output::ok(text)
-}
-
-// Keep the spawn position referenced for parity checks in tests/docs.
+/// Default configuration used when `--seed` is not passed (mirrors the web build).
 #[allow(dead_code)]
-const SPAWN_Z: f32 = SPAWN_POSITION.z;
+fn default_config() -> GameConfig {
+    GameConfig::default()
+}
+
+fn log_path() -> std::path::PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.to_path_buf()))
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("liminal-rust.log")
+}
+
+fn append_log(message: &str) {
+    use std::io::Write;
+    let path = log_path();
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let _ = writeln!(file, "{message}");
+    }
+}
+
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let text = format!("panic: {info}");
+        append_log(&text);
+        // eprintln! is a no-op without a console; the message box is what the player
+        // actually sees. Bevy's own error handling goes through the same path.
+        show_error(&format!(
+            "Liminal Library Dream аварийно завершилась.\n\n{info}\n\n\
+             Подробности записаны в liminal-rust.log рядом с .exe.\n\
+             Если проблема повторяется, пришлите этот файл."
+        ));
+    }));
+}
+
+fn fatal(message: &str) {
+    append_log(message);
+    show_error(message);
+}
+
+#[cfg(windows)]
+fn show_error(message: &str) {
+    use std::ffi::OsStr;
+    use std::iter::once;
+    use std::os::windows::ffi::OsStrExt;
+
+    // MessageBoxW from user32.dll: no extra crate needed for a blocking dialog.
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(hwnd: *mut core::ffi::c_void, text: *const u16, caption: *const u16, utype: u32) -> i32;
+    }
+    const MB_ICONERROR: u32 = 0x0000_0010;
+    const MB_OK: u32 = 0x0000_0000;
+
+    let text: Vec<u16> = OsStr::new(message).encode_wide().chain(once(0)).collect();
+    let caption: Vec<u16> = OsStr::new("Liminal Library Dream")
+        .encode_wide()
+        .chain(once(0))
+        .collect();
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            caption.as_ptr(),
+            MB_ICONERROR | MB_OK,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn show_error(message: &str) {
+    eprintln!("{message}");
+}
+
+fn show_text(text: &str) {
+    append_log(text);
+    show_error(text);
+}

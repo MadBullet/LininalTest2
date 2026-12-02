@@ -31,6 +31,10 @@ pub struct Invocation {
     pub config: GameConfig,
     /// Emit machine-readable JSON instead of a human report.
     pub json: bool,
+    /// Windowed client: start borderless fullscreen.
+    pub fullscreen: bool,
+    /// Windowed client: explicit asset root (folder containing `audio/`).
+    pub asset_root: Option<String>,
 }
 
 const USAGE: &str = "\
@@ -48,6 +52,11 @@ COMMANDS
     --config          print the resolved configuration
     -h, --help        show this help
     -V, --version     print version, edition and rustc-style build info
+
+GRAPHICAL CLIENT
+    LiminalLibrary.exe (no console window) starts the game directly.
+    --fullscreen          start borderless fullscreen
+    --assets <dir>        folder containing audio/ (default: next to the exe)
 
 OPTIONS
     --seed <u32>          world seed              (default 1337)
@@ -72,6 +81,8 @@ where
     let mut trace = false;
     let mut json = false;
     let mut dump_cell: Option<(i32, i32, i32)> = None;
+    let mut fullscreen = false;
+    let mut asset_root: Option<String> = None;
 
     let mut index = 0;
     while index < args.len() {
@@ -91,6 +102,10 @@ where
             }
             "--audio-assets" => command = Some(Command::AudioAssets),
             "--config" => command = Some(Command::Config),
+            "--fullscreen" => fullscreen = true,
+            "--assets" => {
+                asset_root = Some(next(&args, &mut index, "--assets")?);
+            }
             "--trace" => trace = true,
             "--json" => json = true,
             "--seed" => {
@@ -173,6 +188,8 @@ where
         command,
         config,
         json,
+        fullscreen,
+        asset_root,
     })
 }
 
@@ -286,6 +303,24 @@ mod tests {
                 tier: 0
             }
         );
+    }
+
+    #[test]
+    fn fullscreen_and_assets_are_client_flags() {
+        let invocation = parse_ok(&["--fullscreen", "--assets", "/opt/game"]);
+        assert!(invocation.fullscreen);
+        assert_eq!(invocation.asset_root.as_deref(), Some("/opt/game"));
+        // Neither flag changes the command: the game still starts by default.
+        assert_eq!(invocation.command, Command::SelfTest { seconds: 8.0 });
+        // And they must not be required.
+        let plain = parse_ok(&[]);
+        assert!(!plain.fullscreen);
+        assert!(plain.asset_root.is_none());
+    }
+
+    #[test]
+    fn assets_requires_a_value() {
+        assert!(parse(["--assets"]).unwrap_err().contains("requires a value"));
     }
 
     #[test]

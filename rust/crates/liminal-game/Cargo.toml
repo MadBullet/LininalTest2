@@ -11,9 +11,15 @@ license = "MIT"
 # fully offline, while CI builds this crate on a network-enabled runner.
 [workspace]
 
+# The game: no console window on Windows, starts by default.
+[[bin]]
+name = "LiminalLibrary"
+path = "src/main.rs"
+
+# Headless runner used by CI to smoke-test the build without a display.
 [[bin]]
 name = "liminal-library"
-path = "src/main.rs"
+path = "src/cli_main.rs"
 
 [dependencies]
 liminal-sim = { path = "../liminal-sim" }
