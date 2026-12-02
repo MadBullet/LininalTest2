@@ -1976,6 +1976,14 @@ export class PlayerController {
       this.velocity.y = JUMP_VELOCITY;
       // Head nod downward on takeoff for physical jump feel
       this.jumpNodPitch = 0.05;
+      // Небольшой физический импульс вперёд при прыжке из бега — как в реальности,
+      // отталкивание ногами добавляет горизонтальную скорость. Пропорционально sprintLerp,
+      // чтобы при ходьбе импульса не было, а при полном беге давался небольшой толчок.
+      if (this.sprintLerp > 0.15) {
+        const jumpBoost = 0.4 * this.sprintLerp; // до +0.4 при полном беге
+        this.velocity.x += wishX * jumpBoost;
+        this.velocity.z += wishZ * jumpBoost;
+      }
       if (this.isSliding) {
         // Slide-jump preserves forward momentum cleanly!
         this.isSliding = false;
