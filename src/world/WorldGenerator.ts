@@ -174,6 +174,8 @@ export class WorldGenerator {
   private instanceBuffersDirty = false;
   private lastInstanceRebuildMs = 0;
   private lastStreamTickMs = -1000;
+  // Предотвращает múltiples вызовы rebuildDirtyRegions за один кадр — избегает накопления работы и фризов!
+  private rebuildDoneThisFrame = false;
 
   private entranceGroup = new THREE.Group();
   private entranceColliders: AABBCollider[] = [];
@@ -1915,8 +1917,8 @@ export class WorldGenerator {
 
     this.regionBatcher = new RegionMeshBatcher(this.sharedAssets);
     this.scene.add(this.regionBatcher.rootGroup);
-    // В тестовом окружении (Node.js без document) перестраиваем все регионы сразу!
-    if (typeof document === 'undefined') {
+    // В тестовом окружении (Node.js без requestAnimationFrame) перестраиваем все регионы сразу!
+    if (typeof requestAnimationFrame === 'undefined') {
       this.regionBatcher.forceFullRebuild = true;
     }
   }
@@ -2341,6 +2343,10 @@ export class WorldGenerator {
   }
 
   private rebuildDirtyRegions(): void {
+    // Не более одной перестройки регионов за кадр — предотвращает накопление работы и фризы!
+    // В тестовом режиме (forceFullRebuild) игнорируем ограничение!
+    if (!this.regionBatcher.forceFullRebuild && this.rebuildDoneThisFrame) return;
+    this.rebuildDoneThisFrame = true;
     this.regionBatcher.rebuildDirtyRegions(
       this.chunks,
       {
@@ -2356,6 +2362,8 @@ export class WorldGenerator {
     );
   }
   public updatePerFrame(camera: THREE.Camera, time: number, dt = 0.016): number {
+    // Сбрасываем флаг перестройки регионов в начале каждого кадра!
+    this.rebuildDoneThisFrame = false;
     const camPos = camera.position;
     this.fogUniforms.uCameraPos.value.copy(camPos);
     this.sandStreamTimeUniform.value = time;

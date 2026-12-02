@@ -1883,7 +1883,10 @@ export class PlayerController {
         if (runTarget > this.sprintLerp) {
           this.sprintLerp = Math.min(1, this.sprintLerp + clampedDt * runRampSpeed);
         } else if (runTarget < this.sprintLerp) {
-          this.sprintLerp = Math.max(0, this.sprintLerp - clampedDt * runRampSpeed);
+          // При отпускании W (wishLen = 0) сбрасываем sprintLerp мгновенно,
+          // чтобы скорость терялась сразу, а не медленно за 0.8с!
+          const instantDrop = wishLen === 0 ? 8.0 : runRampSpeed;
+          this.sprintLerp = Math.max(0, this.sprintLerp - clampedDt * instantDrop);
         }
       }
 

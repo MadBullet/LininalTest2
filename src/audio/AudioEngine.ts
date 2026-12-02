@@ -1850,7 +1850,7 @@ export class AudioEngine {
   /** Sets continuous waterfall ambient rumble based on proximity (0 = silent, 1 = right beside falls). */
   public setWaterfallProximity(proximity01: number): void {
     if (!this.ctx || !this.waterfallBusGain) return;
-    const target = Math.max(0, Math.min(1, proximity01)) * 0.28 * this.worldAmbientMixGain;
+    const target = Math.max(0, Math.min(1, proximity01)) * 0.10 * this.worldAmbientMixGain;
     this.waterfallBusGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.14);
   }
 

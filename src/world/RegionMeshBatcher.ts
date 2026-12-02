@@ -338,9 +338,9 @@ export class RegionMeshBatcher {
    * cleanly and returning refreshed world-wide interactive lists (lamps, notes, anomalies).
    */
   // Максимум регионов, перестраиваемых за один кадр — предотвращает фризы при массовой подгрузке чанков!
-  public static readonly MAX_REGIONS_PER_FRAME = 2;
+  public static readonly MAX_REGIONS_PER_FRAME = 1;
   // Бюджет времени на перестройку регионов за кадр (мс) — после достижения выходим, остальное пойдёт в следующий кадр!
-  public static readonly REBUILD_FRAME_BUDGET_MS = 4.0;
+  public static readonly REBUILD_FRAME_BUDGET_MS = 2.0;
   // Принудительная полная перестройка всех регионов за один кадр (используется в тестах и при смене мира)
   public forceFullRebuild = false;
 
