@@ -417,13 +417,11 @@ export const BIOME_SUBZONE_NAMES_RU: Record<BiomeSubzoneKind, string> = {
   stairwell_secret_payphone_altar: 'Замурованный Телефонный Узел',
 };
 
-/** Deterministic theme selection for a dream seed (Variant B: any layer can be the starting realm).
- * Legacy test seed 1337 keeps 'library' for deterministic compatibility. */
+/** Deterministic theme selection for a dream seed.
+ * Only the Library biome is active; all other biomes are disabled from generation.
+ * Always returns 'library' so new worlds always generate the library location. */
 export function pickThemeForSeed(seed: number): WorldBiomeTheme {
-  const s = Math.abs(Math.floor(seed)) >>> 0;
-  if (s === 1337) return 'library';
-  const hashed = Math.imul(s ^ 0x9e3779b9, 0x85ebca6b) >>> 0;
-  return WORLD_BIOME_THEMES[hashed % WORLD_BIOME_THEMES.length];
+  return 'library';
 }
 
 export function getWorldThemePalette(theme: WorldBiomeTheme): WorldThemePalette {
