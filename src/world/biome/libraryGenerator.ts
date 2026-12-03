@@ -15,15 +15,15 @@ import {
 
 // ============================================================================
 // LIBRARY (Библиотека) — основная стартовая локация после комнаты пробуждения
-// 5 зон с чёткими пространственными границами и РАЗНОЙ логикой генерации:
-// 1. library_entry — входная галерея у комнаты пробуждения (сектор 0,0)
-// 2. library_platforms — бетонные платформы с колоннами (высокие потолки)
-// 3. library_shelves — зал полок с книгами, столы, ящики (дерево повсюду)
-// 4. library_fog_pit — провал в тумане между этажами (нет пола в центре)
+// 5 зон с РАДИКАЛЬНО разной архитектурой по референсам brutalist-библиотеки:
+// 1. library_entry — входная галерея у комнаты пробуждения (бетон + карпет)
+// 2. library_platforms — высокие бетонные платформы с колоннами (пустота между)
+// 3. library_shelves — зал полок от пола до потолка (деревянный пол, книги)
+// 4. library_fog_pit — провал в тумане (нет пола в центре, только край)
 // 5. library_stair_connect — лестничные переходы между этажами
 //
-// Мир делится на сектора по 4×4 чанка. Каждый сектор = одна зона.
-// Граница сектора = граница зоны (резкий переход, без размытия).
+// Мир делится на сектора по 3×3 чанка. Каждый сектор = одна зона.
+// Граница сектора = граница зоны (резкий переход, стена-перегородка).
 // ============================================================================
 
 // === Бетонные поверхности (brutalist) ===
@@ -64,10 +64,10 @@ type LibraryZone =
   | 'fog_pit'
   | 'stair_connect';
 
-/** Размер сектора в чанках — чёткая граница между зонами */
-const SECTOR_CHUNKS = 4;
+/** Размер сектора в чанках —меньше = чаще смена зон */
+const SECTOR_CHUNKS = 3;
 
-/** Определяет сектор чанка (целое число, граница сектора = граница зоны) */
+/** Определяет сектор чанка (границе сектора = границе зоны) */
 function sectorOf(coord: number): number {
   return Math.floor(coord / SECTOR_CHUNKS);
 }
@@ -100,7 +100,7 @@ function getLibraryZone(
   return zoneForSector(sx, sz, worldSeed);
 }
 
-/** Смещение элементов внутри чанка (не у краёв) */
+/** Смещение элементов внутри чанка */
 function libOffset(
   cx: number,
   cz: number,
@@ -122,12 +122,12 @@ function platformLevel(
 ): number {
   const h = hash3i(cx, cz, tier, worldSeed + 300007);
   const baseLevel = Math.floor(h * 4); // 0..3
-  // Разные зоны — разное смещение уровня
+  // Разные зоны — разное смещение уровня пола
   const zoneOffset: Record<LibraryZone, number> = {
     entry: 0,
     platforms: 0,
     shelves: 1,   // зал полок на один уровень выше
-    fog_pit: -1,  // провал — ниже
+    fog_pit: -1,  // провал — ниже (бездна)
     stair_connect: 2, // лестничный переход — выше
   };
   return baseLevel + zoneOffset[zone];
@@ -164,7 +164,7 @@ function addLibraryTeleportAnchor(
 
 /** ============================================================================
   ЗОНА 1: ВХОДНАЯ ГАЛЕРЕЯ (у комнаты пробуждения)
-  Бетон brutalist, стеклянные люки, дверь пробуждения, карпет у двери
+  Бетон brutalist, карпет у двери, стеклянные люки, дверь пробуждения
   ============================================================================ */
 function buildEntryZone(
   chunk: ChunkData,
@@ -184,11 +184,13 @@ function buildEntryZone(
   const isRight = cx === 0;
   const fx = isRight ? 4.2 : -4.2;
 
-  // Пол — бетон brutalist с карпетом у входа
+  // Пол — бетон brutalist
   placeSolid(chunk, CONCRETE_BRUTALIST, midX, fy - 0.35, midZ, CHUNK_SIZE, 0.70, CHUNK_SIZE, 'concrete');
+
+  // Карпет у входа в комнату пробуждения
   placeSolid(chunk, LIBRARY_CARPET_PATTERN, fx, fy - 0.25, 2.75, 8.4, 0.15, 5.5, 'wood');
 
-  // Стены входа
+  // Стены входа — толстые бетонные стены
   placeSolid(chunk, CONCRETE_BRUTALIST, fx, -0.35, 2.75, 8.4, 0.70, 5.5, 'concrete');
   buildRearWakeupDoorWall(chunk, CONCRETE_BRUTALIST, isRight, 8.6);
   placeSolid(chunk, CONCRETE_BRUTALIST, isRight ? 7.8 : -7.8, 5.5, 2.6, 1.4, 12.0, 5.8, 'concrete');
@@ -217,8 +219,7 @@ function buildEntryZone(
 }
 
 /** ============================================================================
-  ЗОНА 2: БЕТОННЫЕ ПЛАТФОРМЫ — минималистичные бетонные плиты с колоннами
-  Высокие потолки, бетон повсюду, нет полок
+  ЗОНА 2: БЕТОННЫЕ ПЛАТФОРМЫ — высокие платформы с колоннами, пустота между
   ============================================================================ */
 function buildPlatformsZone(
   chunk: ChunkData,
@@ -234,28 +235,28 @@ function buildPlatformsZone(
   const midX = ox + CHUNK_SIZE * 0.5;
   const midZ = oz + CHUNK_SIZE * 0.5;
 
-  // Пол — бетон cracked (изношенный brutalist бетон)
+  // Пол — изношенный бетон cracked
   placeSolid(chunk, CONCRETE_CRACKED, midX, fy - 0.35, midZ, CHUNK_SIZE, 0.70, CHUNK_SIZE, 'concrete');
 
   // Потолок — высокие бетонные плиты
   placeSolid(chunk, CONCRETE_CEILING_PANEL, midX, fy + 6.0, midZ, CHUNK_SIZE, 0.60, CHUNK_SIZE, 'concrete');
 
-  // Бетонные колонны-опоры (brutalist стиль, частые)
-  const pillarGrid = 4.8;
+  // Бетонные колонны-опоры (brutalist, частые, массивные)
+  const pillarGrid = 4.0;
   for (let px = 0; px <= Math.floor(CHUNK_SIZE / pillarGrid); px++) {
     for (let pz = 0; pz <= Math.floor(CHUNK_SIZE / pillarGrid); pz++) {
-      const pxW = ox + pillarGrid * 0.5 + px * pillarGrid + (hash3i(px, pz, tier, worldSeed + 500011) - 0.5) * 1.0;
-      const pzW = oz + pillarGrid * 0.5 + pz * pillarGrid + (hash3i(px, pz, tier, worldSeed + 500013) - 0.5) * 1.0;
-      if (pxW > ox + 1.5 && pxW < ox + CHUNK_SIZE - 1.5 && pzW > oz + 1.5 && pzW < oz + CHUNK_SIZE - 1.5) {
-        placeSolid(chunk, CONCRETE_PILLAR, pxW, fy + 2.0, pzW, 1.2, 4.0, 1.2, 'concrete');
+      const pxW = ox + pillarGrid * 0.5 + px * pillarGrid + (hash3i(px, pz, tier, worldSeed + 500011) - 0.5) * 0.5;
+      const pzW = oz + pillarGrid * 0.5 + pz * pillarGrid + (hash3i(px, pz, tier, worldSeed + 500013) - 0.5) * 0.5;
+      if (pxW > ox + 1.0 && pxW < ox + CHUNK_SIZE - 1.0 && pzW > oz + 1.0 && pzW < oz + CHUNK_SIZE - 1.0) {
+        placeSolid(chunk, CONCRETE_PILLAR, pxW, fy + 2.0, pzW, 1.5, 4.0, 1.5, 'concrete');
       }
     }
   }
 
-  // Лестница между платформами
+  // Лестница между платформами (частая, связывает уровни)
   if (h1 > 0.35) {
-    const stairX = ox + (h1 > 0.75 ? CHUNK_SIZE - 3.0 : 3.0);
-    const stairZ = oz + (h1 > 0.75 ? CHUNK_SIZE - 3.0 : 3.0);
+    const stairX = ox + (h1 > 0.75 ? CHUNK_SIZE - 2.5 : 2.5);
+    const stairZ = oz + (h1 > 0.75 ? CHUNK_SIZE - 2.5 : 2.5);
     buildStairFlight(chunk, CONCRETE_STAIR_TREAD, stairX, stairZ, fy, 7.5, 4.0, 2.4, 'z', -1);
     placeSolid(chunk, CONCRETE_STAIR_TREAD, stairX, fy + 7.5 - 0.20, stairZ, 2.0, 0.40, 2.0, 'concrete');
     placeParkourHint(chunk, 'parkour_hint_library', stairX, fy + 3.5, stairZ, 3.0, 1.0, 'z');
@@ -265,8 +266,7 @@ function buildPlatformsZone(
 }
 
 /** ============================================================================
-  ЗОНА 3: ЗАЛ ПОЛОК С КНИГАМИ — полки по периметру, столы, ящики, дерево
-  Деревянные полки вместо бетона, книги повсюду
+  ЗОНА 3: ЗАЛ ПОЛОК С КНИГАМИ — полки от пола до потолка, деревянный пол
   ============================================================================ */
 function buildShelvesZone(
   chunk: ChunkData,
@@ -287,13 +287,13 @@ function buildShelvesZone(
   const shelfHeight = 4.0;
   const shelfSpacing = 3.2;
 
-  // Пол — деревянные доски (не бетон!)
+  // Пол — деревянные доски (НЕ бетон!)
   placeSolid(chunk, WOODEN_FLOOR_PLANKS, midX, fy - 0.35, midZ, CHUNK_SIZE, 0.50, CHUNK_SIZE, 'wood');
 
   // Потолок — бетонные балки над полками
   placeSolid(chunk, CONCRETE_CEILING_PANEL, midX, fy + 5.5, midZ, CHUNK_SIZE, 0.50, CHUNK_SIZE, 'concrete');
 
-  // Полки по периметру зала (главный элемент зоны)
+  // Полки по периметру зала — от пола до потолка
   for (let i = 0; i < Math.floor(CHUNK_SIZE / shelfSpacing); i++) {
     const sx = ox + 1.0 + i * shelfSpacing;
     const sz = oz + 1.0;
@@ -317,7 +317,7 @@ function buildShelvesZone(
     }
   }
 
-  // Деревянные столы и ящики
+  // Деревянные столы и ящики (биом-специфичные)
   if (h2 > 0.45) {
     const tableX = midX + (h2 - 0.45) * 6.0;
     const tableZ = midZ + (hash3i(cx, cz, tier, worldSeed + 600017) - 0.5) * 6.0;
@@ -338,8 +338,7 @@ function buildShelvesZone(
 }
 
 /** ============================================================================
-  ЗОНА 4: ПРОВАЛ В ТУМАНЕ — пустота между этажами, бетон бездны
-  Нет пола в центре, только краевая площадка, туман
+  ЗОНА 4: ПРОВАЛ В ТУМАНЕ — бездна, нет пола в центре, только край
   ============================================================================ */
 function buildFogPitZone(
   chunk: ChunkData,
@@ -357,12 +356,12 @@ function buildFogPitZone(
   const midZ = oz + CHUNK_SIZE * 0.5;
 
   // Маленькая бетонная площадка на краю провала (тёмный бетон бездны)
-  placeSolid(chunk, CONCRETE_ABYSS_DARK, midX, fy - 0.35, midZ, CHUNK_SIZE * 0.5, 0.70, CHUNK_SIZE * 0.5, 'concrete');
+  placeSolid(chunk, CONCRETE_ABYSS_DARK, midX, fy - 0.35, midZ, CHUNK_SIZE * 0.4, 0.70, CHUNK_SIZE * 0.4, 'concrete');
 
-  // Центр чанка — ПРОВАЛ, нет пола (пустота в тумане)
-  // Не кладем пол в центре — игрок видит бездонную яму
+  // Центр чанка — ПРОВАЛ, нет пола (пустота в тумане, бездонная яма)
+  // Не кладем пол в центре — игрок видит провал в туман
 
-  // Потолок над провалом — тёмный бетон
+  // Потолок над провалом — тёмный бетон бездны
   placeSolid(chunk, CONCRETE_ABYSS_DARK, midX, fy + 6.0, midZ, CHUNK_SIZE, 0.60, CHUNK_SIZE, 'concrete');
 
   // Освещение провала
@@ -377,8 +376,7 @@ function buildFogPitZone(
 }
 
 /** ============================================================================
-  ЗОНА 5: ЛЕСТНИЧНЫЙ ПЕРЕХОД — лестницы между этажами
-  Бетонные лестницы, площадки, ограждения
+  ЗОНА 5: ЛЕСТНИЧНЫЙ ПЕРЕХОД — лестницы между этажами, площадки
   ============================================================================ */
 function buildStairConnectZone(
   chunk: ChunkData,
@@ -398,7 +396,7 @@ function buildStairConnectZone(
   // Пол площадки
   placeSolid(chunk, CONCRETE_BRUTALIST, midX, fy - 0.35, midZ, CHUNK_SIZE * 0.8, 0.70, CHUNK_SIZE * 0.8, 'concrete');
 
-  // Основная лестница вверх
+  // Основная лестница вверх и вниз
   buildStairFlight(chunk, CONCRETE_STAIR_TREAD, stairX - 2.0, stairZ - 2.0, fy, 7.5, 4.0, 2.4, 'z', -1);
   buildStairFlight(chunk, CONCRETE_STAIR_TREAD, stairX + 2.0, stairZ + 2.0, fy + 7.5, 7.5, 4.0, 2.4, 'z', 1);
   placeSolid(chunk, CONCRETE_STAIR_TREAD, stairX, fy + 7.5 - 0.20, stairZ, 2.0, 0.40, 2.0, 'concrete');
@@ -411,8 +409,7 @@ function buildStairConnectZone(
 }
 
 /** ============================================================================
-  БУФЕРНАЯ ЗОНА — резкий переход между секторами
-  Бетонная перегородка на границе сектора
+  БУФЕРНАЯ ЗОНА — резкий переход между секторами (бетонная стена-перегородка)
   ============================================================================ */
 function buildBufferZone(
   chunk: ChunkData,
@@ -430,12 +427,12 @@ function buildBufferZone(
   const midZ = oz + CHUNK_SIZE * 0.5;
   const distFromSpawn = Math.abs(cx) + Math.abs(cz);
 
-  // Буферная зона только на дистанции 6-10 чанков от спавна
-  if (distFromSpawn < 6 || distFromSpawn > 10 || h2 <= 0.65) return;
+  // Буферная зона только на дистанции 4-8 чанков от спавна
+  if (distFromSpawn < 4 || distFromSpawn > 8 || h2 <= 0.65) return;
 
   // Бетонная перегородка на границе сектора — чёткий раздел зон
-  placeSolid(chunk, CONCRETE_BRUTALIST, midX, fy + 2.0, oz + CHUNK_SIZE - 1.0, CHUNK_SIZE, 4.0, 0.6, 'concrete');
-  placeSolid(chunk, CONCRETE_BRUTALIST, midX, fy + 3.0, oz + CHUNK_SIZE - 0.7, 4.0, 3.0, 0.6, 'concrete', { color: 0x8a8a82 });
+  placeSolid(chunk, CONCRETE_BRUTALIST, midX, fy + 1.5, oz + CHUNK_SIZE - 1.0, CHUNK_SIZE, 5.0, 0.6, 'concrete');
+  placeSolid(chunk, CONCRETE_BRUTALIST, midX, fy + 3.5, oz + CHUNK_SIZE - 0.7, 4.0, 3.0, 0.6, 'concrete', { color: 0x8a8a82 });
   chunk.lamps.push({
     x: midX, y: fy + 4.5, z: oz + CHUNK_SIZE - 0.5, intensity: 4.0, unstable: false,
     phase: h2 * 12, coldConcrete: false, fixture: 'none',
@@ -465,7 +462,7 @@ export function buildLibraryChunk(
   const h2 = hash3i(cx, cz, tier, worldSeed + 400061);
 
   // ============================================================================
-  // ОСНОВНАЯ ГЕОМЕТРИЯ — разная для каждой зоны
+  // ОСНОВНАЯ ГЕОМЕТРИЯ — РАДИКАЛЬНО разная для каждой зоны
   // ============================================================================
 
   switch (zone) {
