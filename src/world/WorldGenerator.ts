@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { hash2i } from '../utils/noise';
 import { LibraryTextureSet } from '../graphics/ProceduralTextures';
+import type { LibraryMaterialSet } from './LibraryMaterials';
 import { SurfaceMaterial } from '../audio/AudioEngine';
 import { PLAQUE_LORE_ENTRIES } from './PlaqueLore';
 import { FallingShelfPhysics, FallingShelfSnapshot, StaticBox } from './FallingShelfPhysics';
@@ -139,6 +140,7 @@ const PLAQUE_INSCRIPTIONS = PLAQUE_LORE_ENTRIES;
 export class WorldGenerator {
   private scene: THREE.Scene;
   private textures: LibraryTextureSet;
+  private libMaterials?: LibraryMaterialSet;
   private worldSeed = 1337;
   private worldTheme: WorldBiomeTheme = 'library';
   private stairwellVariant: StairwellVariant = 'ruined_overgrown';
@@ -282,10 +284,16 @@ export class WorldGenerator {
     scene: THREE.Scene,
     textures: LibraryTextureSet,
     seed = 1337,
-    options: { experimentalMegastructure?: boolean; verticalLibrary?: boolean; theme?: WorldBiomeTheme } = {}
+    options: {
+      experimentalMegastructure?: boolean;
+      verticalLibrary?: boolean;
+      theme?: WorldBiomeTheme;
+      libMaterials?: LibraryMaterialSet;
+    } = {}
   ) {
     this.scene = scene;
     this.textures = textures;
+    this.libMaterials = options.libMaterials;
     this.worldSeed = seed;
     this.worldTheme = options.theme ?? pickThemeForSeed(seed);
     const existingSceneObjects = new Set(scene.children);
@@ -1937,6 +1945,29 @@ export class WorldGenerator {
       parkourHintArchiveMat,
       waterSurfaceMat,
       waterfallMat,
+      // Library zone-specific materials (from generated PNG textures)
+      libConcreteBrutalistMat: this.libMaterials?.concreteBrutalistMat ?? concreteTopMat,
+      libConcreteCrackedMat: this.libMaterials?.concreteCrackedMat ?? concreteTopMat,
+      libConcreteFloorMat: this.libMaterials?.concreteFloorMat ?? concreteTopMat,
+      libConcretePillarMat: this.libMaterials?.concretePillarMat ?? concreteTopMat,
+      libConcreteStairTreadMat: this.libMaterials?.concreteStairTreadMat ?? concreteTopMat,
+      libConcreteCeilingPanelMat: this.libMaterials?.concreteCeilingPanelMat ?? concreteTopMat,
+      libConcreteAbyssDarkMat: this.libMaterials?.concreteAbyssDarkMat ?? concreteTopMat,
+      libBookshelfWoodMat: this.libMaterials?.bookshelfWoodMat ?? topWoodMat,
+      libBookSpinesCloseupMat: this.libMaterials?.bookSpinesCloseupMat ?? folioMat,
+      libLibraryBookPagesMat: this.libMaterials?.libraryBookPagesMat ?? pageMat,
+      libLibraryReadingTableMat: this.libMaterials?.libraryReadingTableMat ?? topWoodMat,
+      libWoodenCrateMat: this.libMaterials?.woodenCrateMat ?? topWoodMat,
+      libWoodenDeskMat: this.libMaterials?.woodenDeskMat ?? topWoodMat,
+      libWoodenFloorPlanksMat: this.libMaterials?.woodenFloorPlanksMat ?? topWoodMat,
+      libMetalHandrailMat: this.libMaterials?.metalHandrailMat ?? ironMat,
+      libMetalShelvingFrameMat: this.libMaterials?.metalShelvingFrameMat ?? ironMat,
+      libMetalStairRailingMat: this.libMaterials?.metalStairRailingMat ?? ironMat,
+      libIndustrialPipeConduitMat: this.libMaterials?.industrialPipeConduitMat ?? ironMat,
+      libGlassSkylightMat: this.libMaterials?.glassSkylightMat ?? glassCyanMat,
+      libFogMistMat: this.libMaterials?.fogMistMat ?? concreteTopMat,
+      libLibraryCarpetMat: this.libMaterials?.libraryCarpetMat ?? topWoodMat,
+      libLibraryCarpetPatternMat: this.libMaterials?.libraryCarpetPatternMat ?? topWoodMat,
     };
 
     this.regionBatcher = new RegionMeshBatcher(this.sharedAssets);

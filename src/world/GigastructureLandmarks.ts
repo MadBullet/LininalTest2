@@ -49,7 +49,30 @@ export type LandmarkPartKind =
   | 'library_wood'
   | 'library_books'
   | 'library_glass'
-  | 'library_teleport';
+  | 'library_teleport'
+  // Library zone-specific materials (from generated PNG textures)
+  | 'lib_concrete_brutalist'
+  | 'lib_concrete_cracked'
+  | 'lib_concrete_floor'
+  | 'lib_concrete_pillar'
+  | 'lib_concrete_stair_tread'
+  | 'lib_concrete_ceiling_panel'
+  | 'lib_concrete_abyss_dark'
+  | 'lib_bookshelf_wood'
+  | 'lib_book_spines_closeup'
+  | 'lib_library_book_pages'
+  | 'lib_library_reading_table'
+  | 'lib_wooden_crate'
+  | 'lib_wooden_desk'
+  | 'lib_wooden_floor_planks'
+  | 'lib_metal_handrail'
+  | 'lib_metal_shelving_frame'
+  | 'lib_metal_stair_railing'
+  | 'lib_industrial_pipe_conduit'
+  | 'lib_glass_skylight'
+  | 'lib_fog_mist'
+  | 'lib_library_carpet'
+  | 'lib_library_carpet_pattern';
 
 export interface LandmarkPart {
   kind: LandmarkPartKind;

@@ -23,10 +23,35 @@ import {
 // 5. library_stair_connect — лестничные переходы между этажами
 // ============================================================================
 
-const LIBRARY_CONCRETE = 'library_concrete';
-const LIBRARY_WOOD = 'library_wood';
-const LIBRARY_BOOKS = 'library_books';
-const LIBRARY_GLASS = 'library_glass';
+// === Бетонные поверхности (brutalist) ===
+const CONCRETE_BRUTALIST = 'lib_concrete_brutalist';
+const CONCRETE_CRACKED = 'lib_concrete_cracked';
+const CONCRETE_FLOOR = 'lib_concrete_floor';
+const CONCRETE_PILLAR = 'lib_concrete_pillar';
+const CONCRETE_STAIR_TREAD = 'lib_concrete_stair_tread';
+const CONCRETE_CEILING_PANEL = 'lib_concrete_ceiling_panel';
+const CONCRETE_ABYSS_DARK = 'lib_concrete_abyss_dark';
+
+// === Деревянные поверхности ===
+const BOOKSHELF_WOOD = 'lib_bookshelf_wood';
+const BOOK_SPINES_CLOSEUP = 'lib_book_spines_closeup';
+const LIBRARY_BOOK_PAGES = 'lib_library_book_pages';
+const LIBRARY_READING_TABLE = 'lib_library_reading_table';
+const WOODEN_CRATE = 'lib_wooden_crate';
+const WOODEN_DESK = 'lib_wooden_desk';
+const WOODEN_FLOOR_PLANKS = 'lib_wooden_floor_planks';
+
+// === Металлические поверхности ===
+const METAL_HANDRAIL = 'lib_metal_handrail';
+const METAL_SHELVING_FRAME = 'lib_metal_shelving_frame';
+const METAL_STAIR_RAILING = 'lib_metal_stair_railing';
+const INDUSTRIAL_PIPE_CONDUIT = 'lib_industrial_pipe_conduit';
+
+// === Стекло, туман, ковёр ===
+const GLASS_SKYLIGHT = 'lib_glass_skylight';
+const FOG_MIST = 'lib_fog_mist';
+const LIBRARY_CARPET = 'lib_library_carpet';
+const LIBRARY_CARPET_PATTERN = 'lib_library_carpet_pattern';
 
 /** Тип зоны библиотеки, определяемый детерминированно по координатам чанка */
 type LibraryZone =
@@ -134,10 +159,10 @@ export function buildLibraryChunk(
   if (zone === 'entry' || (tier === 0 && cz === 0 && (cx === 0 || cx === -1))) {
     const isRight = cx === 0;
     const fx = isRight ? 4.2 : -4.2;
-    placeSolid(chunk, LIBRARY_CONCRETE, fx, -0.35, 2.75, 8.4, 0.70, 5.5, 'concrete');
-    buildRearWakeupDoorWall(chunk, LIBRARY_CONCRETE, isRight, 8.6);
-    placeSolid(chunk, LIBRARY_CONCRETE, isRight ? 7.8 : -7.8, 5.5, 2.6, 1.4, 12.0, 5.8, 'concrete');
-    placeSolid(chunk, LIBRARY_CONCRETE, fx, 8.4, 2.6, 8.4, 1.1, 2.2, 'concrete');
+    placeSolid(chunk, CONCRETE_BRUTALIST, fx, -0.35, 2.75, 8.4, 0.70, 5.5, 'concrete');
+    buildRearWakeupDoorWall(chunk, CONCRETE_BRUTALIST, isRight, 8.6);
+    placeSolid(chunk, CONCRETE_BRUTALIST, isRight ? 7.8 : -7.8, 5.5, 2.6, 1.4, 12.0, 5.8, 'concrete');
+    placeSolid(chunk, CONCRETE_BRUTALIST, fx, 8.4, 2.6, 8.4, 1.1, 2.2, 'concrete');
 
     if (isRight) {
       placeDecor(chunk, 'emissive_warm', 0.0, 7.8, 2.6, 3.2, 0.12, 0.24, { color: 0xe4b86a });
@@ -153,16 +178,16 @@ export function buildLibraryChunk(
   // ============================================================================
 
   // Бетонный пол платформы
-  placeSolid(chunk, LIBRARY_CONCRETE, midX, fy - 0.35, midZ, CHUNK_SIZE, 0.70, CHUNK_SIZE, 'concrete');
+  placeSolid(chunk, CONCRETE_BRUTALIST, midX, fy - 0.35, midZ, CHUNK_SIZE, 0.70, CHUNK_SIZE, 'concrete');
 
   // Бетонный потолок платформы
-  placeSolid(chunk, LIBRARY_CONCRETE, midX, fy + 6.0, midZ, CHUNK_SIZE, 0.60, CHUNK_SIZE, 'concrete');
+  placeSolid(chunk, CONCRETE_CEILING_PANEL, midX, fy + 6.0, midZ, CHUNK_SIZE, 0.60, CHUNK_SIZE, 'concrete');
 
   // Световые люки в потолке
   if (h0 > 0.55) {
     const skylightX = midX + (h0 - 0.55) * 8.0;
     const skylightZ = midZ + (h1 - 0.55) * 8.0;
-    placeSolid(chunk, LIBRARY_GLASS, skylightX, fy + 6.0, skylightZ, 2.4, 0.12, 2.4, 'concrete');
+    placeSolid(chunk, GLASS_SKYLIGHT, skylightX, fy + 6.0, skylightZ, 2.4, 0.12, 2.4, 'concrete');
     placeDecor(chunk, 'emissive_warm', skylightX, fy + 5.85, skylightZ, 2.0, 0.08, 2.0, { color: 0xf0e6d2 });
     chunk.lamps.push({
       x: skylightX,
@@ -187,7 +212,7 @@ export function buildLibraryChunk(
         const pxW = ox + pillarGrid * 0.5 + px * pillarGrid + (hash3i(px, pz, tier, worldSeed + 500011) - 0.5) * 1.0;
         const pzW = oz + pillarGrid * 0.5 + pz * pillarGrid + (hash3i(px, pz, tier, worldSeed + 500013) - 0.5) * 1.0;
         if (pxW > ox + 2.0 && pxW < ox + CHUNK_SIZE - 2.0 && pzW > oz + 2.0 && pzW < oz + CHUNK_SIZE - 2.0) {
-          placeSolid(chunk, LIBRARY_CONCRETE, pxW, fy + 2.0, pzW, 1.0, 4.0, 1.0, 'concrete');
+          placeSolid(chunk, CONCRETE_PILLAR, pxW, fy + 2.0, pzW, 1.0, 4.0, 1.0, 'concrete');
         }
       }
     }
@@ -196,8 +221,8 @@ export function buildLibraryChunk(
     if (h1 > 0.40) {
       const stairX = ox + (h1 > 0.7 ? CHUNK_SIZE - 3.0 : 3.0);
       const stairZ = oz + (h1 > 0.7 ? CHUNK_SIZE - 3.0 : 3.0);
-      buildStairFlight(chunk, LIBRARY_CONCRETE, stairX, stairZ, fy, 7.5, 4.0, 2.4, 'z', -1);
-      placeSolid(chunk, LIBRARY_CONCRETE, stairX, fy + 7.5 - 0.20, stairZ, 2.0, 0.40, 2.0, 'concrete');
+      buildStairFlight(chunk, CONCRETE_STAIR_TREAD, stairX, stairZ, fy, 7.5, 4.0, 2.4, 'z', -1);
+      placeSolid(chunk, CONCRETE_STAIR_TREAD, stairX, fy + 7.5 - 0.20, stairZ, 2.0, 0.40, 2.0, 'concrete');
       placeParkourHint(chunk, 'parkour_hint_library', stairX, fy + 3.5, stairZ, 3.0, 1.0, 'z');
     }
 
@@ -217,22 +242,22 @@ export function buildLibraryChunk(
       const sx = ox + 1.0 + i * shelfSpacing;
       const sz = oz + 1.0;
       if (sx < ox + CHUNK_SIZE - 1.0) {
-        placeSolid(chunk, LIBRARY_BOOKS, sx, fy + shelfHeight * 0.5, sz, shelfDepth, shelfHeight, 0.28, 'wood', { color: 0x5a4a3a });
+        placeSolid(chunk, BOOKSHELF_WOOD, sx, fy + shelfHeight * 0.5, sz, shelfDepth, shelfHeight, 0.28, 'wood', { color: 0x5a4a3a });
       }
       const sx2 = ox + CHUNK_SIZE - 1.0 - i * shelfSpacing;
       const sz2 = oz + CHUNK_SIZE - 1.0;
       if (sx2 > ox + 1.0) {
-        placeSolid(chunk, LIBRARY_BOOKS, sx2, fy + shelfHeight * 0.5, sz2, shelfDepth, shelfHeight, 0.28, 'wood', { color: 0x5a4a3a });
+        placeSolid(chunk, BOOKSHELF_WOOD, sx2, fy + shelfHeight * 0.5, sz2, shelfDepth, shelfHeight, 0.28, 'wood', { color: 0x5a4a3a });
       }
       const sz3 = oz + 1.0 + i * shelfSpacing;
       const sx3 = ox + 1.0;
       if (sz3 < oz + CHUNK_SIZE - 1.0) {
-        placeSolid(chunk, LIBRARY_BOOKS, sx3, fy + shelfHeight * 0.5, sz3, 0.28, shelfHeight, shelfDepth, 'wood', { color: 0x5a4a3a });
+        placeSolid(chunk, BOOKSHELF_WOOD, sx3, fy + shelfHeight * 0.5, sz3, 0.28, shelfHeight, shelfDepth, 'wood', { color: 0x5a4a3a });
       }
       const sz4 = oz + CHUNK_SIZE - 1.0 - i * shelfSpacing;
       const sx4 = ox + CHUNK_SIZE - 1.0;
       if (sz4 > oz + 1.0) {
-        placeSolid(chunk, LIBRARY_BOOKS, sx4, fy + shelfHeight * 0.5, sz4, 0.28, shelfHeight, shelfDepth, 'wood', { color: 0x5a4a3a });
+        placeSolid(chunk, BOOKSHELF_WOOD, sx4, fy + shelfHeight * 0.5, sz4, 0.28, shelfHeight, shelfDepth, 'wood', { color: 0x5a4a3a });
       }
     }
 
@@ -241,15 +266,15 @@ export function buildLibraryChunk(
       const tableX = midX + (h2 - 0.45) * 6.0;
       const tableZ = midZ + (hash3i(cx, cz, tier, worldSeed + 600017) - 0.5) * 6.0;
       if (tableX > ox + 2.0 && tableX < ox + CHUNK_SIZE - 2.0 && tableZ > oz + 2.0 && tableZ < oz + CHUNK_SIZE - 2.0) {
-        placeSolid(chunk, LIBRARY_WOOD, tableX, fy + 0.85, tableZ, 1.6, 0.30, 1.0, 'wood', { color: 0x6b4a2a });
-        placeSolid(chunk, LIBRARY_WOOD, tableX, fy + 0.85, tableZ - 0.45, 1.4, 0.08, 0.6, 'wood', { color: 0x5c3d22 });
+        placeSolid(chunk, LIBRARY_READING_TABLE, tableX, fy + 0.85, tableZ, 1.6, 0.30, 1.0, 'wood', { color: 0x6b4a2a });
+        placeSolid(chunk, LIBRARY_READING_TABLE, tableX, fy + 0.85, tableZ - 0.45, 1.4, 0.08, 0.6, 'wood', { color: 0x5c3d22 });
       }
     }
 
     if (h0 > 0.75 && h1 < 0.40) {
       const boxX = ox + 3.0;
       const boxZ = oz + 3.0;
-      placeSolid(chunk, LIBRARY_WOOD, boxX, fy + 0.55, boxZ, 1.0, 1.1, 0.8, 'wood', { color: 0x6b4a2a });
+      placeSolid(chunk, WOODEN_CRATE, boxX, fy + 0.55, boxZ, 1.0, 1.1, 0.8, 'wood', { color: 0x6b4a2a });
       placeDecor(chunk, 'prop_accent', boxX, fy + 0.55, boxZ, 0.9, 0.9, 0.7, { color: 0x5c3d22 });
     }
 
@@ -262,7 +287,7 @@ export function buildLibraryChunk(
   // ============================================================================
   if (zone === 'fog_pit') {
     // Маленькая бетонная площадка на краю провала
-    placeSolid(chunk, LIBRARY_CONCRETE, midX, fy - 0.35, midZ, CHUNK_SIZE * 0.6, 0.70, CHUNK_SIZE * 0.6, 'concrete');
+    placeSolid(chunk, CONCRETE_ABYSS_DARK, midX, fy - 0.35, midZ, CHUNK_SIZE * 0.6, 0.70, CHUNK_SIZE * 0.6, 'concrete');
 
     // Туманный провал — нет пола в центре, только бетон по краям
     if (h1 > 0.50) {
@@ -279,7 +304,7 @@ export function buildLibraryChunk(
     }
 
     // Бетонный потолок над провалом
-    placeSolid(chunk, LIBRARY_CONCRETE, midX, fy + 6.0, midZ, CHUNK_SIZE, 0.60, CHUNK_SIZE, 'concrete');
+    placeSolid(chunk, CONCRETE_ABYSS_DARK, midX, fy + 6.0, midZ, CHUNK_SIZE, 0.60, CHUNK_SIZE, 'concrete');
 
     addLibraryTeleportAnchor(chunk, 'fog_pit', midX, fy, midZ);
     return;
@@ -292,13 +317,13 @@ export function buildLibraryChunk(
     // Основная лестница
     const stairX = ox + CHUNK_SIZE * 0.5;
     const stairZ = oz + CHUNK_SIZE * 0.5;
-    buildStairFlight(chunk, LIBRARY_CONCRETE, stairX - 2.0, stairZ - 2.0, fy, 7.5, 4.0, 2.4, 'z', -1);
-    buildStairFlight(chunk, LIBRARY_CONCRETE, stairX + 2.0, stairZ + 2.0, fy + 7.5, 7.5, 4.0, 2.4, 'z', 1);
-    placeSolid(chunk, LIBRARY_CONCRETE, stairX, fy + 7.5 - 0.20, stairZ, 2.0, 0.40, 2.0, 'concrete');
+    buildStairFlight(chunk, CONCRETE_STAIR_TREAD, stairX - 2.0, stairZ - 2.0, fy, 7.5, 4.0, 2.4, 'z', -1);
+    buildStairFlight(chunk, CONCRETE_STAIR_TREAD, stairX + 2.0, stairZ + 2.0, fy + 7.5, 7.5, 4.0, 2.4, 'z', 1);
+    placeSolid(chunk, CONCRETE_STAIR_TREAD, stairX, fy + 7.5 - 0.20, stairZ, 2.0, 0.40, 2.0, 'concrete');
     placeParkourHint(chunk, 'parkour_hint_library', stairX, fy + 3.5, stairZ, 3.0, 1.0, 'z');
 
     // Площадка перед лестницей
-    placeSolid(chunk, LIBRARY_CONCRETE, midX, fy - 0.35, midZ, CHUNK_SIZE * 0.8, 0.70, CHUNK_SIZE * 0.8, 'concrete');
+    placeSolid(chunk, CONCRETE_BRUTALIST, midX, fy - 0.35, midZ, CHUNK_SIZE * 0.8, 0.70, CHUNK_SIZE * 0.8, 'concrete');
 
     addLibraryTeleportAnchor(chunk, 'stair_connect', midX, fy, midZ);
     return;
@@ -309,8 +334,8 @@ export function buildLibraryChunk(
   // ============================================================================
   const distFromSpawn = Math.abs(cx) + Math.abs(cz);
   if (distFromSpawn >= 8 && distFromSpawn <= 12 && h2 > 0.70) {
-    placeSolid(chunk, LIBRARY_CONCRETE, midX, fy + 2.0, oz + CHUNK_SIZE - 1.0, CHUNK_SIZE, 4.0, 0.6, 'concrete');
-    placeSolid(chunk, LIBRARY_CONCRETE, midX, fy + 3.0, oz + CHUNK_SIZE - 0.7, 4.0, 3.0, 0.6, 'concrete', { color: 0x8a8a82 });
+    placeSolid(chunk, CONCRETE_BRUTALIST, midX, fy + 2.0, oz + CHUNK_SIZE - 1.0, CHUNK_SIZE, 4.0, 0.6, 'concrete');
+    placeSolid(chunk, CONCRETE_BRUTALIST, midX, fy + 3.0, oz + CHUNK_SIZE - 0.7, 4.0, 3.0, 0.6, 'concrete', { color: 0x8a8a82 });
     chunk.lamps.push({
       x: midX,
       y: fy + 4.5,

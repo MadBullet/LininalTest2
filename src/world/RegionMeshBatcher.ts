@@ -76,6 +76,31 @@ export interface RegionSharedAssets {
   emissiveRedMat: THREE.MeshBasicMaterial;
   monolithSphereMat: THREE.MeshStandardMaterial;
   propAccentMat: THREE.MeshStandardMaterial;
+
+  // === Library zone-specific materials (from generated PNG textures) ===
+  libConcreteBrutalistMat: THREE.MeshStandardMaterial;
+  libConcreteCrackedMat: THREE.MeshStandardMaterial;
+  libConcreteFloorMat: THREE.MeshStandardMaterial;
+  libConcretePillarMat: THREE.MeshStandardMaterial;
+  libConcreteStairTreadMat: THREE.MeshStandardMaterial;
+  libConcreteCeilingPanelMat: THREE.MeshStandardMaterial;
+  libConcreteAbyssDarkMat: THREE.MeshStandardMaterial;
+  libBookshelfWoodMat: THREE.MeshStandardMaterial;
+  libBookSpinesCloseupMat: THREE.MeshStandardMaterial;
+  libLibraryBookPagesMat: THREE.MeshStandardMaterial;
+  libLibraryReadingTableMat: THREE.MeshStandardMaterial;
+  libWoodenCrateMat: THREE.MeshStandardMaterial;
+  libWoodenDeskMat: THREE.MeshStandardMaterial;
+  libWoodenFloorPlanksMat: THREE.MeshStandardMaterial;
+  libMetalHandrailMat: THREE.MeshStandardMaterial;
+  libMetalShelvingFrameMat: THREE.MeshStandardMaterial;
+  libMetalStairRailingMat: THREE.MeshStandardMaterial;
+  libIndustrialPipeConduitMat: THREE.MeshStandardMaterial;
+  libGlassSkylightMat: THREE.MeshStandardMaterial;
+  libFogMistMat: THREE.MeshStandardMaterial;
+  libLibraryCarpetMat: THREE.MeshStandardMaterial;
+  libLibraryCarpetPatternMat: THREE.MeshStandardMaterial;
+
   chalkMats: THREE.MeshBasicMaterial[];
   parkourHintAtriumMat: THREE.MeshBasicMaterial;
   parkourHintSluiceMat: THREE.MeshBasicMaterial;
@@ -598,6 +623,28 @@ export class RegionMeshBatcher {
       library_books: 0,
       library_glass: 0,
       library_teleport: 0,
+      lib_concrete_brutalist: 0,
+      lib_concrete_cracked: 0,
+      lib_concrete_floor: 0,
+      lib_concrete_pillar: 0,
+      lib_concrete_stair_tread: 0,
+      lib_concrete_ceiling_panel: 0,
+      lib_concrete_abyss_dark: 0,
+      lib_bookshelf_wood: 0,
+      lib_book_spines_closeup: 0,
+      lib_library_book_pages: 0,
+      lib_library_reading_table: 0,
+      lib_wooden_crate: 0,
+      lib_wooden_desk: 0,
+      lib_wooden_floor_planks: 0,
+      lib_metal_handrail: 0,
+      lib_metal_shelving_frame: 0,
+      lib_metal_stair_railing: 0,
+      lib_industrial_pipe_conduit: 0,
+      lib_glass_skylight: 0,
+      lib_fog_mist: 0,
+      lib_library_carpet: 0,
+      lib_library_carpet_pattern: 0,
     };
     let waterSurfaceCount = 0;
     let waterfallCount = 0;
@@ -873,6 +920,28 @@ export class RegionMeshBatcher {
       library_books: makeMesh(this.assets.unitBox, this.assets.folioMat, landmarkCounts.library_books, true, true),
       library_glass: makeMesh(this.assets.unitBox, this.assets.glassCyanMat, landmarkCounts.library_glass, false, false),
       library_teleport: makeMesh(this.assets.unitBox, this.assets.propAccentMat, landmarkCounts.library_teleport, false, false),
+      lib_concrete_brutalist: makeMesh(this.assets.unitBox, this.assets.libConcreteBrutalistMat, landmarkCounts.lib_concrete_brutalist, true, true),
+      lib_concrete_cracked: makeMesh(this.assets.unitBox, this.assets.libConcreteCrackedMat, landmarkCounts.lib_concrete_cracked, true, true),
+      lib_concrete_floor: makeMesh(this.assets.unitBox, this.assets.libConcreteFloorMat, landmarkCounts.lib_concrete_floor, true, true),
+      lib_concrete_pillar: makeMesh(this.assets.unitBox, this.assets.libConcretePillarMat, landmarkCounts.lib_concrete_pillar, true, true),
+      lib_concrete_stair_tread: makeMesh(this.assets.unitBox, this.assets.libConcreteStairTreadMat, landmarkCounts.lib_concrete_stair_tread, true, true),
+      lib_concrete_ceiling_panel: makeMesh(this.assets.unitBox, this.assets.libConcreteCeilingPanelMat, landmarkCounts.lib_concrete_ceiling_panel, true, true),
+      lib_concrete_abyss_dark: makeMesh(this.assets.unitBox, this.assets.libConcreteAbyssDarkMat, landmarkCounts.lib_concrete_abyss_dark, true, true),
+      lib_bookshelf_wood: makeMesh(this.assets.unitBox, this.assets.libBookshelfWoodMat, landmarkCounts.lib_bookshelf_wood, true, true),
+      lib_book_spines_closeup: makeMesh(this.assets.unitBox, this.assets.libBookSpinesCloseupMat, landmarkCounts.lib_book_spines_closeup, true, true),
+      lib_library_book_pages: makeMesh(this.assets.unitBox, this.assets.libLibraryBookPagesMat, landmarkCounts.lib_library_book_pages, false, true),
+      lib_library_reading_table: makeMesh(this.assets.unitBox, this.assets.libLibraryReadingTableMat, landmarkCounts.lib_library_reading_table, true, true),
+      lib_wooden_crate: makeMesh(this.assets.unitBox, this.assets.libWoodenCrateMat, landmarkCounts.lib_wooden_crate, true, true),
+      lib_wooden_desk: makeMesh(this.assets.unitBox, this.assets.libWoodenDeskMat, landmarkCounts.lib_wooden_desk, true, true),
+      lib_wooden_floor_planks: makeMesh(this.assets.unitBox, this.assets.libWoodenFloorPlanksMat, landmarkCounts.lib_wooden_floor_planks, true, true),
+      lib_metal_handrail: makeMesh(this.assets.unitBox, this.assets.libMetalHandrailMat, landmarkCounts.lib_metal_handrail, false, true),
+      lib_metal_shelving_frame: makeMesh(this.assets.unitBox, this.assets.libMetalShelvingFrameMat, landmarkCounts.lib_metal_shelving_frame, false, true),
+      lib_metal_stair_railing: makeMesh(this.assets.unitBox, this.assets.libMetalStairRailingMat, landmarkCounts.lib_metal_stair_railing, false, true),
+      lib_industrial_pipe_conduit: makeMesh(this.assets.unitBox, this.assets.libIndustrialPipeConduitMat, landmarkCounts.lib_industrial_pipe_conduit, false, true),
+      lib_glass_skylight: makeMesh(this.assets.unitBox, this.assets.libGlassSkylightMat, landmarkCounts.lib_glass_skylight, false, false),
+      lib_fog_mist: makeMesh(this.assets.unitBox, this.assets.libFogMistMat, landmarkCounts.lib_fog_mist, false, false),
+      lib_library_carpet: makeMesh(this.assets.unitBox, this.assets.libLibraryCarpetMat, landmarkCounts.lib_library_carpet, true, true),
+      lib_library_carpet_pattern: makeMesh(this.assets.unitBox, this.assets.libLibraryCarpetPatternMat, landmarkCounts.lib_library_carpet_pattern, true, true),
     };
     const waterSurfaceInst = makeMesh(this.assets.waterPlaneGeo, this.assets.waterSurfaceMat, waterSurfaceCount, false, false);
     const waterfallInst = makeMesh(this.assets.streamGeo, this.assets.waterfallMat, waterfallCount, false, false);
@@ -932,6 +1001,28 @@ export class RegionMeshBatcher {
       library_books: 0,
       library_glass: 0,
       library_teleport: 0,
+      lib_concrete_brutalist: 0,
+      lib_concrete_cracked: 0,
+      lib_concrete_floor: 0,
+      lib_concrete_pillar: 0,
+      lib_concrete_stair_tread: 0,
+      lib_concrete_ceiling_panel: 0,
+      lib_concrete_abyss_dark: 0,
+      lib_bookshelf_wood: 0,
+      lib_book_spines_closeup: 0,
+      lib_library_book_pages: 0,
+      lib_library_reading_table: 0,
+      lib_wooden_crate: 0,
+      lib_wooden_desk: 0,
+      lib_wooden_floor_planks: 0,
+      lib_metal_handrail: 0,
+      lib_metal_shelving_frame: 0,
+      lib_metal_stair_railing: 0,
+      lib_industrial_pipe_conduit: 0,
+      lib_glass_skylight: 0,
+      lib_fog_mist: 0,
+      lib_library_carpet: 0,
+      lib_library_carpet_pattern: 0,
     };
     let waterSurfIdx = 0;
     let waterfallIdx = 0;

@@ -10,6 +10,7 @@ import {
   createLibraryTexturesAsync,
   type TextureLoadProgress,
 } from './graphics/ProceduralTextures';
+import { loadLibraryMaterials, type LibraryMaterialSet } from './world/LibraryMaterials';
 import { PlayerController } from './player/PlayerController';
 import { PresenceSystem } from './world/PresenceSystem';
 import { nearbySpatialFields, spatialFieldEffect, SpatialFieldWarnings } from './world/SpatialAnomalyField';
@@ -312,9 +313,19 @@ class LiminalLibraryGame {
       textures = createLibraryTextures(maxAniso);
     }
 
+    // Загружаем сгенерированные PNG текстуры библиотеки (512×512, seamless)
+    let libMaterials: LibraryMaterialSet | null = null;
+    try {
+      libMaterials = await loadLibraryMaterials(window.location.origin);
+    } catch {
+      // Текстуры не загружены — используется процедурный фолбэк
+    }
+
     // Variant B: any of the 4 gigastructure layers can become the starting realm on a fresh launch!
     const initialSeed = Math.floor(Math.random() * 899999) + 1000;
-    this.world = new WorldGenerator(this.scene, textures, initialSeed === 1337 ? 1338 : initialSeed);
+    this.world = new WorldGenerator(this.scene, textures, initialSeed === 1337 ? 1338 : initialSeed, {
+      libMaterials: libMaterials ?? undefined,
+    });
     this.presence = new PresenceSystem(this.scene, this.world, this.audio);
     this.atmosphere = new AtmosphereAndPost(this.renderer, this.scene, this.camera, textures);
     this.atmosphere.setWorldTheme(this.world.getWorldTheme(), this.world.getStairwellVariant());
