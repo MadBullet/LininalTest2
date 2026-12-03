@@ -366,6 +366,15 @@ export type BiomeSubzoneKind =
   | 'stairwell_secret_mailbox_shrine'
   | 'stairwell_secret_payphone_altar';
 
+/** Deterministic world coordinates for each Library subzone (used by F4 teleport menu). */
+export const LIBRARY_SUBZONE_COORDS: Record<Extract<BiomeSubzoneKind, `library_${string}`>, { x: number; y: number; z: number }> = {
+  library_entry: { x: 0, y: 0, z: 2.35 },
+  library_platforms: { x: 64, y: 7.5, z: 64 },
+  library_shelves: { x: -64, y: 0, z: 64 },
+  library_fog_pit: { x: 64, y: 0, z: -64 },
+  library_stair_connect: { x: -64, y: 15, z: -64 },
+};
+
 export const BIOME_SUBZONE_NAMES_RU: Record<BiomeSubzoneKind, string> = {
   library_entry: 'Входная галерея библиотеки',
   library_platforms: 'Бетонные платформы',

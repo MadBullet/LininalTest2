@@ -26,6 +26,7 @@ import {
   getEffectiveWorldThemePalette,
   getWorldThemePalette,
   isValidWorldTheme,
+  LIBRARY_SUBZONE_COORDS,
   pickStairwellVariantForSeed,
   pickThemeForSeed,
   type StairwellVariant,
@@ -1398,6 +1399,21 @@ class LiminalLibraryGame {
       } else if (statusEl) {
         statusEl.textContent = 'Поблизости нет ориентиров — выберите один из новых слоёв выше.';
       }
+    });
+
+    modal.querySelectorAll<HTMLButtonElement>('[data-f4-lib-zone]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!this.archiveReady) return;
+        const zone = btn.dataset.f4LibZone as keyof typeof LIBRARY_SUBZONE_COORDS | undefined;
+        if (!zone || !(zone in LIBRARY_SUBZONE_COORDS)) return;
+        const coords = LIBRARY_SUBZONE_COORDS[zone];
+        this.player.teleportTo(new THREE.Vector3(coords.x, coords.y, coords.z), 0, 0);
+        this.world.updateAroundPlayer(coords.x, coords.y, coords.z, true, 0, 0, 0);
+        const nameEl = document.getElementById('f4-current-theme');
+        if (statusEl) statusEl.textContent = `Телепортация в зону библиотеки: ${zone}`;
+        this.showBannerText(`ЗОНА: ${zone.toUpperCase()}`);
+        this.setF4DebugMenuOpen(false);
+      });
     });
 
   }

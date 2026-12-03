@@ -597,6 +597,7 @@ export class RegionMeshBatcher {
       library_wood: 0,
       library_books: 0,
       library_glass: 0,
+      library_teleport: 0,
     };
     let waterSurfaceCount = 0;
     let waterfallCount = 0;
@@ -871,6 +872,7 @@ export class RegionMeshBatcher {
       library_wood: makeMesh(this.assets.unitBox, this.assets.topWoodMat, landmarkCounts.library_wood, true, true),
       library_books: makeMesh(this.assets.unitBox, this.assets.folioMat, landmarkCounts.library_books, true, true),
       library_glass: makeMesh(this.assets.unitBox, this.assets.glassCyanMat, landmarkCounts.library_glass, false, false),
+      library_teleport: makeMesh(this.assets.unitBox, this.assets.propAccentMat, landmarkCounts.library_teleport, false, false),
     };
     const waterSurfaceInst = makeMesh(this.assets.waterPlaneGeo, this.assets.waterSurfaceMat, waterSurfaceCount, false, false);
     const waterfallInst = makeMesh(this.assets.streamGeo, this.assets.waterfallMat, waterfallCount, false, false);
@@ -929,6 +931,7 @@ export class RegionMeshBatcher {
       library_wood: 0,
       library_books: 0,
       library_glass: 0,
+      library_teleport: 0,
     };
     let waterSurfIdx = 0;
     let waterfallIdx = 0;

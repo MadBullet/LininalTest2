@@ -48,7 +48,8 @@ export type LandmarkPartKind =
   | 'library_concrete'
   | 'library_wood'
   | 'library_books'
-  | 'library_glass';
+  | 'library_glass'
+  | 'library_teleport';
 
 export interface LandmarkPart {
   kind: LandmarkPartKind;
@@ -184,7 +185,9 @@ export interface LandmarkAnchor {
     | 'secret_stairwell_inverted'
     | 'secret_stairwell_phantom_hoist'
     | 'secret_stairwell_mailbox_shrine'
-    | 'secret_stairwell_payphone_altar';
+    | 'secret_stairwell_payphone_altar'
+    // Library teleport anchors
+    | 'library_teleport';
   labelRu: string;
 }
 
