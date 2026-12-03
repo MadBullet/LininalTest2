@@ -177,7 +177,7 @@ export class AudioEngine {
     }
   }
 
-  private activeWorldTheme: WorldBiomeTheme = 'archive';
+  private activeWorldTheme: WorldBiomeTheme = 'library';
   private wakeupRoomAudio = false;
 
   private isAmbientCategory(catId: SoundCategoryId): boolean {

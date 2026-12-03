@@ -121,7 +121,7 @@ export function placeDecor(
 /** Places a subtle high-res faded parkour hint decal flush against a wall face or springboard block. */
 export function placeParkourHint(
   chunk: ChunkData,
-  hintKind: 'parkour_hint_atrium' | 'parkour_hint_sluice' | 'parkour_hint_stairwell' | 'parkour_hint_archive',
+  hintKind: 'parkour_hint_atrium' | 'parkour_hint_sluice' | 'parkour_hint_stairwell' | 'parkour_hint_archive' | 'parkour_hint_library',
   x: number,
   y: number,
   z: number,
@@ -434,7 +434,7 @@ export function registerPortalDoor37(
     labelRu = 'Дверь №37';
   } else if (hashVal > 0.68 && Math.abs(cx) + Math.abs(cz) >= 2) {
     kind = 'biome_transition';
-    const others: WorldBiomeTheme[] = ['archive', 'atrium', 'sluice'];
+    const others: WorldBiomeTheme[] = ['library', 'atrium', 'sluice'];
     targetTheme = others[Math.abs(cx * 3 + cz * 5 + tier) % others.length];
     labelRu = 'Дверь №37 (чужой сквозняк)';
   }

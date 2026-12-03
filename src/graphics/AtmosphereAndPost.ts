@@ -65,7 +65,7 @@ export class AtmosphereAndPost {
   private dirMain: THREE.DirectionalLight;
   private ceilingBounce: THREE.DirectionalLight;
   private zenithLight: THREE.DirectionalLight;
-  private worldTheme: WorldBiomeTheme = 'archive';
+  private worldTheme: WorldBiomeTheme = 'library';
   private stairwellVariant: StairwellVariant = 'ruined_overgrown';
   private targetSkyTop = new THREE.Color('#0c141d');
   private targetHorizon = new THREE.Color('#182532');
@@ -568,7 +568,7 @@ export class AtmosphereAndPost {
     const db = THREE.MathUtils.clamp(desolationBlend, 0, 1);
     const pal = getEffectiveWorldThemePalette(this.worldTheme, this.stairwellVariant);
     const blendAlpha = Math.min(1, dt * 2.6);
-    if (this.worldTheme === 'archive') {
+    if (this.worldTheme === 'library') {
       this.targetSkyTop.lerpColors(this.archiveTop, this.desolTop, db);
       this.targetHorizon.lerpColors(this.archiveHoriz, this.desolHoriz, db);
       this.targetAbyss.lerpColors(this.archiveAbyss, this.desolAbyss, db);

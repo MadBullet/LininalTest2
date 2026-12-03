@@ -283,9 +283,9 @@ function appendArchitectureCell(
   const wx = gx * GRID_PITCH;
   const wz = gz * GRID_PITCH;
   const base = tier * TIER_STRIDE;
-  const theme: WorldBiomeTheme = params.worldTheme ?? 'archive';
+  const theme: WorldBiomeTheme = params.worldTheme ?? 'library';
   const desol = computeDesolationFactorAtWorldPos(wx, base, wz, params);
-  const concrete = theme !== 'archive' || desol > 0.55;
+  const concrete = theme !== 'library' || desol > 0.55;
   const key = `${tier}:${gx}:${gz}`;
   const half = GRID_PITCH / 2;
   const plaqueVariantCount = Math.max(1, params.plaqueVariantCount);
@@ -1178,28 +1178,18 @@ export function buildChunkData(
 
   const startGX = cx * CHUNK_CELLS;
   const startGZ = cz * CHUNK_CELLS;
-  const theme: WorldBiomeTheme = params.worldTheme ?? 'archive';
+  const theme: WorldBiomeTheme = params.worldTheme ?? 'library';
 
-  // === LOD 0 и LOD 1: всегда строим коллайдеры + полки (физика должна быть готова мгновенно) ===
-  if (theme !== 'archive') {
-    buildDedicatedBiomeChunk(
-      chunk,
-      theme,
-      cx,
-      cz,
-      tier,
-      params.worldSeed,
-      params.stairwellVariant ?? 'ruined_overgrown'
-    );
-  } else {
-    for (let lx = 0; lx < CHUNK_CELLS; lx++) {
-      for (let lz = 0; lz < CHUNK_CELLS; lz++) {
-        const gx = startGX + lx;
-        const gz = startGZ + lz;
-        appendArchitectureCell(chunk, gx, gz, tier, params);
-      }
-    }
-  }
+  // === LOD 0 и LOD 1: всегда строим коллайдеры + библиотечную архитектуру (физика должна быть готова мгновенно) ===
+  buildDedicatedBiomeChunk(
+    chunk,
+    theme,
+    cx,
+    cz,
+    tier,
+    params.worldSeed,
+    params.stairwellVariant ?? 'ruined_overgrown'
+  );
 
   // Intro plaque только для стартового чанка (LOD 1, так как это декорация)
   if (cx === 0 && cz === 0 && tier === 0 && !params.isAlternateAbyssRealm && lod >= 1) {

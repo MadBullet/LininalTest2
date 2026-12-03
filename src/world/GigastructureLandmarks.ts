@@ -42,7 +42,13 @@ export type LandmarkPartKind =
   | 'parkour_hint_atrium'
   | 'parkour_hint_sluice'
   | 'parkour_hint_stairwell'
-  | 'parkour_hint_archive';
+  | 'parkour_hint_archive'
+  | 'parkour_hint_library'
+  // Library biome materials
+  | 'library_concrete'
+  | 'library_wood'
+  | 'library_books'
+  | 'library_glass';
 
 export interface LandmarkPart {
   kind: LandmarkPartKind;

@@ -521,7 +521,7 @@ export function buildAtriumChunk(
         y: base + 5.6 + 1.1,
         z: midZ + 3.45,
         radius: 1.15,
-        targetTheme: 'archive',
+        targetTheme: 'library',
         style: 'archive_arch',
         labelRu: 'Скрытая бетонная ниша',
       });

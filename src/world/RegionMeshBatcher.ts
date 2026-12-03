@@ -592,6 +592,11 @@ export class RegionMeshBatcher {
       parkour_hint_sluice: 0,
       parkour_hint_stairwell: 0,
       parkour_hint_archive: 0,
+      parkour_hint_library: 0,
+      library_concrete: 0,
+      library_wood: 0,
+      library_books: 0,
+      library_glass: 0,
     };
     let waterSurfaceCount = 0;
     let waterfallCount = 0;
@@ -861,6 +866,11 @@ export class RegionMeshBatcher {
       parkour_hint_sluice: makeMesh(this.assets.unitBox, this.assets.parkourHintSluiceMat, landmarkCounts.parkour_hint_sluice, false, false),
       parkour_hint_stairwell: makeMesh(this.assets.unitBox, this.assets.parkourHintStairwellMat, landmarkCounts.parkour_hint_stairwell, false, false),
       parkour_hint_archive: makeMesh(this.assets.unitBox, this.assets.parkourHintArchiveMat, landmarkCounts.parkour_hint_archive, false, false),
+      parkour_hint_library: makeMesh(this.assets.unitBox, this.assets.parkourHintArchiveMat, landmarkCounts.parkour_hint_library, false, false),
+      library_concrete: makeMesh(this.assets.unitBox, this.assets.concreteTopMat, landmarkCounts.library_concrete, true, true),
+      library_wood: makeMesh(this.assets.unitBox, this.assets.topWoodMat, landmarkCounts.library_wood, true, true),
+      library_books: makeMesh(this.assets.unitBox, this.assets.folioMat, landmarkCounts.library_books, true, true),
+      library_glass: makeMesh(this.assets.unitBox, this.assets.glassCyanMat, landmarkCounts.library_glass, false, false),
     };
     const waterSurfaceInst = makeMesh(this.assets.waterPlaneGeo, this.assets.waterSurfaceMat, waterSurfaceCount, false, false);
     const waterfallInst = makeMesh(this.assets.streamGeo, this.assets.waterfallMat, waterfallCount, false, false);
@@ -914,6 +924,11 @@ export class RegionMeshBatcher {
       parkour_hint_sluice: 0,
       parkour_hint_stairwell: 0,
       parkour_hint_archive: 0,
+      parkour_hint_library: 0,
+      library_concrete: 0,
+      library_wood: 0,
+      library_books: 0,
+      library_glass: 0,
     };
     let waterSurfIdx = 0;
     let waterfallIdx = 0;

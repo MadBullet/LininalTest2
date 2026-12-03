@@ -140,7 +140,7 @@ export class WorldGenerator {
   private scene: THREE.Scene;
   private textures: LibraryTextureSet;
   private worldSeed = 1337;
-  private worldTheme: WorldBiomeTheme = 'archive';
+  private worldTheme: WorldBiomeTheme = 'library';
   private stairwellVariant: StairwellVariant = 'ruined_overgrown';
   private sectorOffsetX = 0;
   private sectorOffsetZ = 0;
@@ -158,8 +158,8 @@ export class WorldGenerator {
   private externalRoomVisibility = new Map<THREE.Object3D, boolean>();
   private attachedDynamicColliders: AABBCollider[] = [];
   private wakeupRoomAttached = false;
-  private archiveClosedDoorMesh: THREE.Mesh | null = null;
-  private archiveClosedDoorCollider: AABBCollider | null = null;
+  private libraryClosedDoorMesh: THREE.Mesh | null = null;
+  private libraryClosedDoorCollider: AABBCollider | null = null;
   private trialStage: EyeTrialStage | null = null;
   private worldObjects: THREE.Object3D[] = [];
   private trialVisibility = new Map<THREE.Object3D, boolean>();
@@ -215,7 +215,7 @@ export class WorldGenerator {
     sectorOffsetZ: 0,
     isAlternateAbyssRealm: false,
     plaqueVariantCount: 1,
-    worldTheme: 'archive',
+    worldTheme: 'library',
     stairwellVariant: 'ruined_overgrown',
   };
   private readonly nearestLampSlots: Array<{ lp: LampInstance | null; idx: number; d2: number }> = [];
@@ -399,7 +399,7 @@ export class WorldGenerator {
   }
 
   /**
-   * Returns clean, biome-native subzone display info so non-archive realms NEVER show archive names.
+   * Returns clean, biome-native subzone display info so non-library realms NEVER show library names.
    */
   public getSubzoneDisplayAtWorldPos(
     wx: number,
@@ -407,12 +407,12 @@ export class WorldGenerator {
     wz: number
   ): { biomeTitleRu: string; subzoneRu: string; subzoneKey: string } {
     const pal = getEffectiveWorldThemePalette(this.worldTheme, this.stairwellVariant);
-    if (this.worldTheme === 'archive') {
+    if (this.worldTheme === 'library') {
       const sec = this.getSectorAtWorldPos(wx, wz, wy);
       return {
         biomeTitleRu: pal.titleRu,
         subzoneRu: SECTOR_NAMES_RU[sec],
-        subzoneKey: `archive:${sec}`,
+        subzoneKey: `library:${sec}`,
       };
     }
     const sub = getBiomeSubzoneAtWorldPos(this.worldTheme, wx, wy, wz, this.worldSeed);
@@ -455,8 +455,8 @@ export class WorldGenerator {
   public setAttachedDynamicColliders(colliders: AABBCollider[], wakeupAttached = false): void {
     this.attachedDynamicColliders = colliders;
     this.wakeupRoomAttached = wakeupAttached;
-    if (this.archiveClosedDoorMesh) {
-      this.archiveClosedDoorMesh.visible = !wakeupAttached;
+    if (this.libraryClosedDoorMesh) {
+      this.libraryClosedDoorMesh.visible = !wakeupAttached;
     }
   }
 
@@ -507,7 +507,7 @@ export class WorldGenerator {
         obj.visible = vis;
       }
       this.externalRoomVisibility.clear();
-      this.entranceGroup.visible = this.worldTheme === 'archive' && !this.isAlternateAbyssRealm;
+      this.entranceGroup.visible = this.worldTheme === 'library' && !this.isAlternateAbyssRealm;
     }
   }
 
@@ -811,7 +811,7 @@ export class WorldGenerator {
     this.worldTheme = forcedTheme ?? pickThemeForSeed(newSeed);
     this.stairwellVariant = forcedStairwellVariant ?? pickStairwellVariantForSeed(newSeed);
     this.applyThemeVisualPalette();
-    const showArchiveBalcony = this.worldTheme === 'archive' && !alternateAbyssRealm && !this.externalRoomActive;
+    const showLibraryBalcony = this.worldTheme === 'library' && !alternateAbyssRealm && !this.externalRoomActive;
     if (alternateAbyssRealm) {
       this.sectorOffsetX = 460;
       this.sectorOffsetZ = -620;
@@ -819,11 +819,11 @@ export class WorldGenerator {
     } else if (newSeed === 1337) {
       this.sectorOffsetX = 0;
       this.sectorOffsetZ = 0;
-      this.entranceGroup.visible = showArchiveBalcony;
+      this.entranceGroup.visible = showLibraryBalcony;
     } else {
       this.sectorOffsetX = Math.floor((hash2i(newSeed, 101, newSeed) - 0.5) * 4000);
       this.sectorOffsetZ = Math.floor((hash2i(newSeed, 211, newSeed) - 0.5) * 4000);
-      this.entranceGroup.visible = showArchiveBalcony;
+      this.entranceGroup.visible = showLibraryBalcony;
     }
 
     this.clearTippedShelves();
@@ -1030,7 +1030,7 @@ export class WorldGenerator {
     });
     this.applyAtmosphericFogShader(woodTrimMat);
 
-    // Split wooden archive entrance portal framing a REAL pass-through doorway at z = 5.20
+    // Split concrete library entrance portal framing a REAL pass-through doorway at z = 5.20
     // so SovietWakeupRoom attaches flush directly behind it!
     const jambW = 1.08;
     const jambX = WAKEUP_DOOR_HALF_W + jambW * 0.5;
@@ -1052,13 +1052,13 @@ export class WorldGenerator {
     this.applyAtmosphericFogShader(doorPanelMat);
 
     // Static closed door filler shown ONLY when SovietWakeupRoom is not attached (e.g. co-op/tests)
-    this.archiveClosedDoorMesh = new THREE.Mesh(
+    this.libraryClosedDoorMesh = new THREE.Mesh(
       new THREE.BoxGeometry(WAKEUP_DOOR_HALF_W * 2, WAKEUP_DOOR_H, 0.16),
       doorPanelMat
     );
-    this.archiveClosedDoorMesh.position.set(0, WAKEUP_DOOR_H * 0.5, WAKEUP_DOOR_PLANE_Z + 0.18);
-    this.archiveClosedDoorMesh.visible = !this.wakeupRoomAttached;
-    this.entranceGroup.add(this.archiveClosedDoorMesh);
+    this.libraryClosedDoorMesh.position.set(0, WAKEUP_DOOR_H * 0.5, WAKEUP_DOOR_PLANE_Z + 0.18);
+    this.libraryClosedDoorMesh.visible = !this.wakeupRoomAttached;
+    this.entranceGroup.add(this.libraryClosedDoorMesh);
 
     const entranceSconce = new THREE.PointLight('#ddb27d', 2.1, 18.0, 1.75);
     entranceSconce.position.set(0, 4.2, 4.2);
@@ -1094,7 +1094,7 @@ export class WorldGenerator {
         surface: 'wood',
       }
     );
-    this.archiveClosedDoorCollider = {
+    this.libraryClosedDoorCollider = {
       minX: -WAKEUP_DOOR_HALF_W,
       maxX: WAKEUP_DOOR_HALF_W,
       minZ: WAKEUP_DOOR_PLANE_Z,
@@ -2152,7 +2152,7 @@ export class WorldGenerator {
     const centerTier = getTierIndexAtY(playerY);
     this.entranceGroup.visible =
       !this.externalRoomActive &&
-      this.worldTheme === 'archive' &&
+      this.worldTheme === 'library' &&
       !this.isAlternateAbyssRealm &&
       Math.abs(centerTier) <= 1;
 
@@ -3038,7 +3038,7 @@ export class WorldGenerator {
           c.maxX < pos.x - 14 || c.minX > pos.x + 14 || c.maxZ < pos.z - 14 || c.minZ > pos.z + 14) return;
       boxes.push({ minX: c.minX, maxX: c.maxX, minY: c.minY, maxY: c.topY, minZ: c.minZ, maxZ: c.maxZ });
     };
-    if (this.worldTheme === 'archive' && !this.isAlternateAbyssRealm) this.entranceColliders.forEach(addCollider);
+    if (this.worldTheme === 'library' && !this.isAlternateAbyssRealm) this.entranceColliders.forEach(addCollider);
     // Simulate terrain at the shelf, not the host's camera. Distant cooperative
     // players may disturb a shelf in a chunk the host has not rendered.
     const span = CHUNK_CELLS * GRID_PITCH;
@@ -3144,7 +3144,7 @@ export class WorldGenerator {
     out.length = 0;
     const filterY = minY > -Infinity || maxY < Infinity;
 
-    if (this.worldTheme === 'archive' && !this.isAlternateAbyssRealm) {
+    if (this.worldTheme === 'library' && !this.isAlternateAbyssRealm) {
       for (let i = 0; i < this.entranceColliders.length; i++) {
         const c = this.entranceColliders[i];
         if (filterY && (c.topY < minY || c.minY > maxY)) continue;
@@ -3157,8 +3157,8 @@ export class WorldGenerator {
           out.push(c);
         }
       }
-      if (!this.wakeupRoomAttached && this.archiveClosedDoorCollider) {
-        const c = this.archiveClosedDoorCollider;
+      if (!this.wakeupRoomAttached && this.libraryClosedDoorCollider) {
+        const c = this.libraryClosedDoorCollider;
         if (
           (!filterY || (c.topY >= minY && c.minY <= maxY)) &&
           x + radius + 0.5 >= c.minX &&

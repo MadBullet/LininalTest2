@@ -1,7 +1,7 @@
-export type WorldBiomeTheme = 'archive' | 'atrium' | 'sluice' | 'stairwell';
+export type WorldBiomeTheme = 'library' | 'atrium' | 'sluice' | 'stairwell';
 
 export const WORLD_BIOME_THEMES: readonly WorldBiomeTheme[] = [
-  'archive',
+  'library',
   'atrium',
   'sluice',
   'stairwell',
@@ -45,32 +45,32 @@ export interface WorldThemePalette {
 }
 
 export const WORLD_THEME_PALETTES: Record<WorldBiomeTheme, WorldThemePalette> = {
-  archive: {
-    id: 'archive',
-    titleRu: 'ЛИМИНАЛЬНЫЙ АРХИВ',
-    subtitleRu: 'Бесконечные деревянные каталоги, бездна и вкрапления бетонного опустения',
-    shortLabelRu: 'Архив (классика)',
-    fogNearHex: '#091116',
-    fogHorizonHex: '#0f1b22',
-    fogAbyssHex: '#030609',
-    skyTopHex: '#070d12',
-    fogDensity: 0.0175,
-    hemiSkyHex: '#4f6470',
-    hemiGroundHex: '#3d342c',
-    hemiIntensity: 0.16,
-    zenithHex: '#c0ae90',
-    zenithIntensity: 0.0,
-    lampColor: '#e8b878',
-    lampIntensityScale: 1.0,
-    exposure: 0.92,
-    bloomStrength: 0.18,
-    waterShallow: [0.05, 0.12, 0.14],
-    waterDeep: [0.012, 0.032, 0.040],
-    waterFoam: [0.22, 0.28, 0.30],
-    underwaterTint: [0.07, 0.19, 0.22],
-    architectureTint: '#a68767',
-    trimTint: '#7c5e41',
-    concreteBase: false,
+  library: {
+    id: 'library',
+    titleRu: 'ЛИМИНАЛЬНАЯ БИБЛИОТЕКА',
+    subtitleRu: 'Бетонные платформы, полки с книгами и провалы в тумане между этажами',
+    shortLabelRu: 'Библиотека',
+    fogNearHex: '#1a1a18',
+    fogHorizonHex: '#2a2a26',
+    fogAbyssHex: '#0e0e0c',
+    skyTopHex: '#141412',
+    fogDensity: 0.022,
+    hemiSkyHex: '#8a8a82',
+    hemiGroundHex: '#5a5a54',
+    hemiIntensity: 0.45,
+    zenithHex: '#d4d0c0',
+    zenithIntensity: 0.35,
+    lampColor: '#e8c890',
+    lampIntensityScale: 1.1,
+    exposure: 0.95,
+    bloomStrength: 0.12,
+    waterShallow: [0.05, 0.05, 0.06],
+    waterDeep: [0.02, 0.02, 0.025],
+    waterFoam: [0.18, 0.18, 0.20],
+    underwaterTint: [0.06, 0.06, 0.08],
+    architectureTint: '#8a8a82',
+    trimTint: '#6a6a62',
+    concreteBase: true,
   },
   atrium: {
     id: 'atrium',
@@ -156,7 +156,7 @@ export const WORLD_THEME_PALETTES: Record<WorldBiomeTheme, WorldThemePalette> = 
 };
 
 export function isValidWorldTheme(value: unknown): value is WorldBiomeTheme {
-  return value === 'archive' || value === 'atrium' || value === 'sluice' || value === 'stairwell';
+  return value === 'library' || value === 'atrium' || value === 'sluice' || value === 'stairwell';
 }
 
 // =============================================================================
@@ -318,10 +318,16 @@ export function getEffectiveWorldThemePalette(
 }
 
 // =============================================================================
-// Per-Biome Subzone Names (so non-archive biomes never display "УЗКИЕ КАТАЛОГИ"!)
+// Per-Biome Subzone Names (so non-library biomes never display "БИБЛИОТЕКА"!)
 // =============================================================================
 export type BiomeSubzoneKind =
-  // Atrium subzones (incl. 4 rare unique hard-to-reach secrets)
+  // Library subzones
+  | 'library_entry'
+  | 'library_platforms'
+  | 'library_shelves'
+  | 'library_fog_pit'
+  | 'library_stair_connect'
+  // Atrium subzones (disabled from generation but kept for type safety)
   | 'atrium_entry'
   | 'atrium_pools'
   | 'atrium_skybridges'
@@ -335,7 +341,7 @@ export type BiomeSubzoneKind =
   | 'atrium_secret_conservatory'
   | 'atrium_secret_acoustic'
   | 'atrium_secret_sky_booth'
-  // Sluice subzones (incl. 4 rare unique hard-to-reach secrets)
+  // Sluice subzones (disabled from generation but kept for type safety)
   | 'sluice_entry'
   | 'sluice_canyon'
   | 'sluice_pumping_hall'
@@ -349,7 +355,7 @@ export type BiomeSubzoneKind =
   | 'sluice_secret_abyss_turbine'
   | 'sluice_secret_pressure_vault'
   | 'sluice_secret_beacon'
-  // Stairwell subzones (incl. 4 rare unique hard-to-reach secrets)
+  // Stairwell subzones (disabled from generation but kept for type safety)
   | 'stairwell_entry'
   | 'stairwell_shaft'
   | 'stairwell_corridor'
@@ -364,6 +370,11 @@ export type BiomeSubzoneKind =
   | 'stairwell_secret_payphone_altar';
 
 export const BIOME_SUBZONE_NAMES_RU: Record<BiomeSubzoneKind, string> = {
+  library_entry: 'Входная галерея библиотеки',
+  library_platforms: 'Бетонные платформы',
+  library_shelves: 'Зал полок с книгами',
+  library_fog_pit: 'Провал в тумане',
+  library_stair_connect: 'Переход между этажами',
   atrium_entry: 'Входная галерея',
   atrium_pools: 'Чаши бассейнов',
   atrium_skybridges: 'Высотные переходы',
@@ -407,14 +418,14 @@ export const BIOME_SUBZONE_NAMES_RU: Record<BiomeSubzoneKind, string> = {
 };
 
 /** Deterministic theme selection for a dream seed (Variant B: any layer can be the starting realm).
- * Legacy test seed 1337 keeps 'archive' for deterministic compatibility. */
+ * Legacy test seed 1337 keeps 'library' for deterministic compatibility. */
 export function pickThemeForSeed(seed: number): WorldBiomeTheme {
   const s = Math.abs(Math.floor(seed)) >>> 0;
-  if (s === 1337) return 'archive';
+  if (s === 1337) return 'library';
   const hashed = Math.imul(s ^ 0x9e3779b9, 0x85ebca6b) >>> 0;
   return WORLD_BIOME_THEMES[hashed % WORLD_BIOME_THEMES.length];
 }
 
 export function getWorldThemePalette(theme: WorldBiomeTheme): WorldThemePalette {
-  return WORLD_THEME_PALETTES[theme] ?? WORLD_THEME_PALETTES.archive;
+  return WORLD_THEME_PALETTES[theme] ?? WORLD_THEME_PALETTES.library;
 }

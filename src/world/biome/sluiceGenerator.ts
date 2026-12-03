@@ -492,7 +492,7 @@ export function buildSluiceChunk(
         y: flY + 5.2 + 1.1,
         z: oz + 2.0,
         radius: 1.15,
-        targetTheme: 'archive',
+        targetTheme: 'library',
         style: 'archive_arch',
         labelRu: 'Глухой техлюк коллектора',
       });
