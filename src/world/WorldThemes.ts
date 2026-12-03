@@ -2,9 +2,6 @@ export type WorldBiomeTheme = 'library' | 'atrium' | 'sluice' | 'stairwell';
 
 export const WORLD_BIOME_THEMES: readonly WorldBiomeTheme[] = [
   'library',
-  'atrium',
-  'sluice',
-  'stairwell',
 ];
 
 export interface WorldThemePalette {
