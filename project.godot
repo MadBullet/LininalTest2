@@ -1,0 +1,38 @@
+; Godot 4.x project configuration
+; Liminal Library Dream — ported from Three.js to Godot
+
+config_name="Liminal Library Dream"
+
+; Rendering
+rendering/renderer/rendering_method="gl_compatibility"
+rendering/renderer/max_lights_visible=32
+
+; Window
+window/title="Liminal Library Dream"
+window/size/window_width=1280
+window/size/window_height=720
+window/vsync/vsync_mode=1
+window/resizable=true
+
+; Input
+input/mouse_emulate_touch_from_touchscreen=true
+
+; Audio
+audio/driver/driver_name=""
+
+; Physics
+physics/2d/default_gravity=980.0
+physics/3d/default_gravity=98.0
+
+; Default scene
+application/run/main_scene="res://godot/scenes/main.tscn"
+
+; Editor
+editor/plugins/visible_plugins=[]
+
+; Features
+features/physics=3D
+features/navigation=3D
+
+[editing]
+defaults/3d/editor_cursor_color=0.478431,0.647059,0.913725
